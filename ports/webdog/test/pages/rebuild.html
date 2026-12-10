@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html><head><title>Objects while the box tree is built again</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+.f { float: left; width: 50px; }
+.row { height: 2px; }
+</style></head>
+<body>
+<!-- Pictures inside floats, then enough elements that building the box tree again after a change takes
+     several turns of the scheduler: the new tree's pictures come in while it is still being built, its
+     floats not laid out. That once stopped WebDog on an assertion in box_coords
+     (w3schools.com). -->
+<div class="f"><img id="p1" width="40" height="40" src="/img/20a040.png"></div>
+<div class="f"><img id="p2" width="40" height="40" src="/img/2040c0.png"></div>
+<div id="many"></div>
+<p id="count">0</p>
+<script>
+(function () {
+  var many = document.getElementById("many"), html = "";
+  for (var i = 0; i < 600; i++) html += '<div class="row"></div>';
+  many.innerHTML = html;
+})();
+window.addEventListener("load", function () {
+  var n = 0;
+  function change() {
+    // (each change has the tree built again; the next waits for the last to have been laid out)
+    document.getElementById("count").textContent = String(++n);
+    if (n < 8) { setTimeout(change, 150); return; }
+    setTimeout(function () {
+      R("rebuild.objects-in-floats", true, n + " rebuilds");
+      var a = document.getElementById("p1").getBoundingClientRect(), b = document.getElementById("p2").getBoundingClientRect();
+      R("rebuild.floats-placed", a.left === 0 && b.left === 50 && a.width === 40 && b.top === a.top,
+        "p1 at " + a.left + "," + a.top + " (" + a.width + "), p2 at " + b.left + "," + b.top);
+    }, 600);
+  }
+  setTimeout(change, 100);
+});
+</script>
+</body></html>

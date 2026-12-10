@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WebDog on OSSys</title>
+<style>
+body { font-family: sans-serif; margin: 1.5em 2em; color: #222; background: #fff; max-width: 46em; }
+h1 { font-size: 1.6em; color: #1c4f8c; margin-bottom: 0.2em; }
+h2 { font-size: 1.15em; margin-top: 1.4em; color: #1c4f8c; }
+p.lead { margin-top: 0; color: #555; }
+code, kbd { font-family: monospace; background: #eef; padding: 0 0.2em; }
+td { padding: 0.15em 1em 0.15em 0; vertical-align: top; }
+</style>
+</head>
+<body>
+<h1>WebDog</h1>
+<p class="lead">OSSys's web browser, with a layout engine of its own: NetSurf's, much extended.</p>
+
+<form method="get" action="http://lite.duckduckgo.com/lite/">
+<p><input type="text" name="q" size="40"> <input type="submit" value="Search"></p>
+</form>
+
+<h2>What works</h2>
+<table>
+<tr><td><b>http:</b></td><td>Through OSSys's network: any site with the network helper (below); without it,
+only sites that let other sites' pages read them (CORS).</td></tr>
+<tr><td><b>https:</b></td><td>Only with the network helper, <code>ossys-netd</code>, running on your
+computer (Configure &#9656; Network; <code>netstatus</code> in a Terminal says whether it is there).
+Without it a secure page fails at once.</td></tr>
+<tr><td><b>file:</b></td><td>Files in OSSys, such as <a href="file:///home/">your home directory</a> or
+<a href="file:///usr/share/doc/">the documentation</a>.</td></tr>
+<tr><td><b>JavaScript</b></td><td>QuickJS-ng (modern JavaScript, ECMAScript 2023), with much of what pages
+expect of the DOM: events, selectors, <code>fetch</code> and <code>XMLHttpRequest</code>, storage kept until
+WebDog ends, the history API; what scripts change is shown. To turn it off, start WebDog with
+<code>--enable_javascript=0</code>, or put the line <code>enable_javascript:0</code> in
+<code>~/.webdog/Choices</code>.</td></tr>
+<tr><td><b>Downloads</b></td><td>Saved in <code>/home</code> (the status line says where). Files there are lost
+when the page is reloaded.</td></tr>
+</table>
+
+<h2>Using it</h2>
+<table>
+<tr><td>Address bar</td><td>Click in it, type an address and press Return.</td></tr>
+<tr><td>Back, history, forward, stop, reload</td><td>The buttons at the top left, in that order.</td></tr>
+<tr><td><kbd>Page Up</kbd> <kbd>Page Down</kbd>, the arrows</td><td>Scroll the page, as does the wheel.</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>=</kbd>, <kbd>Ctrl</kbd>+<kbd>-</kbd>, <kbd>Ctrl</kbd>+<kbd>0</kbd></td><td>Zoom in, out, and back.</td></tr>
+<tr><td><kbd>Ctrl</kbd>+<kbd>C</kbd>, <kbd>Ctrl</kbd>+<kbd>V</kbd></td><td>Copy and paste, through the desktop's clipboard.</td></tr>
+</table>
+
+<h2>About</h2>
+<p>WebDog @WEBDOG_VERSION@ is based on NetSurf 3.11, &copy; the NetSurf developers, GPL-2.0. It is NetSurf with OSSys's
+changes (JavaScript on QuickJS-ng, custom elements, CSS Grid, transforms, web fonts, animations and more), which
+the NetSurf developers have not seen: please do not report its faults to them.</p>
+<p><a href="about:credits">About WebDog and credits</a> &middot; <a href="about:licence">Licence</a> &middot;
+<a href="about:config">Options</a> &middot; <a href="about:welcome">NetSurf's own welcome page</a></p>
+<p>WebDog is free software under the GNU General Public License, version 2. Its licence, its libraries'
+licences, a list of OSSys's changes and where its source is are in
+<a href="file:///usr/share/doc/webdog/">/usr/share/doc/webdog</a>.</p>
+</body>
+</html>

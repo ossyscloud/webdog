@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html><head><script src="check.js"></script></head>
+<body style="margin: 0">
+<script>
+// A frame of frameset.html, which one by its query: its colour, and what it reports.
+var key = (location.search || "").replace("?", "");
+document.body.style.background = { a: "#e0e020", b: "#3070d0", c: "#20b0b0", d: "#b040c0", e: "#e04040", f: "#60c060", g: "#c08030" }[key] || "#000000";
+window.addEventListener("load", function () {
+  var n = Number(localStorage.getItem("fs." + key) || 0) + 1;
+  localStorage.setItem("fs." + key, String(n));
+  if (key === "b" || key === "g") {
+    // Kept as the frameset changes around it: loaded once, its script's state intact.
+    var state = { at: Date.now() };
+    var report = function (ok) {
+      if (key === "b") R("frameset.kept", ok, "loaded " + n + " times");
+      else R("frameset.nested-kept", ok, "loaded " + n + " times");
+    };
+    if (n > 1) report(false);
+    setTimeout(function () { report(n === 1 && !!state.at); }, 5000);
+  } else if (key === "c") {
+    R("frameset.src-loaded", n === 1, "loaded " + n + " times");
+  } else if (key === "d") {
+    R("frameset.added-loaded", n === 1, "loaded " + n + " times");
+    location.href = "fsframe.html?f";
+  } else if (key === "f") {
+    R("frameset.self-navigated", n === 1, "loaded " + n + " times");
+  } else if (key === "e") {
+    setTimeout(function () { R("frameset.removed-closed", false, "the removed frame's script still runs"); }, 3000);
+  }
+});
+</script>
+</body></html>

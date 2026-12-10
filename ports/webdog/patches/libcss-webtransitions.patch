@@ -1,0 +1,3105 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 087d6b8..24be904 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -426,6 +426,56 @@ uint8_t css_computed_grid_column_end(const css_computed_style *style,
+ uint8_t css_computed_justify_items(const css_computed_style *style);
+ uint8_t css_computed_justify_self(const css_computed_style *style);
+ 
++/* (OSSys) transitions and animations (see enum css_anim_text_e) */
++uint8_t css_computed_transition_property(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_transition_duration(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_transition_timing_function(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_transition_delay(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_animation_name(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_animation_duration(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_animation_timing_function(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_animation_delay(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_animation_iteration_count(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_animation_direction(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_animation_fill_mode(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_animation_play_state(const css_computed_style *style,
++		lwc_string **text);
++
++/* (OSSys) An animated value of a property (CSS_PROP_...): its type (what the
++ * property's css_computed_ function returns) and, as the property has it, a
++ * colour, a length and unit, a number (opacity) or a text (transform). */
++typedef struct css_animated_value {
++	uint8_t type;
++	css_color color;
++	css_fixed length;
++	css_unit unit;
++	lwc_string *text;
++} css_animated_value;
++
++/* (OSSys) A property's value as the style has it (the text not referenced);
++ * CSS_INVALID if it is not one that may be animated. */
++css_error css_computed_style_get_animated(const css_computed_style *style,
++		uint32_t property, css_animated_value *value);
++/* (OSSys) A property's value set, in a style made with
++ * css_computed_style_animated_copy (never one selection made). */
++css_error css_computed_style_set_animated(css_computed_style *style,
++		uint32_t property, const css_animated_value *value);
++/* (OSSys) A copy of a style of the caller's own, to set animated values in;
++ * destroyed with css_computed_style_destroy. */
++css_error css_computed_style_animated_copy(const css_computed_style *style,
++		css_computed_style **copy);
++
+ uint8_t css_computed_row_gap(
+ 		const css_computed_style *style,
+ 		css_fixed *length, css_unit *unit);
+diff --git a/include/libcss/properties.h b/include/libcss/properties.h
+index 2699ade..9023a4f 100644
+--- a/include/libcss/properties.h
++++ b/include/libcss/properties.h
+@@ -157,6 +157,18 @@ enum css_properties_e {
+ 	CSS_PROP_GRID_COLUMN_END		= 0x08c,	/* (OSSys) */
+ 	CSS_PROP_JUSTIFY_ITEMS			= 0x08d,	/* (OSSys) */
+ 	CSS_PROP_JUSTIFY_SELF			= 0x08e,	/* (OSSys) */
++	CSS_PROP_TRANSITION_PROPERTY           = 0x08f,	/* (OSSys) */
++	CSS_PROP_TRANSITION_DURATION           = 0x090,	/* (OSSys) */
++	CSS_PROP_TRANSITION_TIMING_FUNCTION    = 0x091,	/* (OSSys) */
++	CSS_PROP_TRANSITION_DELAY              = 0x092,	/* (OSSys) */
++	CSS_PROP_ANIMATION_NAME                = 0x093,	/* (OSSys) */
++	CSS_PROP_ANIMATION_DURATION            = 0x094,	/* (OSSys) */
++	CSS_PROP_ANIMATION_TIMING_FUNCTION     = 0x095,	/* (OSSys) */
++	CSS_PROP_ANIMATION_DELAY               = 0x096,	/* (OSSys) */
++	CSS_PROP_ANIMATION_ITERATION_COUNT     = 0x097,	/* (OSSys) */
++	CSS_PROP_ANIMATION_DIRECTION           = 0x098,	/* (OSSys) */
++	CSS_PROP_ANIMATION_FILL_MODE           = 0x099,	/* (OSSys) */
++	CSS_PROP_ANIMATION_PLAY_STATE          = 0x09a,	/* (OSSys) */
+ 
+ 	CSS_N_PROPERTIES
+ };
+@@ -391,6 +403,14 @@ enum css_grid_text_e {
+ 	CSS_GRID_TEXT_SET			= 0x1
+ };
+ 
++/* (OSSys) Transitions and animations: text in a form of libcss's own (its
++ * parse/properties/anim.c), NONE (no text) the initial value. */
++enum css_anim_text_e {
++	CSS_ANIM_TEXT_INHERIT			= 0x0,
++	CSS_ANIM_TEXT_NONE			= 0x1,
++	CSS_ANIM_TEXT_SET			= 0x1
++};
++
+ enum css_grid_auto_flow_e {
+ 	CSS_GRID_AUTO_FLOW_INHERIT		= 0x0,
+ 	CSS_GRID_AUTO_FLOW_ROW			= 0x1,
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 542f199..ec59551 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -160,6 +160,10 @@ css_error css_stylesheet_set_disabled(css_stylesheet *sheet, bool disabled);
+ 
+ css_error css_stylesheet_size(css_stylesheet *sheet, size_t *size);
+ 
++/* (OSSys) a @keyframes rule's text, by its name */
++css_error css_stylesheet_find_keyframes(const css_stylesheet *sheet,
++		lwc_string *name, lwc_string **text);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/include/libcss/types.h b/include/libcss/types.h
+index 2320c40..67a92ba 100644
+--- a/include/libcss/types.h
++++ b/include/libcss/types.h
+@@ -238,6 +238,9 @@ typedef struct css_media {
+ 
+ 	/* Scripting media features */
+ 	css_media_scripting scripting;
++
++	/* (OSSys) "no-preference", "reduce" */
++	lwc_string *prefers_reduced_motion;
+ } css_media;
+ 
+ /**
+diff --git a/src/lex/lex.c b/src/lex/lex.c
+index 106ff8b..35e1a44 100644
+--- a/src/lex/lex.c
++++ b/src/lex/lex.c
+@@ -504,7 +504,8 @@ css_error AtKeyword(css_lexer *lexer, css_token **token)
+ 
+ 		c = *cptr;
+ 
+-		if (!startNMStart(c))
++		/* ((OSSys) or "-", as in @-webkit-keyframes) */
++		if (!startNMStart(c) && c != '-')
+ 			return emitToken(lexer, CSS_TOKEN_CHAR, token);
+ 
+ 		if (c != '\\') {
+diff --git a/src/parse/important.c b/src/parse/important.c
+index f54c728..3a34f00 100644
+--- a/src/parse/important.c
++++ b/src/parse/important.c
+@@ -127,6 +127,18 @@ void css__make_style_important(css_style *style)
+ 			case CSS_PROP_GRID_ROW_END:
+ 			case CSS_PROP_GRID_COLUMN_START:
+ 			case CSS_PROP_GRID_COLUMN_END:
++			case CSS_PROP_TRANSITION_PROPERTY:
++			case CSS_PROP_TRANSITION_DURATION:
++			case CSS_PROP_TRANSITION_TIMING_FUNCTION:
++			case CSS_PROP_TRANSITION_DELAY:
++			case CSS_PROP_ANIMATION_NAME:
++			case CSS_PROP_ANIMATION_DURATION:
++			case CSS_PROP_ANIMATION_TIMING_FUNCTION:
++			case CSS_PROP_ANIMATION_DELAY:
++			case CSS_PROP_ANIMATION_ITERATION_COUNT:
++			case CSS_PROP_ANIMATION_DIRECTION:
++			case CSS_PROP_ANIMATION_FILL_MODE:
++			case CSS_PROP_ANIMATION_PLAY_STATE:
+ 			case CSS_PROP_CUE_AFTER:
+ 			case CSS_PROP_CUE_BEFORE:
+ 			case CSS_PROP_LIST_STYLE_IMAGE:
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 9aaaf0a..6e52a60 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -101,6 +101,20 @@ static css_error parseSelectorList(css_language *c,
+ 		const parserutils_vector *vector, css_rule *rule);
+ 
+ /* Declaration parsing */
++/* (OSSys) @keyframes: stand-ins for rules on the context stack, for the
++ * rule itself, a keyframe being read and one that is not (its selector was
++ * not understood). */
++static css_rule kf_rule = { .type = CSS_RULE_UNKNOWN,
++	.ptype = CSS_RULE_PARENT_STYLESHEET };
++static css_rule kf_frame = { .type = CSS_RULE_UNKNOWN,
++	.ptype = CSS_RULE_PARENT_RULE };
++static css_rule kf_skip = { .type = CSS_RULE_UNKNOWN,
++	.ptype = CSS_RULE_PARENT_RULE };
++static css_error kf_content(css_language *c, css_rule *rule,
++		const parserutils_vector *vector);
++static css_error kf_end(css_language *c);
++static void text_add(struct css__text *b, const char *s, size_t n);
++
+ static css_error parseProperty(css_language *c,
+ 		const css_token *property, const parserutils_vector *vector,
+ 		int32_t *ctx, css_rule *rule);
+@@ -152,6 +166,8 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+ 	c->namespaces = NULL;
+ 	c->num_namespaces = 0;
+ 	c->strings = sheet->propstrings;
++	c->kf_name = NULL;
++	memset(&c->kf_text, 0, sizeof c->kf_text);
+ 
+ 	*language = c;
+ 
+@@ -185,6 +201,10 @@ css_error css__language_destroy(css_language *language)
+ 
+ 	parserutils_stack_destroy(language->context);
+ 
++	if (language->kf_name != NULL)
++		lwc_string_unref(language->kf_name);
++	free(language->kf_text.p);
++
+ 	free(language);
+ 
+ 	return CSS_OK;
+@@ -636,6 +656,24 @@ css_error handleStartAtRule(css_language *c, const parserutils_vector *vector)
+ 		/* Rule is now owned by the sheet,
+ 		 * so no need to destroy it */
+ 
++		c->state = HAD_RULE;
++	} else if ((lwc_string_length(atkeyword->idata) == 9 &&
++			strncasecmp(lwc_string_data(atkeyword->idata),
++				"keyframes", 9) == 0) ||
++			(lwc_string_length(atkeyword->idata) == 17 &&
++			strncasecmp(lwc_string_data(atkeyword->idata),
++				"-webkit-keyframes", 17) == 0)) {
++		/* (OSSys) @keyframes <name>: kept as text (kf_content) */
++		token = parserutils_vector_iterate(vector, &ctx);
++		if (token == NULL || (token->type != CSS_TOKEN_IDENT &&
++				token->type != CSS_TOKEN_STRING))
++			return CSS_INVALID;
++		if (c->kf_name != NULL)
++			lwc_string_unref(c->kf_name);
++		c->kf_name = lwc_string_ref(token->idata);
++		c->kf_text.len = 0;
++		c->kf_text.failed = false;
++		rule = &kf_rule;
+ 		c->state = HAD_RULE;
+ 	} else {
+ 		return CSS_INVALID;
+@@ -712,6 +750,18 @@ css_error handleEndBlock(css_language *c, const parserutils_vector *vector)
+ 		return css_error_from_parserutils_error(perror);
+ 	}
+ 
++	/* (OSSys) the end of a keyframe, or of @keyframes */
++	if (rule == &kf_frame || rule == &kf_skip) {
++		entry = parserutils_stack_get_current(c->context);
++		if (entry != NULL && entry->data == rule)
++			parserutils_stack_pop(c->context, NULL);
++		if (rule == &kf_frame)
++			text_add(&c->kf_text, "}", 1);
++		return CSS_OK;
++	}
++	if (rule == &kf_rule)
++		return kf_end(c);
++
+ 	/* If the block we just popped off the stack was associated with a
+ 	 * non-block stack entry, and that entry is not a top-level statement,
+ 	 * then report the end of that entry, too. */
+@@ -737,6 +787,8 @@ css_error handleBlockContent(css_language *c, const parserutils_vector *vector)
+ 		return CSS_INVALID;
+ 
+ 	rule = entry->data;
++	if (rule == &kf_rule || rule == &kf_frame || rule == &kf_skip)
++		return kf_content(c, rule, vector);
+ 	if (rule == NULL || (rule->type != CSS_RULE_SELECTOR &&
+ 			rule->type != CSS_RULE_PAGE &&
+ 			rule->type != CSS_RULE_MEDIA &&
+@@ -2051,12 +2103,8 @@ css_error parseSelectorList(css_language *c, const parserutils_vector *vector,
+  * Custom properties and var() (OSSys)                                        *
+  ******************************************************************************/
+ 
+-/* A growing buffer of text. */
+-typedef struct css__text {
+-	char *p;
+-	size_t len, cap;
+-	bool failed;
+-} css__text;
++/* A growing buffer of text (language.h). */
++typedef struct css__text css__text;
+ 
+ static void text_add(css__text *b, const char *s, size_t n)
+ {
+@@ -2387,3 +2435,139 @@ css_error parseProperty(css_language *c, const css_token *property,
+ 	return CSS_OK;
+ }
+ 
++
++/******************************************************************************
++ * @keyframes (OSSys)                                                         *
++ ******************************************************************************/
++
++/* Whether tokens [from, end) hold anything but whitespace. */
++static bool kf_has_content(const parserutils_vector *vector, int32_t from)
++{
++	const css_token *t;
++	while ((t = parserutils_vector_peek(vector, from)) != NULL) {
++		if (t->type != CSS_TOKEN_S && t->type != CSS_TOKEN_COMMENT &&
++				t->type != CSS_TOKEN_EOF)
++			return true;
++		from++;
++	}
++	return false;
++}
++
++/* Content of @keyframes' block: a keyframe's selector (from, to,
++ * percentages), which begins one; or of a keyframe's: a declaration. */
++static css_error kf_content(css_language *c, css_rule *rule,
++		const parserutils_vector *vector)
++{
++	context_entry entry = { CSS_PARSER_START_RULESET, NULL };
++	int32_t ctx = 0;
++
++	if (vector == NULL || !kf_has_content(vector, 0))
++		return CSS_OK;
++
++	if (rule == &kf_rule) {
++		/* a keyframe's selector: offsets, comma separated */
++		css__text sel = { NULL, 0, 0, false };
++		bool ok = true;
++		for (;;) {
++			const css_token *t;
++			char buf[48];
++			consumeWhitespace(vector, &ctx);
++			t = parserutils_vector_iterate(vector, &ctx);
++			if (t == NULL) {
++				ok = false;
++				break;
++			}
++			if (t->type == CSS_TOKEN_IDENT &&
++					lwc_string_length(t->idata) == 4 &&
++					strncasecmp(lwc_string_data(t->idata),
++						"from", 4) == 0) {
++				text_add(&sel, "0", 1);
++			} else if (t->type == CSS_TOKEN_IDENT &&
++					lwc_string_length(t->idata) == 2 &&
++					strncasecmp(lwc_string_data(t->idata),
++						"to", 2) == 0) {
++				text_add(&sel, "100", 3);
++			} else if (t->type == CSS_TOKEN_PERCENTAGE &&
++					lwc_string_length(t->idata) < 40) {
++				double v;
++				char *end;
++				memcpy(buf, lwc_string_data(t->idata),
++						lwc_string_length(t->idata));
++				buf[lwc_string_length(t->idata)] = 0;
++				v = strtod(buf, &end);
++				if (*end != 0 || v < 0 || v > 100) {
++					ok = false;
++					break;
++				}
++				snprintf(buf, sizeof buf, "%g", v);
++				text_add(&sel, buf, strlen(buf));
++			} else {
++				ok = false;
++				break;
++			}
++			consumeWhitespace(vector, &ctx);
++			t = parserutils_vector_iterate(vector, &ctx);
++			if (t == NULL || t->type == CSS_TOKEN_EOF)
++				break;
++			if (!tokenIsChar(t, ',')) {
++				ok = false;
++				break;
++			}
++			text_add(&sel, ",", 1);
++		}
++		if (ok && !sel.failed && sel.len > 0) {
++			text_add(&c->kf_text, sel.p, sel.len);
++			text_add(&c->kf_text, "{", 1);
++			entry.data = &kf_frame;
++		} else {
++			entry.data = &kf_skip;
++		}
++		free(sel.p);
++		if (parserutils_stack_push(c->context, (void *) &entry) !=
++				PARSERUTILS_OK)
++			return CSS_NOMEM;
++		return CSS_OK;
++	}
++
++	if (rule == &kf_frame) {
++		/* a declaration: "name: value" (!important ones are not
++		 * kept, as in a keyframe they do nothing) */
++		const css_token *ident;
++		bool important;
++		int32_t end;
++		consumeWhitespace(vector, &ctx);
++		ident = parserutils_vector_peek(vector, ctx);
++		if (ident == NULL || ident->type != CSS_TOKEN_IDENT)
++			return CSS_OK;
++		end = value_end(c, vector, ctx, &important);
++		if (important)
++			return CSS_OK;
++		text_tokens(&c->kf_text, vector, ctx, end);
++		text_add(&c->kf_text, ";", 1);
++	}
++	return CSS_OK;
++}
++
++/* The end of @keyframes' block: the rule is kept by the sheet. */
++static css_error kf_end(css_language *c)
++{
++	lwc_string *text;
++	css_error error = CSS_OK;
++
++	if (c->kf_name == NULL)
++		return CSS_OK;
++	if (!c->kf_text.failed) {
++		if (lwc_intern_string(c->kf_text.p != NULL ? c->kf_text.p : "",
++				c->kf_text.len, &text) != lwc_error_ok)
++			error = CSS_NOMEM;
++		else {
++			error = css__stylesheet_add_keyframes(c->sheet,
++					c->kf_name, text);
++			lwc_string_unref(text);
++		}
++	}
++	lwc_string_unref(c->kf_name);
++	c->kf_name = NULL;
++	c->kf_text.len = 0;
++	return error;
++}
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 81a096a..116e4c8 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -48,6 +48,14 @@ typedef struct css_language {
+ 	lwc_string *default_namespace;	/**< Default namespace URI */
+ 	css_namespace *namespaces;	/**< Array of namespace mappings */
+ 	uint32_t num_namespaces;	/**< Number of namespace mappings */
++
++	/** (OSSys) the @keyframes rule being read: its name and text */
++	lwc_string *kf_name;
++	struct css__text {
++		char *p;
++		size_t len, cap;
++		bool failed;
++	} kf_text;
+ } css_language;
+ 
+ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+diff --git a/src/parse/properties/Makefile b/src/parse/properties/Makefile
+index ce80825..2a8cdd9 100644
+--- a/src/parse/properties/Makefile
++++ b/src/parse/properties/Makefile
+@@ -55,6 +55,7 @@ DIR_SOURCES :=				\
+ 	font_family.c			\
+ 	font_weight.c			\
+ 	grid.c				\
++	anim.c				\
+ 	list_style.c			\
+ 	list_style_type.c		\
+ 	margin.c			\
+diff --git a/src/parse/properties/anim.c b/src/parse/properties/anim.c
+new file mode 100644
+index 0000000..cc9889e
+--- /dev/null
++++ b/src/parse/properties/anim.c
+@@ -0,0 +1,572 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * (OSSys) CSS transitions and animations: transition-property, -duration,
++ * -timing-function and -delay, animation-name, -duration, -timing-function,
++ * -delay, -iteration-count, -direction, -fill-mode and -play-state, and the
++ * shorthands transition and animation.
++ *
++ * Each longhand is kept as text in a form of our own (as CSS Grid's are), a
++ * list whose items are ended by ";": a time is seconds ("0.3;"), a timing
++ * function "l" (linear), "c<x1>,<y1>,<x2>,<y2>" (a cubic Bézier: ease and
++ * its relatives are written so) or "s<steps>,<position>" (position 0
++ * jump-start, 1 jump-end, 2 jump-none, 3 jump-both), an iteration count a
++ * number or "inf", the keywords as they are written (lower case), and names
++ * as they are. No text (GRID_TEXT_NONE) is the initial value.
++ */
++
++#include <assert.h>
++#include <math.h>
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include "bytecode/bytecode.h"
++#include "bytecode/opcodes.h"
++#include "parse/properties/properties.h"
++#include "parse/properties/utils.h"
++#include "select/helpers.h"
++
++#define ANIM_TEXT 2048
++
++typedef struct anim_text {
++	char p[ANIM_TEXT];
++	size_t n;
++	bool full;
++} anim_text;
++
++static void put(anim_text *t, const char *fmt, ...)
++	__attribute__((format(printf, 2, 3)));
++static void put(anim_text *t, const char *fmt, ...)
++{
++	va_list ap;
++	int k;
++	if (t->full)
++		return;
++	va_start(ap, fmt);
++	k = vsnprintf(t->p + t->n, sizeof t->p - t->n, fmt, ap);
++	va_end(ap);
++	if (k < 0 || (size_t) k >= sizeof t->p - t->n)
++		t->full = true;
++	else
++		t->n += k;
++}
++
++/* inherit, initial, revert and unset for the properties ops (all of them);
++ * false if the token is none of them. */
++static bool flag_values(css_language *c, const css_token *token,
++		css_style *result, const opcode_t *ops, int n, css_error *error)
++{
++	enum flag_value f;
++	if (token == NULL)
++		return false;
++	f = get_css_flag_value(c, token);
++	if (f == FLAG_VALUE__NONE)
++		return false;
++	*error = CSS_OK;
++	for (int i = 0; i < n && *error == CSS_OK; i++) {
++		switch (f) {
++		case FLAG_VALUE_INHERIT:
++			*error = css_stylesheet_style_inherit(result, ops[i]);
++			break;
++		case FLAG_VALUE_INITIAL:
++			*error = css_stylesheet_style_initial(result, ops[i]);
++			break;
++		case FLAG_VALUE_REVERT:
++			*error = css_stylesheet_style_revert(result, ops[i]);
++			break;
++		default:
++			*error = css_stylesheet_style_unset(result, ops[i]);
++			break;
++		}
++	}
++	return true;
++}
++
++static bool is_ident(const css_token *t, const char *name)
++{
++	return t != NULL && t->type == CSS_TOKEN_IDENT &&
++		lwc_string_length(t->idata) == strlen(name) &&
++		strncasecmp(lwc_string_data(t->idata), name, strlen(name)) == 0;
++}
++
++static bool is_function(const css_token *t, const char *name)
++{
++	return t != NULL && t->type == CSS_TOKEN_FUNCTION &&
++		lwc_string_length(t->idata) == strlen(name) &&
++		strncasecmp(lwc_string_data(t->idata), name, strlen(name)) == 0;
++}
++
++/* A token's text as a number (with what follows it, its unit, in *rest). */
++static bool token_number(const css_token *t, double *v, char *rest,
++		size_t size)
++{
++	char buf[64], *end;
++	size_t n;
++	if (t == NULL || (t->type != CSS_TOKEN_NUMBER &&
++			t->type != CSS_TOKEN_DIMENSION))
++		return false;
++	n = lwc_string_length(t->idata);
++	if (n >= sizeof buf)
++		return false;
++	memcpy(buf, lwc_string_data(t->idata), n);
++	buf[n] = 0;
++	*v = strtod(buf, &end);
++	if (end == buf)
++		return false;
++	if (rest != NULL)
++		snprintf(rest, size, "%s", end);
++	else if (*end != 0)
++		return false;
++	return true;
++}
++
++/* A time, in seconds: <number>s, <number>ms, or 0. */
++static bool time_token(const css_token *t, double *s)
++{
++	char unit[16];
++	double v;
++	if (!token_number(t, &v, unit, sizeof unit))
++		return false;
++	if (t->type == CSS_TOKEN_NUMBER)
++		return v == 0 ? (*s = 0, true) : false;
++	if (strcasecmp(unit, "s") == 0)
++		*s = v;
++	else if (strcasecmp(unit, "ms") == 0)
++		*s = v / 1000;
++	else
++		return false;
++	return isfinite(*s);
++}
++
++static void ws(const parserutils_vector *vector, int32_t *ctx)
++{
++	consumeWhitespace(vector, ctx);
++}
++
++/* Past ")" (whitespace before it allowed). */
++static bool close_paren(const parserutils_vector *vector, int32_t *ctx)
++{
++	ws(vector, ctx);
++	return tokenIsChar(parserutils_vector_iterate(vector, ctx), ')');
++}
++
++static bool comma_next(const parserutils_vector *vector, int32_t *ctx)
++{
++	ws(vector, ctx);
++	if (tokenIsChar(parserutils_vector_peek(vector, *ctx), ',')) {
++		parserutils_vector_iterate(vector, ctx);
++		ws(vector, ctx);
++		return true;
++	}
++	return false;
++}
++
++/* A timing function at *ctx, written to t; false (with *ctx unchanged) if
++ * there is none. */
++static bool timing_function(const parserutils_vector *vector, int32_t *ctx,
++		anim_text *t)
++{
++	static const struct { const char *name; const char *text; } kw[] = {
++		{ "ease", "c0.25,0.1,0.25,1" },
++		{ "linear", "l" },
++		{ "ease-in", "c0.42,0,1,1" },
++		{ "ease-out", "c0,0,0.58,1" },
++		{ "ease-in-out", "c0.42,0,0.58,1" },
++		{ "step-start", "s1,0" },
++		{ "step-end", "s1,1" },
++	};
++	int32_t at = *ctx;
++	const css_token *token = parserutils_vector_iterate(vector, &at);
++	for (unsigned k = 0; k < sizeof kw / sizeof kw[0]; k++) {
++		if (is_ident(token, kw[k].name)) {
++			put(t, "%s;", kw[k].text);
++			*ctx = at;
++			return true;
++		}
++	}
++	if (is_function(token, "cubic-bezier")) {
++		double v[4];
++		for (int k = 0; k < 4; k++) {
++			ws(vector, &at);
++			if (!token_number(parserutils_vector_iterate(vector, &at),
++					&v[k], NULL, 0))
++				return false;
++			if (k < 3 && !comma_next(vector, &at))
++				return false;
++		}
++		if (!close_paren(vector, &at) || v[0] < 0 || v[0] > 1 ||
++				v[2] < 0 || v[2] > 1)
++			return false;
++		put(t, "c%g,%g,%g,%g;", v[0], v[1], v[2], v[3]);
++		*ctx = at;
++		return true;
++	}
++	if (is_function(token, "steps")) {
++		double n;
++		int pos = 1;
++		ws(vector, &at);
++		if (!token_number(parserutils_vector_iterate(vector, &at), &n,
++				NULL, 0) || n < 1 || n != floor(n))
++			return false;
++		if (comma_next(vector, &at)) {
++			const css_token *p = parserutils_vector_iterate(vector, &at);
++			if (is_ident(p, "jump-start") || is_ident(p, "start"))
++				pos = 0;
++			else if (is_ident(p, "jump-end") || is_ident(p, "end"))
++				pos = 1;
++			else if (is_ident(p, "jump-none"))
++				pos = 2;
++			else if (is_ident(p, "jump-both"))
++				pos = 3;
++			else
++				return false;
++		}
++		if (!close_paren(vector, &at) || (pos == 2 && n < 2))
++			return false;
++		put(t, "s%g,%d;", n, pos);
++		*ctx = at;
++		return true;
++	}
++	if (is_function(token, "linear")) {
++		/* (linear() with stops: taken as linear) */
++		int depth = 1;
++		while (depth > 0) {
++			const css_token *x = parserutils_vector_iterate(vector, &at);
++			if (x == NULL)
++				return false;
++			if (x->type == CSS_TOKEN_FUNCTION)
++				depth++;
++			else if (tokenIsChar(x, ')'))
++				depth--;
++		}
++		put(t, "l;");
++		*ctx = at;
++		return true;
++	}
++	return false;
++}
++
++/* The text of one property as a value: GRID_TEXT_SET and its string, or
++ * GRID_TEXT_NONE with none. */
++static css_error emit(css_language *c, css_style *result, opcode_t op,
++		const anim_text *t)
++{
++	lwc_string *str;
++	uint32_t snumber;
++	css_error error;
++
++	if (t == NULL)
++		return css__stylesheet_style_appendOPV(result, op, 0,
++				GRID_TEXT_NONE);
++	if (t->full)
++		return CSS_INVALID;
++	if (lwc_intern_string(t->p, t->n, &str) != lwc_error_ok)
++		return CSS_NOMEM;
++	error = css__stylesheet_string_add(c->sheet, str, &snumber);
++	if (error != CSS_OK)
++		return error;
++	error = css__stylesheet_style_appendOPV(result, op, 0, GRID_TEXT_SET);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_append(result, snumber);
++	return error;
++}
++
++enum anim_kind {
++	K_TIME,		/* a time, not negative */
++	K_DELAY,	/* a time */
++	K_TIMING,	/* a timing function */
++	K_COUNT,	/* infinite or a number */
++	K_DIRECTION,
++	K_FILL,
++	K_PLAY,
++	K_NAME,		/* none, an identifier or a string */
++	K_PROPERTY	/* none, all or a property's name */
++};
++
++static const char *const directions[] = { "normal", "reverse", "alternate",
++		"alternate-reverse", NULL };
++static const char *const fills[] = { "none", "forwards", "backwards", "both",
++		NULL };
++static const char *const plays[] = { "running", "paused", NULL };
++
++static int keyword(const css_token *token, const char *const *words)
++{
++	for (int k = 0; words[k] != NULL; k++)
++		if (is_ident(token, words[k]))
++			return k;
++	return -1;
++}
++
++static bool not_name(const css_token *token)
++{
++	/* (what an animation or transition may not be called) */
++	return is_ident(token, "initial") || is_ident(token, "inherit") ||
++		is_ident(token, "unset") || is_ident(token, "revert") ||
++		is_ident(token, "default");
++}
++
++/* One item of a list of the kind, at *ctx, written to t. */
++static bool item(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, enum anim_kind kind, anim_text *t)
++{
++	int32_t at = *ctx;
++	const css_token *token;
++	double v;
++	int k;
++
++	(void) c;
++	if (kind == K_TIMING)
++		return timing_function(vector, ctx, t);
++	token = parserutils_vector_iterate(vector, &at);
++	if (token == NULL)
++		return false;
++	switch (kind) {
++	case K_TIME:
++	case K_DELAY:
++		if (!time_token(token, &v) || (kind == K_TIME && v < 0))
++			return false;
++		put(t, "%g;", v);
++		break;
++	case K_COUNT:
++		if (is_ident(token, "infinite")) {
++			put(t, "inf;");
++			break;
++		}
++		if (token->type != CSS_TOKEN_NUMBER ||
++				!token_number(token, &v, NULL, 0) || v < 0)
++			return false;
++		put(t, "%g;", v);
++		break;
++	case K_DIRECTION:
++	case K_FILL:
++	case K_PLAY:
++		k = keyword(token, kind == K_DIRECTION ? directions :
++				kind == K_FILL ? fills : plays);
++		if (k < 0)
++			return false;
++		put(t, "%s;", (kind == K_DIRECTION ? directions :
++				kind == K_FILL ? fills : plays)[k]);
++		break;
++	case K_NAME:
++	case K_PROPERTY:
++		if (token->type == CSS_TOKEN_STRING && kind == K_NAME) {
++			if (lwc_string_length(token->idata) == 0)
++				put(t, "none;");
++			else
++				put(t, "%.*s;", (int) lwc_string_length(token->idata),
++						lwc_string_data(token->idata));
++			break;
++		}
++		if (token->type != CSS_TOKEN_IDENT || not_name(token))
++			return false;
++		if (kind == K_PROPERTY) {
++			char low[128];
++			size_t n = lwc_string_length(token->idata);
++			if (n >= sizeof low)
++				return false;
++			for (size_t i = 0; i < n; i++) {
++				char ch = lwc_string_data(token->idata)[i];
++				low[i] = (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch;
++			}
++			low[n] = 0;
++			put(t, "%s;", low);
++		} else {
++			put(t, "%.*s;", (int) lwc_string_length(token->idata),
++					lwc_string_data(token->idata));
++		}
++		break;
++	default:
++		return false;
++	}
++	*ctx = at;
++	return true;
++}
++
++/* A longhand: a comma-separated list of items of its kind. */
++static css_error longhand(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, css_style *result, opcode_t op,
++		enum anim_kind kind)
++{
++	int32_t orig_ctx = *ctx;
++	const css_token *token = parserutils_vector_peek(vector, *ctx);
++	css_error error = CSS_OK;
++	anim_text t;
++	int items = 0;
++	bool none = false;
++
++	if (flag_values(c, token, result, &op, 1, &error)) {
++		parserutils_vector_iterate(vector, ctx);
++		return error;
++	}
++	t.n = 0;
++	t.full = false;
++	t.p[0] = 0;
++	for (;;) {
++		ws(vector, ctx);
++		if (!item(c, vector, ctx, kind, &t))
++			goto invalid;
++		items++;
++		/* (none is a list of its own) */
++		if (kind == K_PROPERTY && t.n >= 5 &&
++				strcmp(t.p + t.n - 5, "none;") == 0 &&
++				(t.n == 5 || t.p[t.n - 6] == ';'))
++			none = true;
++		if (!comma_next(vector, ctx))
++			break;
++	}
++	ws(vector, ctx);
++	if (parserutils_vector_peek(vector, *ctx) != NULL ||
++			(none && items > 1))
++		goto invalid;
++	error = emit(c, result, op, &t);
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++
++invalid:
++	*ctx = orig_ctx;
++	return CSS_INVALID;
++}
++
++#define LONGHAND(name, op, kind)					\
++css_error css__parse_##name(css_language *c,				\
++		const parserutils_vector *vector, int32_t *ctx,		\
++		css_style *result)					\
++{									\
++	return longhand(c, vector, ctx, result, op, kind);		\
++}
++
++LONGHAND(transition_property, CSS_PROP_TRANSITION_PROPERTY, K_PROPERTY)
++LONGHAND(transition_duration, CSS_PROP_TRANSITION_DURATION, K_TIME)
++LONGHAND(transition_timing_function, CSS_PROP_TRANSITION_TIMING_FUNCTION,
++		K_TIMING)
++LONGHAND(transition_delay, CSS_PROP_TRANSITION_DELAY, K_DELAY)
++LONGHAND(animation_name, CSS_PROP_ANIMATION_NAME, K_NAME)
++LONGHAND(animation_duration, CSS_PROP_ANIMATION_DURATION, K_TIME)
++LONGHAND(animation_timing_function, CSS_PROP_ANIMATION_TIMING_FUNCTION,
++		K_TIMING)
++LONGHAND(animation_delay, CSS_PROP_ANIMATION_DELAY, K_DELAY)
++LONGHAND(animation_iteration_count, CSS_PROP_ANIMATION_ITERATION_COUNT,
++		K_COUNT)
++LONGHAND(animation_direction, CSS_PROP_ANIMATION_DIRECTION, K_DIRECTION)
++LONGHAND(animation_fill_mode, CSS_PROP_ANIMATION_FILL_MODE, K_FILL)
++LONGHAND(animation_play_state, CSS_PROP_ANIMATION_PLAY_STATE, K_PLAY)
++
++/* A shorthand: comma-separated items, each the parts of one transition or
++ * animation in any order; each longhand gets its part of every item (or
++ * its initial value), in the same order. */
++static css_error shorthand(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, css_style *result, const opcode_t *ops,
++		const enum anim_kind *kinds, const char *const *initial,
++		int n)
++{
++	int32_t orig_ctx = *ctx;
++	const css_token *token = parserutils_vector_peek(vector, *ctx);
++	css_error error = CSS_OK;
++	anim_text *t;
++	int items = 0;
++
++	if (flag_values(c, token, result, ops, n, &error)) {
++		parserutils_vector_iterate(vector, ctx);
++		return error;
++	}
++	t = calloc(n, sizeof *t);
++	if (t == NULL)
++		return CSS_NOMEM;
++	for (;;) {
++		bool got[12] = { false };
++		int parts = 0;
++		for (;;) {
++			bool matched = false;
++			ws(vector, ctx);
++			token = parserutils_vector_peek(vector, *ctx);
++			if (token == NULL || tokenIsChar(token, ','))
++				break;
++			/* each kind in order (two times: duration, then
++			 * delay); a name only when nothing else fits */
++			for (int k = 0; k < n && !matched; k++) {
++				if (got[k])
++					continue;
++				if (kinds[k] == K_NAME || kinds[k] == K_PROPERTY)
++					continue;
++				matched = item(c, vector, ctx, kinds[k], &t[k]);
++				if (matched)
++					got[k] = true;
++			}
++			for (int k = 0; k < n && !matched; k++) {
++				if (got[k] || (kinds[k] != K_NAME &&
++						kinds[k] != K_PROPERTY))
++					continue;
++				matched = item(c, vector, ctx, kinds[k], &t[k]);
++				if (matched)
++					got[k] = true;
++			}
++			/* (transition-behavior: taken, and left) */
++			if (!matched && (is_ident(token, "allow-discrete") ||
++					is_ident(token, "normal"))) {
++				parserutils_vector_iterate(vector, ctx);
++				matched = true;
++			}
++			if (!matched)
++				goto invalid;
++			parts++;
++		}
++		if (parts == 0)
++			goto invalid;
++		for (int k = 0; k < n; k++)
++			if (!got[k])
++				put(&t[k], "%s;", initial[k]);
++		items++;
++		if (!comma_next(vector, ctx))
++			break;
++	}
++	ws(vector, ctx);
++	if (parserutils_vector_peek(vector, *ctx) != NULL)
++		goto invalid;
++	for (int k = 0; k < n && error == CSS_OK; k++)
++		error = emit(c, result, ops[k], &t[k]);
++	free(t);
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++
++invalid:
++	free(t);
++	*ctx = orig_ctx;
++	return CSS_INVALID;
++}
++
++css_error css__parse_transition(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	static const opcode_t ops[] = { CSS_PROP_TRANSITION_DURATION,
++		CSS_PROP_TRANSITION_DELAY, CSS_PROP_TRANSITION_TIMING_FUNCTION,
++		CSS_PROP_TRANSITION_PROPERTY };
++	static const enum anim_kind kinds[] = { K_TIME, K_DELAY, K_TIMING,
++		K_PROPERTY };
++	static const char *const initial[] = { "0", "0", "c0.25,0.1,0.25,1",
++		"all" };
++	return shorthand(c, vector, ctx, result, ops, kinds, initial, 4);
++}
++
++css_error css__parse_animation(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	static const opcode_t ops[] = { CSS_PROP_ANIMATION_DURATION,
++		CSS_PROP_ANIMATION_DELAY, CSS_PROP_ANIMATION_TIMING_FUNCTION,
++		CSS_PROP_ANIMATION_ITERATION_COUNT,
++		CSS_PROP_ANIMATION_DIRECTION, CSS_PROP_ANIMATION_FILL_MODE,
++		CSS_PROP_ANIMATION_PLAY_STATE, CSS_PROP_ANIMATION_NAME };
++	static const enum anim_kind kinds[] = { K_TIME, K_DELAY, K_TIMING,
++		K_COUNT, K_DIRECTION, K_FILL, K_PLAY, K_NAME };
++	static const char *const initial[] = { "0", "0", "c0.25,0.1,0.25,1",
++		"1", "normal", "none", "running", "none" };
++	return shorthand(c, vector, ctx, result, ops, kinds, initial, 8);
++}
+diff --git a/src/parse/properties/properties.c b/src/parse/properties/properties.c
+index ff2c201..043ea72 100644
+--- a/src/parse/properties/properties.c
++++ b/src/parse/properties/properties.c
+@@ -15,6 +15,15 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
+ 	css__parse_align_content,
+ 	css__parse_align_items,
+ 	css__parse_align_self,
++	css__parse_animation,
++	css__parse_animation_delay,
++	css__parse_animation_direction,
++	css__parse_animation_duration,
++	css__parse_animation_fill_mode,
++	css__parse_animation_iteration_count,
++	css__parse_animation_name,
++	css__parse_animation_play_state,
++	css__parse_animation_timing_function,
+ 	css__parse_aspect_ratio,
+ 	css__parse_azimuth,
+ 	css__parse_background,
+@@ -177,6 +186,11 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
+ 	css__parse_top,
+ 	css__parse_transform,
+ 	css__parse_transform_origin,
++	css__parse_transition,
++	css__parse_transition_delay,
++	css__parse_transition_duration,
++	css__parse_transition_property,
++	css__parse_transition_timing_function,
+ 	css__parse_unicode_bidi,
+ 	css__parse_vertical_align,
+ 	css__parse_visibility,
+@@ -335,4 +349,16 @@ const uint32_t property_unit_mask[CSS_N_PROPERTIES] = {
+ 	[CSS_PROP_GRID_COLUMN_END]       = 0,
+ 	[CSS_PROP_JUSTIFY_ITEMS]         = 0,
+ 	[CSS_PROP_JUSTIFY_SELF]          = 0,
++	[CSS_PROP_TRANSITION_PROPERTY] = 0,
++	[CSS_PROP_TRANSITION_DURATION] = 0,
++	[CSS_PROP_TRANSITION_TIMING_FUNCTION] = 0,
++	[CSS_PROP_TRANSITION_DELAY] = 0,
++	[CSS_PROP_ANIMATION_NAME] = 0,
++	[CSS_PROP_ANIMATION_DURATION] = 0,
++	[CSS_PROP_ANIMATION_TIMING_FUNCTION] = 0,
++	[CSS_PROP_ANIMATION_DELAY] = 0,
++	[CSS_PROP_ANIMATION_ITERATION_COUNT] = 0,
++	[CSS_PROP_ANIMATION_DIRECTION] = 0,
++	[CSS_PROP_ANIMATION_FILL_MODE] = 0,
++	[CSS_PROP_ANIMATION_PLAY_STATE] = 0,
+ };
+diff --git a/src/parse/properties/properties.h b/src/parse/properties/properties.h
+index 19e8470..65573b0 100644
+--- a/src/parse/properties/properties.h
++++ b/src/parse/properties/properties.h
+@@ -115,6 +115,49 @@ css_error css__parse_place_items(css_language *c,
+ css_error css__parse_place_self(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result);
++/* (OSSys) anim.c */
++css_error css__parse_transition_property(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_transition_duration(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_transition_timing_function(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_transition_delay(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_animation_name(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_animation_duration(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_animation_timing_function(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_animation_delay(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_animation_iteration_count(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_animation_direction(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_animation_fill_mode(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_animation_play_state(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_transition(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_animation(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
+ /* (OSSys) webprops.c */
+ css_error css__parse_aspect_ratio(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+diff --git a/src/parse/propstrings.c b/src/parse/propstrings.c
+index 8b58d19..a6f871f 100644
+--- a/src/parse/propstrings.c
++++ b/src/parse/propstrings.c
+@@ -94,6 +94,15 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
+ 	SMAP("align-content"),
+ 	SMAP("align-items"),
+ 	SMAP("align-self"),
++	SMAP("animation"),
++	SMAP("animation-delay"),
++	SMAP("animation-direction"),
++	SMAP("animation-duration"),
++	SMAP("animation-fill-mode"),
++	SMAP("animation-iteration-count"),
++	SMAP("animation-name"),
++	SMAP("animation-play-state"),
++	SMAP("animation-timing-function"),
+ 	SMAP("aspect-ratio"),
+ 	SMAP("azimuth"),
+ 	SMAP("background"),
+@@ -256,6 +265,11 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
+ 	SMAP("top"),
+ 	SMAP("transform"),
+ 	SMAP("transform-origin"),
++	SMAP("transition"),
++	SMAP("transition-delay"),
++	SMAP("transition-duration"),
++	SMAP("transition-property"),
++	SMAP("transition-timing-function"),
+ 	SMAP("unicode-bidi"),
+ 	SMAP("vertical-align"),
+ 	SMAP("visibility"),
+diff --git a/src/parse/propstrings.h b/src/parse/propstrings.h
+index f052b81..f85f430 100644
+--- a/src/parse/propstrings.h
++++ b/src/parse/propstrings.h
+@@ -39,7 +39,10 @@ enum {
+ 	/* Properties */
+ 	FIRST_PROP,
+ 
+-	ALIGN_CONTENT = FIRST_PROP, ALIGN_ITEMS, ALIGN_SELF, ASPECT_RATIO, AZIMUTH,
++	ALIGN_CONTENT = FIRST_PROP, ALIGN_ITEMS, ALIGN_SELF, ANIMATION,
++	ANIMATION_DELAY, ANIMATION_DIRECTION, ANIMATION_DURATION,
++	ANIMATION_FILL_MODE, ANIMATION_ITERATION_COUNT, ANIMATION_NAME,
++	ANIMATION_PLAY_STATE, ANIMATION_TIMING_FUNCTION, ASPECT_RATIO, AZIMUTH,
+ 	BACKGROUND, BACKGROUND_ATTACHMENT, BACKGROUND_COLOR, BACKGROUND_IMAGE,
+ 	BACKGROUND_POSITION, BACKGROUND_REPEAT, BORDER, BORDER_BOTTOM,
+ 	BORDER_BOTTOM_COLOR, BORDER_BOTTOM_STYLE, BORDER_BOTTOM_WIDTH,
+@@ -72,7 +75,9 @@ enum {
+ 	PLACE_SELF, PLAY_DURING, POSITION,
+ 	QUOTES, RICHNESS, RIGHT, ROW_GAP, SPEAK_HEADER, SPEAK_NUMERAL, SPEAK_PUNCTUATION,
+ 	SPEAK, SPEECH_RATE, STRESS, STROKE_OPACITY, TABLE_LAYOUT, TEXT_ALIGN,
+-	TEXT_DECORATION, TEXT_INDENT, TEXT_TRANSFORM, TOP, TRANSFORM, TRANSFORM_ORIGIN, UNICODE_BIDI,
++	TEXT_DECORATION, TEXT_INDENT, TEXT_TRANSFORM, TOP, TRANSFORM, TRANSFORM_ORIGIN, TRANSITION,
++	TRANSITION_DELAY, TRANSITION_DURATION, TRANSITION_PROPERTY,
++	TRANSITION_TIMING_FUNCTION, UNICODE_BIDI,
+ 	VERTICAL_ALIGN, VISIBILITY, VOICE_FAMILY, VOLUME, WHITE_SPACE, WIDOWS,
+ 	WIDTH, WORD_SPACING, WRITING_MODE, Z_INDEX,
+ 
+diff --git a/src/select/autogenerated_computed.h b/src/select/autogenerated_computed.h
+index 0909a60..cf1b05f 100644
+--- a/src/select/autogenerated_computed.h
++++ b/src/select/autogenerated_computed.h
+@@ -13,6 +13,14 @@ struct css_computed_style_i {
+  * align_content                    3             
+  * align_items                      3             
+  * align_self                       3             
++ * animation_delay                  1             sizeof(ptr)
++ * animation_direction              1             sizeof(ptr)
++ * animation_duration               1             sizeof(ptr)
++ * animation_fill_mode              1             sizeof(ptr)
++ * animation_iteration_count        1             sizeof(ptr)
++ * animation_name                   1             sizeof(ptr)
++ * animation_play_state             1             sizeof(ptr)
++ * animation_timing_function        1             sizeof(ptr)
+  * aspect_ratio                     2               4
+  * background_attachment            2             
+  * background_color                 2               4
+@@ -120,6 +128,10 @@ struct css_computed_style_i {
+  * top                              2 + 5           4
+  * transform                        1             sizeof(ptr)
+  * transform_origin                 1 + 10          8
++ * transition_delay                 1             sizeof(ptr)
++ * transition_duration              1             sizeof(ptr)
++ * transition_property              1             sizeof(ptr)
++ * transition_timing_function       1             sizeof(ptr)
+  * unicode_bidi                     2             
+  * vertical_align                   4 + 5           4
+  * visibility                       2             
+@@ -159,9 +171,9 @@ struct css_computed_style_i {
+  * quotes                           1             sizeof(ptr)
+  * 
+  * ---                            ---             ---
+- *                                506 bits        252 + 18sizeof(ptr) bytes
++ *                                518 bits        252 + 30sizeof(ptr) bytes
+  *                                ===================
+- *                                316 + 18sizeof(ptr) bytes
++ *                                317 + 30sizeof(ptr) bytes
+  * 
+  * Bit allocations:
+  * 
+@@ -217,17 +229,31 @@ struct css_computed_style_i {
+  * 
+  * 14 pppppplllllltttttdddddcccccbbbbr
+  * padding_bottom; list_style_type; text_decoration; display; cursor;
+- * break_before; transform
++ * break_before; transition_timing_function
+  * 
+- * 15 bbaasqorplgidwecutmfxynCOk......
+- * background_attachment; aspect_ratio; stroke_opacity; quotes; orphans; order;
+- * opacity; list_style_image; grid_template_rows; grid_template_columns;
+- * grid_template_areas; grid_row_start; grid_row_end; grid_column_start;
+- * grid_column_end; grid_auto_rows; grid_auto_columns; flex_shrink; flex_grow;
+- * fill_opacity; counter_reset; counter_increment; color; background_image
++ * 15 bbaatrnsoqpdclgiewGumRIfxyCOLkAN
++ * background_attachment; aspect_ratio; transition_property;
++ * transition_duration; transition_delay; transform; stroke_opacity; quotes;
++ * orphans; order; opacity; list_style_image; grid_template_rows;
++ * grid_template_columns; grid_template_areas; grid_row_start; grid_row_end;
++ * grid_column_start; grid_column_end; grid_auto_rows; grid_auto_columns;
++ * flex_shrink; flex_grow; fill_opacity; counter_reset; counter_increment;
++ * color; background_image; animation_timing_function; animation_play_state
++ * 
++ * 16 animto..........................
++ * animation_name; animation_iteration_count; animation_fill_mode;
++ * animation_duration; animation_direction; animation_delay
+  */
+-	uint32_t bits[16];
++	uint32_t bits[17];
+ 	
++	lwc_string *animation_delay;
++	lwc_string *animation_direction;
++	lwc_string *animation_duration;
++	lwc_string *animation_fill_mode;
++	lwc_string *animation_iteration_count;
++	lwc_string *animation_name;
++	lwc_string *animation_play_state;
++	lwc_string *animation_timing_function;
+ 	css_fixed aspect_ratio;
+ 	css_color background_color;
+ 	lwc_string *background_image;
+@@ -298,6 +324,10 @@ struct css_computed_style_i {
+ 	lwc_string *transform;
+ 	css_fixed transform_origin_a;
+ 	css_fixed transform_origin_b;
++	lwc_string *transition_delay;
++	lwc_string *transition_duration;
++	lwc_string *transition_property;
++	lwc_string *transition_timing_function;
+ 	css_fixed vertical_align;
+ 	int32_t widows;
+ 	css_fixed width;
+diff --git a/src/select/autogenerated_propget.h b/src/select/autogenerated_propget.h
+index 8c58779..e390997 100644
+--- a/src/select/autogenerated_propget.h
++++ b/src/select/autogenerated_propget.h
+@@ -84,6 +84,236 @@ static inline uint8_t get_align_self(const css_computed_style *style)
+ #undef ALIGN_SELF_SHIFT
+ #undef ALIGN_SELF_MASK
+ 
++#define ANIMATION_DELAY_INDEX 16
++#define ANIMATION_DELAY_SHIFT 26
++#define ANIMATION_DELAY_MASK 0x4000000
++static inline uint8_t get_animation_delay_bits(const css_computed_style *style)
++{
++	uint32_t bits = style->i.bits[ANIMATION_DELAY_INDEX];
++	bits &= ANIMATION_DELAY_MASK;
++	bits >>= ANIMATION_DELAY_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_animation_delay(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint32_t bits = style->i.bits[ANIMATION_DELAY_INDEX];
++	bits &= ANIMATION_DELAY_MASK;
++	bits >>= ANIMATION_DELAY_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.animation_delay;
++	
++	return (bits & 0x1);
++}
++#undef ANIMATION_DELAY_INDEX
++#undef ANIMATION_DELAY_SHIFT
++#undef ANIMATION_DELAY_MASK
++
++#define ANIMATION_DIRECTION_INDEX 16
++#define ANIMATION_DIRECTION_SHIFT 27
++#define ANIMATION_DIRECTION_MASK 0x8000000
++static inline uint8_t get_animation_direction_bits(const css_computed_style
++		*style)
++{
++	uint32_t bits = style->i.bits[ANIMATION_DIRECTION_INDEX];
++	bits &= ANIMATION_DIRECTION_MASK;
++	bits >>= ANIMATION_DIRECTION_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_animation_direction(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint32_t bits = style->i.bits[ANIMATION_DIRECTION_INDEX];
++	bits &= ANIMATION_DIRECTION_MASK;
++	bits >>= ANIMATION_DIRECTION_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.animation_direction;
++	
++	return (bits & 0x1);
++}
++#undef ANIMATION_DIRECTION_INDEX
++#undef ANIMATION_DIRECTION_SHIFT
++#undef ANIMATION_DIRECTION_MASK
++
++#define ANIMATION_DURATION_INDEX 16
++#define ANIMATION_DURATION_SHIFT 28
++#define ANIMATION_DURATION_MASK 0x10000000
++static inline uint8_t get_animation_duration_bits(const css_computed_style
++		*style)
++{
++	uint32_t bits = style->i.bits[ANIMATION_DURATION_INDEX];
++	bits &= ANIMATION_DURATION_MASK;
++	bits >>= ANIMATION_DURATION_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_animation_duration(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint32_t bits = style->i.bits[ANIMATION_DURATION_INDEX];
++	bits &= ANIMATION_DURATION_MASK;
++	bits >>= ANIMATION_DURATION_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.animation_duration;
++	
++	return (bits & 0x1);
++}
++#undef ANIMATION_DURATION_INDEX
++#undef ANIMATION_DURATION_SHIFT
++#undef ANIMATION_DURATION_MASK
++
++#define ANIMATION_FILL_MODE_INDEX 16
++#define ANIMATION_FILL_MODE_SHIFT 29
++#define ANIMATION_FILL_MODE_MASK 0x20000000
++static inline uint8_t get_animation_fill_mode_bits(const css_computed_style
++		*style)
++{
++	uint32_t bits = style->i.bits[ANIMATION_FILL_MODE_INDEX];
++	bits &= ANIMATION_FILL_MODE_MASK;
++	bits >>= ANIMATION_FILL_MODE_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_animation_fill_mode(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint32_t bits = style->i.bits[ANIMATION_FILL_MODE_INDEX];
++	bits &= ANIMATION_FILL_MODE_MASK;
++	bits >>= ANIMATION_FILL_MODE_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.animation_fill_mode;
++	
++	return (bits & 0x1);
++}
++#undef ANIMATION_FILL_MODE_INDEX
++#undef ANIMATION_FILL_MODE_SHIFT
++#undef ANIMATION_FILL_MODE_MASK
++
++#define ANIMATION_ITERATION_COUNT_INDEX 16
++#define ANIMATION_ITERATION_COUNT_SHIFT 30
++#define ANIMATION_ITERATION_COUNT_MASK 0x40000000
++static inline uint8_t get_animation_iteration_count_bits(const
++		css_computed_style *style)
++{
++	uint32_t bits = style->i.bits[ANIMATION_ITERATION_COUNT_INDEX];
++	bits &= ANIMATION_ITERATION_COUNT_MASK;
++	bits >>= ANIMATION_ITERATION_COUNT_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_animation_iteration_count(const css_computed_style
++		*style, lwc_string **string)
++{
++	uint32_t bits = style->i.bits[ANIMATION_ITERATION_COUNT_INDEX];
++	bits &= ANIMATION_ITERATION_COUNT_MASK;
++	bits >>= ANIMATION_ITERATION_COUNT_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.animation_iteration_count;
++	
++	return (bits & 0x1);
++}
++#undef ANIMATION_ITERATION_COUNT_INDEX
++#undef ANIMATION_ITERATION_COUNT_SHIFT
++#undef ANIMATION_ITERATION_COUNT_MASK
++
++#define ANIMATION_NAME_INDEX 16
++#define ANIMATION_NAME_SHIFT 31
++#define ANIMATION_NAME_MASK 0x80000000
++static inline uint8_t get_animation_name_bits(const css_computed_style *style)
++{
++	uint32_t bits = style->i.bits[ANIMATION_NAME_INDEX];
++	bits &= ANIMATION_NAME_MASK;
++	bits >>= ANIMATION_NAME_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_animation_name(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint32_t bits = style->i.bits[ANIMATION_NAME_INDEX];
++	bits &= ANIMATION_NAME_MASK;
++	bits >>= ANIMATION_NAME_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.animation_name;
++	
++	return (bits & 0x1);
++}
++#undef ANIMATION_NAME_INDEX
++#undef ANIMATION_NAME_SHIFT
++#undef ANIMATION_NAME_MASK
++
++#define ANIMATION_PLAY_STATE_INDEX 15
++#define ANIMATION_PLAY_STATE_SHIFT 0
++#define ANIMATION_PLAY_STATE_MASK 0x1
++static inline uint8_t get_animation_play_state_bits(const css_computed_style
++		*style)
++{
++	uint32_t bits = style->i.bits[ANIMATION_PLAY_STATE_INDEX];
++	bits &= ANIMATION_PLAY_STATE_MASK;
++	bits >>= ANIMATION_PLAY_STATE_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_animation_play_state(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint32_t bits = style->i.bits[ANIMATION_PLAY_STATE_INDEX];
++	bits &= ANIMATION_PLAY_STATE_MASK;
++	bits >>= ANIMATION_PLAY_STATE_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.animation_play_state;
++	
++	return (bits & 0x1);
++}
++#undef ANIMATION_PLAY_STATE_INDEX
++#undef ANIMATION_PLAY_STATE_SHIFT
++#undef ANIMATION_PLAY_STATE_MASK
++
++#define ANIMATION_TIMING_FUNCTION_INDEX 15
++#define ANIMATION_TIMING_FUNCTION_SHIFT 1
++#define ANIMATION_TIMING_FUNCTION_MASK 0x2
++static inline uint8_t get_animation_timing_function_bits(const
++		css_computed_style *style)
++{
++	uint32_t bits = style->i.bits[ANIMATION_TIMING_FUNCTION_INDEX];
++	bits &= ANIMATION_TIMING_FUNCTION_MASK;
++	bits >>= ANIMATION_TIMING_FUNCTION_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_animation_timing_function(const css_computed_style
++		*style, lwc_string **string)
++{
++	uint32_t bits = style->i.bits[ANIMATION_TIMING_FUNCTION_INDEX];
++	bits &= ANIMATION_TIMING_FUNCTION_MASK;
++	bits >>= ANIMATION_TIMING_FUNCTION_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.animation_timing_function;
++	
++	return (bits & 0x1);
++}
++#undef ANIMATION_TIMING_FUNCTION_INDEX
++#undef ANIMATION_TIMING_FUNCTION_SHIFT
++#undef ANIMATION_TIMING_FUNCTION_MASK
++
+ #define ASPECT_RATIO_INDEX 15
+ #define ASPECT_RATIO_SHIFT 28
+ #define ASPECT_RATIO_MASK 0x30000000
+@@ -170,8 +400,8 @@ static inline uint8_t get_background_color(const css_computed_style *style,
+ #undef BACKGROUND_COLOR_MASK
+ 
+ #define BACKGROUND_IMAGE_INDEX 15
+-#define BACKGROUND_IMAGE_SHIFT 6
+-#define BACKGROUND_IMAGE_MASK 0x40
++#define BACKGROUND_IMAGE_SHIFT 2
++#define BACKGROUND_IMAGE_MASK 0x4
+ static inline uint8_t get_background_image_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[BACKGROUND_IMAGE_INDEX];
+@@ -908,8 +1138,8 @@ static inline uint8_t get_clip(
+ #undef CLIP_MASK
+ 
+ #define COLOR_INDEX 15
+-#define COLOR_SHIFT 7
+-#define COLOR_MASK 0x80
++#define COLOR_SHIFT 3
++#define COLOR_MASK 0x8
+ static inline uint8_t get_color_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[COLOR_INDEX];
+@@ -1196,8 +1426,8 @@ static inline uint8_t get_content(const css_computed_style *style, const
+ #undef CONTENT_MASK
+ 
+ #define COUNTER_INCREMENT_INDEX 15
+-#define COUNTER_INCREMENT_SHIFT 8
+-#define COUNTER_INCREMENT_MASK 0x100
++#define COUNTER_INCREMENT_SHIFT 4
++#define COUNTER_INCREMENT_MASK 0x10
+ static inline uint8_t get_counter_increment_bits(const css_computed_style
+ 		*style)
+ {
+@@ -1225,8 +1455,8 @@ static inline uint8_t get_counter_increment(const css_computed_style *style,
+ #undef COUNTER_INCREMENT_MASK
+ 
+ #define COUNTER_RESET_INDEX 15
+-#define COUNTER_RESET_SHIFT 9
+-#define COUNTER_RESET_MASK 0x200
++#define COUNTER_RESET_SHIFT 5
++#define COUNTER_RESET_MASK 0x20
+ static inline uint8_t get_counter_reset_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[COUNTER_RESET_INDEX];
+@@ -1359,8 +1589,8 @@ static inline uint8_t get_empty_cells(const css_computed_style *style)
+ #undef EMPTY_CELLS_MASK
+ 
+ #define FILL_OPACITY_INDEX 15
+-#define FILL_OPACITY_SHIFT 10
+-#define FILL_OPACITY_MASK 0x400
++#define FILL_OPACITY_SHIFT 6
++#define FILL_OPACITY_MASK 0x40
+ static inline uint8_t get_fill_opacity_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[FILL_OPACITY_INDEX];
+@@ -1446,8 +1676,8 @@ static inline uint8_t get_flex_direction(const css_computed_style *style)
+ #undef FLEX_DIRECTION_MASK
+ 
+ #define FLEX_GROW_INDEX 15
+-#define FLEX_GROW_SHIFT 11
+-#define FLEX_GROW_MASK 0x800
++#define FLEX_GROW_SHIFT 7
++#define FLEX_GROW_MASK 0x80
+ static inline uint8_t get_flex_grow_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[FLEX_GROW_INDEX];
+@@ -1476,8 +1706,8 @@ static inline uint8_t get_flex_grow(const css_computed_style *style, css_fixed
+ #undef FLEX_GROW_MASK
+ 
+ #define FLEX_SHRINK_INDEX 15
+-#define FLEX_SHRINK_SHIFT 12
+-#define FLEX_SHRINK_MASK 0x1000
++#define FLEX_SHRINK_SHIFT 8
++#define FLEX_SHRINK_MASK 0x100
+ static inline uint8_t get_flex_shrink_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[FLEX_SHRINK_INDEX];
+@@ -1695,8 +1925,8 @@ static inline uint8_t get_font_weight(const css_computed_style *style)
+ #undef FONT_WEIGHT_MASK
+ 
+ #define GRID_AUTO_COLUMNS_INDEX 15
+-#define GRID_AUTO_COLUMNS_SHIFT 13
+-#define GRID_AUTO_COLUMNS_MASK 0x2000
++#define GRID_AUTO_COLUMNS_SHIFT 9
++#define GRID_AUTO_COLUMNS_MASK 0x200
+ static inline uint8_t get_grid_auto_columns_bits(const css_computed_style
+ 		*style)
+ {
+@@ -1750,8 +1980,8 @@ static inline uint8_t get_grid_auto_flow(const css_computed_style *style)
+ #undef GRID_AUTO_FLOW_MASK
+ 
+ #define GRID_AUTO_ROWS_INDEX 15
+-#define GRID_AUTO_ROWS_SHIFT 14
+-#define GRID_AUTO_ROWS_MASK 0x4000
++#define GRID_AUTO_ROWS_SHIFT 10
++#define GRID_AUTO_ROWS_MASK 0x400
+ static inline uint8_t get_grid_auto_rows_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[GRID_AUTO_ROWS_INDEX];
+@@ -1778,8 +2008,8 @@ static inline uint8_t get_grid_auto_rows(const css_computed_style *style,
+ #undef GRID_AUTO_ROWS_MASK
+ 
+ #define GRID_COLUMN_END_INDEX 15
+-#define GRID_COLUMN_END_SHIFT 15
+-#define GRID_COLUMN_END_MASK 0x8000
++#define GRID_COLUMN_END_SHIFT 11
++#define GRID_COLUMN_END_MASK 0x800
+ static inline uint8_t get_grid_column_end_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[GRID_COLUMN_END_INDEX];
+@@ -1806,8 +2036,8 @@ static inline uint8_t get_grid_column_end(const css_computed_style *style,
+ #undef GRID_COLUMN_END_MASK
+ 
+ #define GRID_COLUMN_START_INDEX 15
+-#define GRID_COLUMN_START_SHIFT 16
+-#define GRID_COLUMN_START_MASK 0x10000
++#define GRID_COLUMN_START_SHIFT 12
++#define GRID_COLUMN_START_MASK 0x1000
+ static inline uint8_t get_grid_column_start_bits(const css_computed_style
+ 		*style)
+ {
+@@ -1835,8 +2065,8 @@ static inline uint8_t get_grid_column_start(const css_computed_style *style,
+ #undef GRID_COLUMN_START_MASK
+ 
+ #define GRID_ROW_END_INDEX 15
+-#define GRID_ROW_END_SHIFT 17
+-#define GRID_ROW_END_MASK 0x20000
++#define GRID_ROW_END_SHIFT 13
++#define GRID_ROW_END_MASK 0x2000
+ static inline uint8_t get_grid_row_end_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[GRID_ROW_END_INDEX];
+@@ -1863,8 +2093,8 @@ static inline uint8_t get_grid_row_end(const css_computed_style *style,
+ #undef GRID_ROW_END_MASK
+ 
+ #define GRID_ROW_START_INDEX 15
+-#define GRID_ROW_START_SHIFT 18
+-#define GRID_ROW_START_MASK 0x40000
++#define GRID_ROW_START_SHIFT 14
++#define GRID_ROW_START_MASK 0x4000
+ static inline uint8_t get_grid_row_start_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[GRID_ROW_START_INDEX];
+@@ -1891,8 +2121,8 @@ static inline uint8_t get_grid_row_start(const css_computed_style *style,
+ #undef GRID_ROW_START_MASK
+ 
+ #define GRID_TEMPLATE_AREAS_INDEX 15
+-#define GRID_TEMPLATE_AREAS_SHIFT 19
+-#define GRID_TEMPLATE_AREAS_MASK 0x80000
++#define GRID_TEMPLATE_AREAS_SHIFT 15
++#define GRID_TEMPLATE_AREAS_MASK 0x8000
+ static inline uint8_t get_grid_template_areas_bits(const css_computed_style
+ 		*style)
+ {
+@@ -1920,8 +2150,8 @@ static inline uint8_t get_grid_template_areas(const css_computed_style *style,
+ #undef GRID_TEMPLATE_AREAS_MASK
+ 
+ #define GRID_TEMPLATE_COLUMNS_INDEX 15
+-#define GRID_TEMPLATE_COLUMNS_SHIFT 20
+-#define GRID_TEMPLATE_COLUMNS_MASK 0x100000
++#define GRID_TEMPLATE_COLUMNS_SHIFT 16
++#define GRID_TEMPLATE_COLUMNS_MASK 0x10000
+ static inline uint8_t get_grid_template_columns_bits(const css_computed_style
+ 		*style)
+ {
+@@ -1949,8 +2179,8 @@ static inline uint8_t get_grid_template_columns(const css_computed_style
+ #undef GRID_TEMPLATE_COLUMNS_MASK
+ 
+ #define GRID_TEMPLATE_ROWS_INDEX 15
+-#define GRID_TEMPLATE_ROWS_SHIFT 21
+-#define GRID_TEMPLATE_ROWS_MASK 0x200000
++#define GRID_TEMPLATE_ROWS_SHIFT 17
++#define GRID_TEMPLATE_ROWS_MASK 0x20000
+ static inline uint8_t get_grid_template_rows_bits(const css_computed_style
+ 		*style)
+ {
+@@ -2185,8 +2415,8 @@ static inline uint8_t get_line_height(
+ #undef LINE_HEIGHT_MASK
+ 
+ #define LIST_STYLE_IMAGE_INDEX 15
+-#define LIST_STYLE_IMAGE_SHIFT 22
+-#define LIST_STYLE_IMAGE_MASK 0x400000
++#define LIST_STYLE_IMAGE_SHIFT 18
++#define LIST_STYLE_IMAGE_MASK 0x40000
+ static inline uint8_t get_list_style_image_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[LIST_STYLE_IMAGE_INDEX];
+@@ -2540,8 +2770,8 @@ static inline uint8_t get_object_fit(const css_computed_style *style)
+ #undef OBJECT_FIT_MASK
+ 
+ #define OPACITY_INDEX 15
+-#define OPACITY_SHIFT 23
+-#define OPACITY_MASK 0x800000
++#define OPACITY_SHIFT 19
++#define OPACITY_MASK 0x80000
+ static inline uint8_t get_opacity_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[OPACITY_INDEX];
+@@ -2570,8 +2800,8 @@ static inline uint8_t get_opacity(const css_computed_style *style, css_fixed
+ #undef OPACITY_MASK
+ 
+ #define ORDER_INDEX 15
+-#define ORDER_SHIFT 24
+-#define ORDER_MASK 0x1000000
++#define ORDER_SHIFT 20
++#define ORDER_MASK 0x100000
+ static inline uint8_t get_order_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[ORDER_INDEX];
+@@ -2600,8 +2830,8 @@ static inline uint8_t get_order(const css_computed_style *style, int32_t
+ #undef ORDER_MASK
+ 
+ #define ORPHANS_INDEX 15
+-#define ORPHANS_SHIFT 25
+-#define ORPHANS_MASK 0x2000000
++#define ORPHANS_SHIFT 21
++#define ORPHANS_MASK 0x200000
+ static inline uint8_t get_orphans_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[ORPHANS_INDEX];
+@@ -2997,8 +3227,8 @@ static inline uint8_t get_position(const css_computed_style *style)
+ #undef POSITION_MASK
+ 
+ #define QUOTES_INDEX 15
+-#define QUOTES_SHIFT 26
+-#define QUOTES_MASK 0x4000000
++#define QUOTES_SHIFT 22
++#define QUOTES_MASK 0x400000
+ static inline uint8_t get_quotes_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[QUOTES_INDEX];
+@@ -3087,8 +3317,8 @@ static inline uint8_t get_row_gap(const css_computed_style *style, css_fixed
+ #undef ROW_GAP_MASK
+ 
+ #define STROKE_OPACITY_INDEX 15
+-#define STROKE_OPACITY_SHIFT 27
+-#define STROKE_OPACITY_MASK 0x8000000
++#define STROKE_OPACITY_SHIFT 23
++#define STROKE_OPACITY_MASK 0x800000
+ static inline uint8_t get_stroke_opacity_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[STROKE_OPACITY_INDEX];
+@@ -3282,9 +3512,9 @@ static inline uint8_t get_top(const css_computed_style *style, css_fixed
+ #undef TOP_SHIFT
+ #undef TOP_MASK
+ 
+-#define TRANSFORM_INDEX 14
+-#define TRANSFORM_SHIFT 0
+-#define TRANSFORM_MASK 0x1
++#define TRANSFORM_INDEX 15
++#define TRANSFORM_SHIFT 24
++#define TRANSFORM_MASK 0x1000000
+ static inline uint8_t get_transform_bits(const css_computed_style *style)
+ {
+ 	uint32_t bits = style->i.bits[TRANSFORM_INDEX];
+@@ -3344,6 +3574,121 @@ static inline uint8_t get_transform_origin(const css_computed_style *style,
+ #undef TRANSFORM_ORIGIN_SHIFT
+ #undef TRANSFORM_ORIGIN_MASK
+ 
++#define TRANSITION_DELAY_INDEX 15
++#define TRANSITION_DELAY_SHIFT 25
++#define TRANSITION_DELAY_MASK 0x2000000
++static inline uint8_t get_transition_delay_bits(const css_computed_style *style)
++{
++	uint32_t bits = style->i.bits[TRANSITION_DELAY_INDEX];
++	bits &= TRANSITION_DELAY_MASK;
++	bits >>= TRANSITION_DELAY_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_transition_delay(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint32_t bits = style->i.bits[TRANSITION_DELAY_INDEX];
++	bits &= TRANSITION_DELAY_MASK;
++	bits >>= TRANSITION_DELAY_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.transition_delay;
++	
++	return (bits & 0x1);
++}
++#undef TRANSITION_DELAY_INDEX
++#undef TRANSITION_DELAY_SHIFT
++#undef TRANSITION_DELAY_MASK
++
++#define TRANSITION_DURATION_INDEX 15
++#define TRANSITION_DURATION_SHIFT 26
++#define TRANSITION_DURATION_MASK 0x4000000
++static inline uint8_t get_transition_duration_bits(const css_computed_style
++		*style)
++{
++	uint32_t bits = style->i.bits[TRANSITION_DURATION_INDEX];
++	bits &= TRANSITION_DURATION_MASK;
++	bits >>= TRANSITION_DURATION_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_transition_duration(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint32_t bits = style->i.bits[TRANSITION_DURATION_INDEX];
++	bits &= TRANSITION_DURATION_MASK;
++	bits >>= TRANSITION_DURATION_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.transition_duration;
++	
++	return (bits & 0x1);
++}
++#undef TRANSITION_DURATION_INDEX
++#undef TRANSITION_DURATION_SHIFT
++#undef TRANSITION_DURATION_MASK
++
++#define TRANSITION_PROPERTY_INDEX 15
++#define TRANSITION_PROPERTY_SHIFT 27
++#define TRANSITION_PROPERTY_MASK 0x8000000
++static inline uint8_t get_transition_property_bits(const css_computed_style
++		*style)
++{
++	uint32_t bits = style->i.bits[TRANSITION_PROPERTY_INDEX];
++	bits &= TRANSITION_PROPERTY_MASK;
++	bits >>= TRANSITION_PROPERTY_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_transition_property(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint32_t bits = style->i.bits[TRANSITION_PROPERTY_INDEX];
++	bits &= TRANSITION_PROPERTY_MASK;
++	bits >>= TRANSITION_PROPERTY_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.transition_property;
++	
++	return (bits & 0x1);
++}
++#undef TRANSITION_PROPERTY_INDEX
++#undef TRANSITION_PROPERTY_SHIFT
++#undef TRANSITION_PROPERTY_MASK
++
++#define TRANSITION_TIMING_FUNCTION_INDEX 14
++#define TRANSITION_TIMING_FUNCTION_SHIFT 0
++#define TRANSITION_TIMING_FUNCTION_MASK 0x1
++static inline uint8_t get_transition_timing_function_bits(const
++		css_computed_style *style)
++{
++	uint32_t bits = style->i.bits[TRANSITION_TIMING_FUNCTION_INDEX];
++	bits &= TRANSITION_TIMING_FUNCTION_MASK;
++	bits >>= TRANSITION_TIMING_FUNCTION_SHIFT;
++	
++	/* 1bit: t : type */
++	return (bits & 0x1);
++}
++static inline uint8_t get_transition_timing_function(const css_computed_style
++		*style, lwc_string **string)
++{
++	uint32_t bits = style->i.bits[TRANSITION_TIMING_FUNCTION_INDEX];
++	bits &= TRANSITION_TIMING_FUNCTION_MASK;
++	bits >>= TRANSITION_TIMING_FUNCTION_SHIFT;
++	
++	/* 1bit: t : type */
++	*string = style->i.transition_timing_function;
++	
++	return (bits & 0x1);
++}
++#undef TRANSITION_TIMING_FUNCTION_INDEX
++#undef TRANSITION_TIMING_FUNCTION_SHIFT
++#undef TRANSITION_TIMING_FUNCTION_MASK
++
+ #define UNICODE_BIDI_INDEX 11
+ #define UNICODE_BIDI_SHIFT 14
+ #define UNICODE_BIDI_MASK 0xc000
+diff --git a/src/select/autogenerated_propset.h b/src/select/autogenerated_propset.h
+index f019bab..4585928 100644
+--- a/src/select/autogenerated_propset.h
++++ b/src/select/autogenerated_propset.h
+@@ -63,6 +63,246 @@ static inline css_error set_align_self(css_computed_style *style, uint8_t type)
+ #undef ALIGN_SELF_SHIFT
+ #undef ALIGN_SELF_MASK
+ 
++#define ANIMATION_DELAY_INDEX 16
++#define ANIMATION_DELAY_SHIFT 26
++#define ANIMATION_DELAY_MASK 0x4000000
++
++static inline css_error set_animation_delay(css_computed_style *style, uint8_t
++		type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[ANIMATION_DELAY_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~ANIMATION_DELAY_MASK) | (((uint32_t)type & 0x1) <<
++			ANIMATION_DELAY_SHIFT);
++	
++	lwc_string *old_string = style->i.animation_delay;
++	
++	if (string != NULL) {
++		style->i.animation_delay = lwc_string_ref(string);
++	} else {
++		style->i.animation_delay = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef ANIMATION_DELAY_INDEX
++#undef ANIMATION_DELAY_SHIFT
++#undef ANIMATION_DELAY_MASK
++
++#define ANIMATION_DIRECTION_INDEX 16
++#define ANIMATION_DIRECTION_SHIFT 27
++#define ANIMATION_DIRECTION_MASK 0x8000000
++
++static inline css_error set_animation_direction(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[ANIMATION_DIRECTION_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~ANIMATION_DIRECTION_MASK) | (((uint32_t)type & 0x1)
++			<< ANIMATION_DIRECTION_SHIFT);
++	
++	lwc_string *old_string = style->i.animation_direction;
++	
++	if (string != NULL) {
++		style->i.animation_direction = lwc_string_ref(string);
++	} else {
++		style->i.animation_direction = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef ANIMATION_DIRECTION_INDEX
++#undef ANIMATION_DIRECTION_SHIFT
++#undef ANIMATION_DIRECTION_MASK
++
++#define ANIMATION_DURATION_INDEX 16
++#define ANIMATION_DURATION_SHIFT 28
++#define ANIMATION_DURATION_MASK 0x10000000
++
++static inline css_error set_animation_duration(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[ANIMATION_DURATION_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~ANIMATION_DURATION_MASK) | (((uint32_t)type & 0x1) <<
++			ANIMATION_DURATION_SHIFT);
++	
++	lwc_string *old_string = style->i.animation_duration;
++	
++	if (string != NULL) {
++		style->i.animation_duration = lwc_string_ref(string);
++	} else {
++		style->i.animation_duration = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef ANIMATION_DURATION_INDEX
++#undef ANIMATION_DURATION_SHIFT
++#undef ANIMATION_DURATION_MASK
++
++#define ANIMATION_FILL_MODE_INDEX 16
++#define ANIMATION_FILL_MODE_SHIFT 29
++#define ANIMATION_FILL_MODE_MASK 0x20000000
++
++static inline css_error set_animation_fill_mode(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[ANIMATION_FILL_MODE_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~ANIMATION_FILL_MODE_MASK) | (((uint32_t)type & 0x1)
++			<< ANIMATION_FILL_MODE_SHIFT);
++	
++	lwc_string *old_string = style->i.animation_fill_mode;
++	
++	if (string != NULL) {
++		style->i.animation_fill_mode = lwc_string_ref(string);
++	} else {
++		style->i.animation_fill_mode = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef ANIMATION_FILL_MODE_INDEX
++#undef ANIMATION_FILL_MODE_SHIFT
++#undef ANIMATION_FILL_MODE_MASK
++
++#define ANIMATION_ITERATION_COUNT_INDEX 16
++#define ANIMATION_ITERATION_COUNT_SHIFT 30
++#define ANIMATION_ITERATION_COUNT_MASK 0x40000000
++
++static inline css_error set_animation_iteration_count(css_computed_style
++		*style, uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[ANIMATION_ITERATION_COUNT_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~ANIMATION_ITERATION_COUNT_MASK) | (((uint32_t)type &
++			0x1) << ANIMATION_ITERATION_COUNT_SHIFT);
++	
++	lwc_string *old_string = style->i.animation_iteration_count;
++	
++	if (string != NULL) {
++		style->i.animation_iteration_count = lwc_string_ref(string);
++	} else {
++		style->i.animation_iteration_count = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef ANIMATION_ITERATION_COUNT_INDEX
++#undef ANIMATION_ITERATION_COUNT_SHIFT
++#undef ANIMATION_ITERATION_COUNT_MASK
++
++#define ANIMATION_NAME_INDEX 16
++#define ANIMATION_NAME_SHIFT 31
++#define ANIMATION_NAME_MASK 0x80000000
++
++static inline css_error set_animation_name(css_computed_style *style, uint8_t
++		type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[ANIMATION_NAME_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~ANIMATION_NAME_MASK) | (((uint32_t)type & 0x1) <<
++			ANIMATION_NAME_SHIFT);
++	
++	lwc_string *old_string = style->i.animation_name;
++	
++	if (string != NULL) {
++		style->i.animation_name = lwc_string_ref(string);
++	} else {
++		style->i.animation_name = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef ANIMATION_NAME_INDEX
++#undef ANIMATION_NAME_SHIFT
++#undef ANIMATION_NAME_MASK
++
++#define ANIMATION_PLAY_STATE_INDEX 15
++#define ANIMATION_PLAY_STATE_SHIFT 0
++#define ANIMATION_PLAY_STATE_MASK 0x1
++
++static inline css_error set_animation_play_state(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[ANIMATION_PLAY_STATE_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~ANIMATION_PLAY_STATE_MASK) | (((uint32_t)type & 0x1)
++			<< ANIMATION_PLAY_STATE_SHIFT);
++	
++	lwc_string *old_string = style->i.animation_play_state;
++	
++	if (string != NULL) {
++		style->i.animation_play_state = lwc_string_ref(string);
++	} else {
++		style->i.animation_play_state = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef ANIMATION_PLAY_STATE_INDEX
++#undef ANIMATION_PLAY_STATE_SHIFT
++#undef ANIMATION_PLAY_STATE_MASK
++
++#define ANIMATION_TIMING_FUNCTION_INDEX 15
++#define ANIMATION_TIMING_FUNCTION_SHIFT 1
++#define ANIMATION_TIMING_FUNCTION_MASK 0x2
++
++static inline css_error set_animation_timing_function(css_computed_style
++		*style, uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[ANIMATION_TIMING_FUNCTION_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~ANIMATION_TIMING_FUNCTION_MASK) | (((uint32_t)type &
++			0x1) << ANIMATION_TIMING_FUNCTION_SHIFT);
++	
++	lwc_string *old_string = style->i.animation_timing_function;
++	
++	if (string != NULL) {
++		style->i.animation_timing_function = lwc_string_ref(string);
++	} else {
++		style->i.animation_timing_function = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef ANIMATION_TIMING_FUNCTION_INDEX
++#undef ANIMATION_TIMING_FUNCTION_SHIFT
++#undef ANIMATION_TIMING_FUNCTION_MASK
++
+ #define ASPECT_RATIO_INDEX 15
+ #define ASPECT_RATIO_SHIFT 28
+ #define ASPECT_RATIO_MASK 0x30000000
+@@ -125,8 +365,8 @@ static inline css_error set_background_color(css_computed_style *style, uint8_t
+ #undef BACKGROUND_COLOR_MASK
+ 
+ #define BACKGROUND_IMAGE_INDEX 15
+-#define BACKGROUND_IMAGE_SHIFT 6
+-#define BACKGROUND_IMAGE_MASK 0x40
++#define BACKGROUND_IMAGE_SHIFT 2
++#define BACKGROUND_IMAGE_MASK 0x4
+ 
+ static inline css_error set_background_image(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -660,8 +900,8 @@ static inline css_error set_clip(
+ #undef CLIP_MASK
+ 
+ #define COLOR_INDEX 15
+-#define COLOR_SHIFT 7
+-#define COLOR_MASK 0x80
++#define COLOR_SHIFT 3
++#define COLOR_MASK 0x8
+ 
+ static inline css_error set_color(css_computed_style *style, uint8_t type,
+ 		css_color color)
+@@ -923,8 +1163,8 @@ static inline css_error set_content(
+ #undef CONTENT_MASK
+ 
+ #define COUNTER_INCREMENT_INDEX 15
+-#define COUNTER_INCREMENT_SHIFT 8
+-#define COUNTER_INCREMENT_MASK 0x100
++#define COUNTER_INCREMENT_SHIFT 4
++#define COUNTER_INCREMENT_MASK 0x10
+ 
+ static inline css_error set_counter_increment(css_computed_style *style,
+ 		uint8_t type, css_computed_counter *counter_arr)
+@@ -959,8 +1199,8 @@ static inline css_error set_counter_increment(css_computed_style *style,
+ #undef COUNTER_INCREMENT_MASK
+ 
+ #define COUNTER_RESET_INDEX 15
+-#define COUNTER_RESET_SHIFT 9
+-#define COUNTER_RESET_MASK 0x200
++#define COUNTER_RESET_SHIFT 5
++#define COUNTER_RESET_MASK 0x20
+ 
+ static inline css_error set_counter_reset(css_computed_style *style, uint8_t
+ 		type, css_computed_counter *counter_arr)
+@@ -1085,8 +1325,8 @@ static inline css_error set_empty_cells(css_computed_style *style, uint8_t type)
+ #undef EMPTY_CELLS_MASK
+ 
+ #define FILL_OPACITY_INDEX 15
+-#define FILL_OPACITY_SHIFT 10
+-#define FILL_OPACITY_MASK 0x400
++#define FILL_OPACITY_SHIFT 6
++#define FILL_OPACITY_MASK 0x40
+ 
+ static inline css_error set_fill_opacity(css_computed_style *style, uint8_t
+ 		type, css_fixed fixed)
+@@ -1146,8 +1386,8 @@ static inline css_error set_flex_direction(css_computed_style *style, uint8_t
+ #undef FLEX_DIRECTION_MASK
+ 
+ #define FLEX_GROW_INDEX 15
+-#define FLEX_GROW_SHIFT 11
+-#define FLEX_GROW_MASK 0x800
++#define FLEX_GROW_SHIFT 7
++#define FLEX_GROW_MASK 0x80
+ 
+ static inline css_error set_flex_grow(css_computed_style *style, uint8_t type,
+ 		css_fixed fixed)
+@@ -1167,8 +1407,8 @@ static inline css_error set_flex_grow(css_computed_style *style, uint8_t type,
+ #undef FLEX_GROW_MASK
+ 
+ #define FLEX_SHRINK_INDEX 15
+-#define FLEX_SHRINK_SHIFT 12
+-#define FLEX_SHRINK_MASK 0x1000
++#define FLEX_SHRINK_SHIFT 8
++#define FLEX_SHRINK_MASK 0x100
+ 
+ static inline css_error set_flex_shrink(css_computed_style *style, uint8_t
+ 		type, css_fixed fixed)
+@@ -1335,8 +1575,8 @@ static inline css_error set_font_weight(css_computed_style *style, uint8_t type)
+ #undef FONT_WEIGHT_MASK
+ 
+ #define GRID_AUTO_COLUMNS_INDEX 15
+-#define GRID_AUTO_COLUMNS_SHIFT 13
+-#define GRID_AUTO_COLUMNS_MASK 0x2000
++#define GRID_AUTO_COLUMNS_SHIFT 9
++#define GRID_AUTO_COLUMNS_MASK 0x200
+ 
+ static inline css_error set_grid_auto_columns(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -1384,8 +1624,8 @@ static inline css_error set_grid_auto_flow(css_computed_style *style, uint8_t
+ #undef GRID_AUTO_FLOW_MASK
+ 
+ #define GRID_AUTO_ROWS_INDEX 15
+-#define GRID_AUTO_ROWS_SHIFT 14
+-#define GRID_AUTO_ROWS_MASK 0x4000
++#define GRID_AUTO_ROWS_SHIFT 10
++#define GRID_AUTO_ROWS_MASK 0x400
+ 
+ static inline css_error set_grid_auto_rows(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -1414,8 +1654,8 @@ static inline css_error set_grid_auto_rows(css_computed_style *style, uint8_t
+ #undef GRID_AUTO_ROWS_MASK
+ 
+ #define GRID_COLUMN_END_INDEX 15
+-#define GRID_COLUMN_END_SHIFT 15
+-#define GRID_COLUMN_END_MASK 0x8000
++#define GRID_COLUMN_END_SHIFT 11
++#define GRID_COLUMN_END_MASK 0x800
+ 
+ static inline css_error set_grid_column_end(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -1444,8 +1684,8 @@ static inline css_error set_grid_column_end(css_computed_style *style, uint8_t
+ #undef GRID_COLUMN_END_MASK
+ 
+ #define GRID_COLUMN_START_INDEX 15
+-#define GRID_COLUMN_START_SHIFT 16
+-#define GRID_COLUMN_START_MASK 0x10000
++#define GRID_COLUMN_START_SHIFT 12
++#define GRID_COLUMN_START_MASK 0x1000
+ 
+ static inline css_error set_grid_column_start(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -1474,8 +1714,8 @@ static inline css_error set_grid_column_start(css_computed_style *style,
+ #undef GRID_COLUMN_START_MASK
+ 
+ #define GRID_ROW_END_INDEX 15
+-#define GRID_ROW_END_SHIFT 17
+-#define GRID_ROW_END_MASK 0x20000
++#define GRID_ROW_END_SHIFT 13
++#define GRID_ROW_END_MASK 0x2000
+ 
+ static inline css_error set_grid_row_end(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -1504,8 +1744,8 @@ static inline css_error set_grid_row_end(css_computed_style *style, uint8_t
+ #undef GRID_ROW_END_MASK
+ 
+ #define GRID_ROW_START_INDEX 15
+-#define GRID_ROW_START_SHIFT 18
+-#define GRID_ROW_START_MASK 0x40000
++#define GRID_ROW_START_SHIFT 14
++#define GRID_ROW_START_MASK 0x4000
+ 
+ static inline css_error set_grid_row_start(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -1534,8 +1774,8 @@ static inline css_error set_grid_row_start(css_computed_style *style, uint8_t
+ #undef GRID_ROW_START_MASK
+ 
+ #define GRID_TEMPLATE_AREAS_INDEX 15
+-#define GRID_TEMPLATE_AREAS_SHIFT 19
+-#define GRID_TEMPLATE_AREAS_MASK 0x80000
++#define GRID_TEMPLATE_AREAS_SHIFT 15
++#define GRID_TEMPLATE_AREAS_MASK 0x8000
+ 
+ static inline css_error set_grid_template_areas(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -1564,8 +1804,8 @@ static inline css_error set_grid_template_areas(css_computed_style *style,
+ #undef GRID_TEMPLATE_AREAS_MASK
+ 
+ #define GRID_TEMPLATE_COLUMNS_INDEX 15
+-#define GRID_TEMPLATE_COLUMNS_SHIFT 20
+-#define GRID_TEMPLATE_COLUMNS_MASK 0x100000
++#define GRID_TEMPLATE_COLUMNS_SHIFT 16
++#define GRID_TEMPLATE_COLUMNS_MASK 0x10000
+ 
+ static inline css_error set_grid_template_columns(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -1594,8 +1834,8 @@ static inline css_error set_grid_template_columns(css_computed_style *style,
+ #undef GRID_TEMPLATE_COLUMNS_MASK
+ 
+ #define GRID_TEMPLATE_ROWS_INDEX 15
+-#define GRID_TEMPLATE_ROWS_SHIFT 21
+-#define GRID_TEMPLATE_ROWS_MASK 0x200000
++#define GRID_TEMPLATE_ROWS_SHIFT 17
++#define GRID_TEMPLATE_ROWS_MASK 0x20000
+ 
+ static inline css_error set_grid_template_rows(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -1765,8 +2005,8 @@ static inline css_error set_line_height(css_computed_style *style, uint8_t
+ #undef LINE_HEIGHT_MASK
+ 
+ #define LIST_STYLE_IMAGE_INDEX 15
+-#define LIST_STYLE_IMAGE_SHIFT 22
+-#define LIST_STYLE_IMAGE_MASK 0x400000
++#define LIST_STYLE_IMAGE_SHIFT 18
++#define LIST_STYLE_IMAGE_MASK 0x40000
+ 
+ static inline css_error set_list_style_image(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -2019,8 +2259,8 @@ static inline css_error set_object_fit(css_computed_style *style, uint8_t type)
+ #undef OBJECT_FIT_MASK
+ 
+ #define OPACITY_INDEX 15
+-#define OPACITY_SHIFT 23
+-#define OPACITY_MASK 0x800000
++#define OPACITY_SHIFT 19
++#define OPACITY_MASK 0x80000
+ 
+ static inline css_error set_opacity(css_computed_style *style, uint8_t type,
+ 		css_fixed fixed)
+@@ -2040,8 +2280,8 @@ static inline css_error set_opacity(css_computed_style *style, uint8_t type,
+ #undef OPACITY_MASK
+ 
+ #define ORDER_INDEX 15
+-#define ORDER_SHIFT 24
+-#define ORDER_MASK 0x1000000
++#define ORDER_SHIFT 20
++#define ORDER_MASK 0x100000
+ 
+ static inline css_error set_order(css_computed_style *style, uint8_t type,
+ 		int32_t integer)
+@@ -2060,8 +2300,8 @@ static inline css_error set_order(css_computed_style *style, uint8_t type,
+ #undef ORDER_MASK
+ 
+ #define ORPHANS_INDEX 15
+-#define ORPHANS_SHIFT 25
+-#define ORPHANS_MASK 0x2000000
++#define ORPHANS_SHIFT 21
++#define ORPHANS_MASK 0x200000
+ 
+ static inline css_error set_orphans(css_computed_style *style, uint8_t type,
+ 		int32_t integer)
+@@ -2337,8 +2577,8 @@ static inline css_error set_position(css_computed_style *style, uint8_t type)
+ #undef POSITION_MASK
+ 
+ #define QUOTES_INDEX 15
+-#define QUOTES_SHIFT 26
+-#define QUOTES_MASK 0x4000000
++#define QUOTES_SHIFT 22
++#define QUOTES_MASK 0x400000
+ 
+ static inline css_error set_quotes(css_computed_style *style, uint8_t type,
+ 		lwc_string **string_arr)
+@@ -2415,8 +2655,8 @@ static inline css_error set_row_gap(css_computed_style *style, uint8_t type,
+ #undef ROW_GAP_MASK
+ 
+ #define STROKE_OPACITY_INDEX 15
+-#define STROKE_OPACITY_SHIFT 27
+-#define STROKE_OPACITY_MASK 0x8000000
++#define STROKE_OPACITY_SHIFT 23
++#define STROKE_OPACITY_MASK 0x800000
+ 
+ static inline css_error set_stroke_opacity(css_computed_style *style, uint8_t
+ 		type, css_fixed fixed)
+@@ -2552,9 +2792,9 @@ static inline css_error set_top(css_computed_style *style, uint8_t type,
+ #undef TOP_SHIFT
+ #undef TOP_MASK
+ 
+-#define TRANSFORM_INDEX 14
+-#define TRANSFORM_SHIFT 0
+-#define TRANSFORM_MASK 0x1
++#define TRANSFORM_INDEX 15
++#define TRANSFORM_SHIFT 24
++#define TRANSFORM_MASK 0x1000000
+ 
+ static inline css_error set_transform(css_computed_style *style, uint8_t type,
+ 		lwc_string *string)
+@@ -2607,6 +2847,126 @@ static inline css_error set_transform_origin(css_computed_style *style, uint8_t
+ #undef TRANSFORM_ORIGIN_SHIFT
+ #undef TRANSFORM_ORIGIN_MASK
+ 
++#define TRANSITION_DELAY_INDEX 15
++#define TRANSITION_DELAY_SHIFT 25
++#define TRANSITION_DELAY_MASK 0x2000000
++
++static inline css_error set_transition_delay(css_computed_style *style, uint8_t
++		type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[TRANSITION_DELAY_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~TRANSITION_DELAY_MASK) | (((uint32_t)type & 0x1) <<
++			TRANSITION_DELAY_SHIFT);
++	
++	lwc_string *old_string = style->i.transition_delay;
++	
++	if (string != NULL) {
++		style->i.transition_delay = lwc_string_ref(string);
++	} else {
++		style->i.transition_delay = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef TRANSITION_DELAY_INDEX
++#undef TRANSITION_DELAY_SHIFT
++#undef TRANSITION_DELAY_MASK
++
++#define TRANSITION_DURATION_INDEX 15
++#define TRANSITION_DURATION_SHIFT 26
++#define TRANSITION_DURATION_MASK 0x4000000
++
++static inline css_error set_transition_duration(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[TRANSITION_DURATION_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~TRANSITION_DURATION_MASK) | (((uint32_t)type & 0x1)
++			<< TRANSITION_DURATION_SHIFT);
++	
++	lwc_string *old_string = style->i.transition_duration;
++	
++	if (string != NULL) {
++		style->i.transition_duration = lwc_string_ref(string);
++	} else {
++		style->i.transition_duration = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef TRANSITION_DURATION_INDEX
++#undef TRANSITION_DURATION_SHIFT
++#undef TRANSITION_DURATION_MASK
++
++#define TRANSITION_PROPERTY_INDEX 15
++#define TRANSITION_PROPERTY_SHIFT 27
++#define TRANSITION_PROPERTY_MASK 0x8000000
++
++static inline css_error set_transition_property(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[TRANSITION_PROPERTY_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~TRANSITION_PROPERTY_MASK) | (((uint32_t)type & 0x1)
++			<< TRANSITION_PROPERTY_SHIFT);
++	
++	lwc_string *old_string = style->i.transition_property;
++	
++	if (string != NULL) {
++		style->i.transition_property = lwc_string_ref(string);
++	} else {
++		style->i.transition_property = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef TRANSITION_PROPERTY_INDEX
++#undef TRANSITION_PROPERTY_SHIFT
++#undef TRANSITION_PROPERTY_MASK
++
++#define TRANSITION_TIMING_FUNCTION_INDEX 14
++#define TRANSITION_TIMING_FUNCTION_SHIFT 0
++#define TRANSITION_TIMING_FUNCTION_MASK 0x1
++
++static inline css_error set_transition_timing_function(css_computed_style
++		*style, uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[TRANSITION_TIMING_FUNCTION_INDEX];
++	
++	/* 1bit: t : type */
++	*bits = (*bits & ~TRANSITION_TIMING_FUNCTION_MASK) | (((uint32_t)type &
++			0x1) << TRANSITION_TIMING_FUNCTION_SHIFT);
++	
++	lwc_string *old_string = style->i.transition_timing_function;
++	
++	if (string != NULL) {
++		style->i.transition_timing_function = lwc_string_ref(string);
++	} else {
++		style->i.transition_timing_function = NULL;
++	}
++	
++	if (old_string != NULL)
++		lwc_string_unref(old_string);
++	
++	return CSS_OK;
++}
++#undef TRANSITION_TIMING_FUNCTION_INDEX
++#undef TRANSITION_TIMING_FUNCTION_SHIFT
++#undef TRANSITION_TIMING_FUNCTION_MASK
++
+ #define UNICODE_BIDI_INDEX 11
+ #define UNICODE_BIDI_SHIFT 14
+ #define UNICODE_BIDI_MASK 0xc000
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 7e79a98..46e9841 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -99,7 +99,8 @@ css_error css_computed_style_destroy(css_computed_style *style)
+ 		style->count--;
+ 		return CSS_OK;
+ 
+-	} else if (style->count == 1) {
++	} else if (style->count == 1 && style->bin != UINT32_MAX) {
++		/* ((OSSys) a copy of the caller's own is in no arena) */
+ 		css__arena_remove_style(style);
+ 	}
+ 
+@@ -200,7 +201,19 @@ css_error css_computed_style_destroy(css_computed_style *style)
+ 			style->i.grid_template_areas,
+ 			style->i.grid_auto_columns, style->i.grid_auto_rows,
+ 			style->i.grid_row_start, style->i.grid_row_end,
+-			style->i.grid_column_start, style->i.grid_column_end };
++			style->i.grid_column_start, style->i.grid_column_end,
++			style->i.transition_property,
++			style->i.transition_duration,
++			style->i.transition_timing_function,
++			style->i.transition_delay,
++			style->i.animation_name,
++			style->i.animation_duration,
++			style->i.animation_timing_function,
++			style->i.animation_delay,
++			style->i.animation_iteration_count,
++			style->i.animation_direction,
++			style->i.animation_fill_mode,
++			style->i.animation_play_state };
+ 		for (size_t k = 0; k < sizeof texts / sizeof texts[0]; k++)
+ 			if (texts[k] != NULL)
+ 				lwc_string_unref(texts[k]);
+@@ -1000,6 +1013,188 @@ uint8_t css_computed_justify_self(const css_computed_style *style)
+ 	return get_justify_self(style);
+ }
+ 
++/* (OSSys) transitions and animations */
++uint8_t css_computed_transition_property(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_transition_property(style, text);
++}
++
++uint8_t css_computed_transition_duration(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_transition_duration(style, text);
++}
++
++uint8_t css_computed_transition_timing_function(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_transition_timing_function(style, text);
++}
++
++uint8_t css_computed_transition_delay(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_transition_delay(style, text);
++}
++
++uint8_t css_computed_animation_name(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_animation_name(style, text);
++}
++
++uint8_t css_computed_animation_duration(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_animation_duration(style, text);
++}
++
++uint8_t css_computed_animation_timing_function(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_animation_timing_function(style, text);
++}
++
++uint8_t css_computed_animation_delay(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_animation_delay(style, text);
++}
++
++uint8_t css_computed_animation_iteration_count(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_animation_iteration_count(style, text);
++}
++
++uint8_t css_computed_animation_direction(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_animation_direction(style, text);
++}
++
++uint8_t css_computed_animation_fill_mode(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_animation_fill_mode(style, text);
++}
++
++uint8_t css_computed_animation_play_state(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_animation_play_state(style, text);
++}
++
++/* (OSSys) Animated values: the properties transitions and animations may
++ * change, got from a style and set in a copy of one's own. */
++#define ANIM_COLOUR(P, name)						\
++	case P:								\
++		if (set)						\
++			return set_##name(style, value->type,		\
++					value->color);			\
++		out->type = get_##name(cstyle, &out->color);		\
++		return CSS_OK;
++#define ANIM_LENGTH(P, name)						\
++	case P:								\
++		if (set)						\
++			return set_##name(style, value->type,		\
++					value->length, value->unit);	\
++		out->type = get_##name(cstyle, &out->length, &out->unit); \
++		return CSS_OK;
++
++static css_error animated_value(const css_computed_style *cstyle,
++		css_computed_style *style, uint32_t property,
++		const css_animated_value *value, css_animated_value *out,
++		bool set)
++{
++	switch (property) {
++	ANIM_COLOUR(CSS_PROP_COLOR, color)
++	ANIM_COLOUR(CSS_PROP_BACKGROUND_COLOR, background_color)
++	ANIM_COLOUR(CSS_PROP_BORDER_TOP_COLOR, border_top_color)
++	ANIM_COLOUR(CSS_PROP_BORDER_RIGHT_COLOR, border_right_color)
++	ANIM_COLOUR(CSS_PROP_BORDER_BOTTOM_COLOR, border_bottom_color)
++	ANIM_COLOUR(CSS_PROP_BORDER_LEFT_COLOR, border_left_color)
++	ANIM_COLOUR(CSS_PROP_OUTLINE_COLOR, outline_color)
++	ANIM_LENGTH(CSS_PROP_WIDTH, width)
++	ANIM_LENGTH(CSS_PROP_HEIGHT, height)
++	ANIM_LENGTH(CSS_PROP_MIN_WIDTH, min_width)
++	ANIM_LENGTH(CSS_PROP_MIN_HEIGHT, min_height)
++	ANIM_LENGTH(CSS_PROP_MAX_WIDTH, max_width)
++	ANIM_LENGTH(CSS_PROP_MAX_HEIGHT, max_height)
++	ANIM_LENGTH(CSS_PROP_TOP, top)
++	ANIM_LENGTH(CSS_PROP_RIGHT, right)
++	ANIM_LENGTH(CSS_PROP_BOTTOM, bottom)
++	ANIM_LENGTH(CSS_PROP_LEFT, left)
++	ANIM_LENGTH(CSS_PROP_MARGIN_TOP, margin_top)
++	ANIM_LENGTH(CSS_PROP_MARGIN_RIGHT, margin_right)
++	ANIM_LENGTH(CSS_PROP_MARGIN_BOTTOM, margin_bottom)
++	ANIM_LENGTH(CSS_PROP_MARGIN_LEFT, margin_left)
++	ANIM_LENGTH(CSS_PROP_PADDING_TOP, padding_top)
++	ANIM_LENGTH(CSS_PROP_PADDING_RIGHT, padding_right)
++	ANIM_LENGTH(CSS_PROP_PADDING_BOTTOM, padding_bottom)
++	ANIM_LENGTH(CSS_PROP_PADDING_LEFT, padding_left)
++	ANIM_LENGTH(CSS_PROP_BORDER_TOP_WIDTH, border_top_width)
++	ANIM_LENGTH(CSS_PROP_BORDER_RIGHT_WIDTH, border_right_width)
++	ANIM_LENGTH(CSS_PROP_BORDER_BOTTOM_WIDTH, border_bottom_width)
++	ANIM_LENGTH(CSS_PROP_BORDER_LEFT_WIDTH, border_left_width)
++	ANIM_LENGTH(CSS_PROP_LETTER_SPACING, letter_spacing)
++	ANIM_LENGTH(CSS_PROP_WORD_SPACING, word_spacing)
++	case CSS_PROP_OPACITY:
++		if (set)
++			return set_opacity(style, value->type, value->length);
++		out->type = get_opacity(cstyle, &out->length);
++		return CSS_OK;
++	case CSS_PROP_TRANSFORM:
++		if (set)
++			return set_transform(style, value->type, value->text);
++		out->type = get_transform(cstyle, &out->text);
++		return CSS_OK;
++	case CSS_PROP_VISIBILITY:
++		if (set)
++			return set_visibility(style, value->type);
++		out->type = get_visibility(cstyle);
++		return CSS_OK;
++	default:
++		return CSS_INVALID;
++	}
++}
++#undef ANIM_COLOUR
++#undef ANIM_LENGTH
++
++css_error css_computed_style_get_animated(const css_computed_style *style,
++		uint32_t property, css_animated_value *value)
++{
++	if (style == NULL || value == NULL)
++		return CSS_BADPARM;
++	value->text = NULL;
++	value->unit = CSS_UNIT_PX;
++	value->length = 0;
++	value->color = 0;
++	return animated_value(style, NULL, property, NULL, value, false);
++}
++
++css_error css_computed_style_set_animated(css_computed_style *style,
++		uint32_t property, const css_animated_value *value)
++{
++	if (style == NULL || value == NULL || style->bin != UINT32_MAX)
++		return CSS_BADPARM;
++	return animated_value(NULL, style, property, value, NULL, true);
++}
++
++css_error css_computed_style_animated_copy(const css_computed_style *style,
++		css_computed_style **copy)
++{
++	css_error error;
++	if (style == NULL || copy == NULL)
++		return CSS_BADPARM;
++	error = css__computed_style_clone(style, copy);
++	if (error == CSS_OK)
++		(*copy)->count = 1;
++	return error;
++}
++
++
+ uint8_t css_computed_column_rule_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+diff --git a/src/select/dispatch.c b/src/select/dispatch.c
+index b531990..bf172ed 100644
+--- a/src/select/dispatch.c
++++ b/src/select/dispatch.c
+@@ -590,5 +590,53 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
+ 	{
+ 		PROPERTY_FUNCS(justify_self),
+ 		0,
++	},
++	{
++		PROPERTY_FUNCS(transition_property),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(transition_duration),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(transition_timing_function),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(transition_delay),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(animation_name),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(animation_duration),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(animation_timing_function),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(animation_delay),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(animation_iteration_count),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(animation_direction),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(animation_fill_mode),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(animation_play_state),
++		0,
+ 	}
+ };
+diff --git a/src/select/mq.h b/src/select/mq.h
+index 89da2c5..1b9b789 100644
+--- a/src/select/mq.h
++++ b/src/select/mq.h
+@@ -154,6 +154,19 @@ static inline bool mq_match_feature(
+ 		return false;
+ 	}
+ 
++	if (lwc_string_isequal(feat->name,
++			str->prefers_reduced_motion, &match) == lwc_error_ok &&
++			match == true) {
++		/* (OSSys) as (prefers-color-scheme), but the boolean form is
++		 * true only for reduce */
++		bool reduce = media->prefers_reduced_motion != NULL &&
++			lwc_string_length(media->prefers_reduced_motion) == 6;
++		if (feat->op == CSS_MQ_FEATURE_OP_BOOL)
++			return reduce;
++		return mq_match_feature_eq_ident_op1(feat->op, &feat->value,
++				media->prefers_reduced_motion);
++	}
++
+ 	/* TODO: Look at other feature names. */
+ 
+ 	return false;
+diff --git a/src/select/properties/Makefile b/src/select/properties/Makefile
+index 039718e..df02aaf 100644
+--- a/src/select/properties/Makefile
++++ b/src/select/properties/Makefile
+@@ -38,6 +38,7 @@ column_gap.c \
+ row_gap.c \
+ webprops.c \
+ grid.c \
++anim.c \
+ column_rule_color.c \
+ column_rule_style.c \
+ column_rule_width.c \
+diff --git a/src/select/properties/anim.c b/src/select/properties/anim.c
+new file mode 100644
+index 0000000..8623cd8
+--- /dev/null
++++ b/src/select/properties/anim.c
+@@ -0,0 +1,73 @@
++/*
++ * This file is part of LibCSS
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * (OSSys) CSS transitions' and animations' properties: text values (see
++ * parse/properties/anim.c), none of them inherited.
++ */
++
++#include "bytecode/bytecode.h"
++#include "bytecode/opcodes.h"
++#include "select/propset.h"
++#include "select/propget.h"
++#include "utils/utils.h"
++
++#include "select/properties/properties.h"
++#include "select/properties/helpers.h"
++#include "select/helpers.h"
++
++#define ANIM_TEXT(name)							\
++css_error css__cascade_##name(uint32_t opv, css_style *style,		\
++		css_select_state *state)				\
++{									\
++	return css__cascade_uri_none(opv, style, state, set_##name);	\
++}									\
++									\
++css_error css__set_##name##_from_hint(const css_hint *hint,		\
++		css_computed_style *style)				\
++{									\
++	css_error error = set_##name(style, hint->status,		\
++			hint->data.string);				\
++	if (hint->data.string != NULL)					\
++		lwc_string_unref(hint->data.string);			\
++	return error;							\
++}									\
++									\
++css_error css__initial_##name(css_select_state *state)		\
++{									\
++	return set_##name(state->computed, CSS_ANIM_TEXT_NONE, NULL);	\
++}									\
++									\
++css_error css__copy_##name(const css_computed_style *from,		\
++		css_computed_style *to)					\
++{									\
++	lwc_string *text;						\
++	uint8_t type = get_##name(from, &text);				\
++	if (from == to)							\
++		return CSS_OK;						\
++	return set_##name(to, type, text);				\
++}									\
++									\
++css_error css__compose_##name(const css_computed_style *parent,	\
++		const css_computed_style *child,			\
++		css_computed_style *result)				\
++{									\
++	lwc_string *text;						\
++	uint8_t type = get_##name(child, &text);			\
++	return css__copy_##name(type == CSS_ANIM_TEXT_INHERIT ?		\
++			parent : child, result);			\
++}
++
++ANIM_TEXT(transition_property)
++ANIM_TEXT(transition_duration)
++ANIM_TEXT(transition_timing_function)
++ANIM_TEXT(transition_delay)
++ANIM_TEXT(animation_name)
++ANIM_TEXT(animation_duration)
++ANIM_TEXT(animation_timing_function)
++ANIM_TEXT(animation_delay)
++ANIM_TEXT(animation_iteration_count)
++ANIM_TEXT(animation_direction)
++ANIM_TEXT(animation_fill_mode)
++ANIM_TEXT(animation_play_state)
+diff --git a/src/select/properties/properties.h b/src/select/properties/properties.h
+index 8041707..9e6ae2a 100644
+--- a/src/select/properties/properties.h
++++ b/src/select/properties/properties.h
+@@ -74,6 +74,18 @@ PROPERTY_FUNCS(grid_column_start);
+ PROPERTY_FUNCS(grid_column_end);
+ PROPERTY_FUNCS(justify_items);
+ PROPERTY_FUNCS(justify_self);
++PROPERTY_FUNCS(transition_property);
++PROPERTY_FUNCS(transition_duration);
++PROPERTY_FUNCS(transition_timing_function);
++PROPERTY_FUNCS(transition_delay);
++PROPERTY_FUNCS(animation_name);
++PROPERTY_FUNCS(animation_duration);
++PROPERTY_FUNCS(animation_timing_function);
++PROPERTY_FUNCS(animation_delay);
++PROPERTY_FUNCS(animation_iteration_count);
++PROPERTY_FUNCS(animation_direction);
++PROPERTY_FUNCS(animation_fill_mode);
++PROPERTY_FUNCS(animation_play_state);
+ PROPERTY_FUNCS(column_rule_color);
+ PROPERTY_FUNCS(column_rule_style);
+ PROPERTY_FUNCS(column_rule_width);
+diff --git a/src/select/select_config.py b/src/select/select_config.py
+index e01af2e..9edc650 100644
+--- a/src/select/select_config.py
++++ b/src/select/select_config.py
+@@ -152,6 +152,18 @@ style = {
+     ('grid_column_end', 1, 'string'),
+     ('justify_items', 3, None, None, 'CSS_JUSTIFY_ITEMS_STRETCH'),
+     ('justify_self', 3, None, None, 'CSS_JUSTIFY_SELF_AUTO'),
++    ('transition_property', 1, 'string'),
++    ('transition_duration', 1, 'string'),
++    ('transition_timing_function', 1, 'string'),
++    ('transition_delay', 1, 'string'),
++    ('animation_name', 1, 'string'),
++    ('animation_duration', 1, 'string'),
++    ('animation_timing_function', 1, 'string'),
++    ('animation_delay', 1, 'string'),
++    ('animation_iteration_count', 1, 'string'),
++    ('animation_direction', 1, 'string'),
++    ('animation_fill_mode', 1, 'string'),
++    ('animation_play_state', 1, 'string'),
+     ('transform_origin', 1, (('length',), ('length',)),
+         'CSS_TRANSFORM_ORIGIN_SET', 'CSS_TRANSFORM_ORIGIN_SET'),
+     ('column_rule_color', 2, 'color', None,
+diff --git a/src/select/strings.c b/src/select/strings.c
+index b063e92..81f7070 100644
+--- a/src/select/strings.c
++++ b/src/select/strings.c
+@@ -211,6 +211,12 @@ css_error css_select_strings_intern(css_select_strings *str)
+ 	if (error != lwc_error_ok)
+ 		return css_error_from_lwc_error(error);
+ 
++	error = lwc_intern_string(
++			"prefers-reduced-motion", SLEN("prefers-reduced-motion"),
++			&str->prefers_reduced_motion);
++	if (error != lwc_error_ok)
++		return css_error_from_lwc_error(error);
++
+ 	return CSS_OK;
+ }
+ 
+@@ -283,4 +289,6 @@ void css_select_strings_unref(css_select_strings *str)
+ 		lwc_string_unref(str->height);
+ 	if (str->prefers_color_scheme != NULL)
+ 		lwc_string_unref(str->prefers_color_scheme);
++	if (str->prefers_reduced_motion != NULL)
++		lwc_string_unref(str->prefers_reduced_motion);
+ }
+diff --git a/src/select/strings.h b/src/select/strings.h
+index 6f7f3b0..474b312 100644
+--- a/src/select/strings.h
++++ b/src/select/strings.h
+@@ -46,6 +46,7 @@ typedef struct {
+ 	lwc_string *width;
+ 	lwc_string *height;
+ 	lwc_string *prefers_color_scheme;
++	lwc_string *prefers_reduced_motion; /* (OSSys) */
+ } css_select_strings;
+ 
+ css_error css_select_strings_intern(css_select_strings *str);
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 2eb14a2..7b14f4c 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -303,6 +303,11 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 		free(sheet->string_vector);
+ 	free(sheet->string_index);
+ 
++	/* (OSSys) @keyframes */
++	for (index = 0; index < sheet->keyframes_n * 2; index++)
++		lwc_string_unref(sheet->keyframes[index]);
++	free(sheet->keyframes);
++
+ 	css__propstrings_unref();
+ 
+ 	free(sheet);
+@@ -626,6 +631,56 @@ css_error css_stylesheet_size(css_stylesheet *sheet, size_t *size)
+ 	return CSS_OK;
+ }
+ 
++/**
++ * (OSSys) The text of the @keyframes rule of a name (the last of that name in
++ * the sheet; not referenced, it lives as long as the sheet): each keyframe as
++ * its offsets in percent, separated by ",", then its declarations between
++ * "{" and "}", each ended by ";".
++ *
++ * \return CSS_OK, or CSS_INVALID if the sheet has none of that name
++ */
++css_error css_stylesheet_find_keyframes(const css_stylesheet *sheet,
++		lwc_string *name, lwc_string **text)
++{
++	uint32_t i;
++	bool match;
++
++	if (sheet == NULL || name == NULL || text == NULL)
++		return CSS_BADPARM;
++	for (i = sheet->keyframes_n; i > 0; i--) {
++		if (lwc_string_isequal(sheet->keyframes[(i - 1) * 2], name,
++				&match) == lwc_error_ok && match) {
++			*text = sheet->keyframes[(i - 1) * 2 + 1];
++			return CSS_OK;
++		}
++	}
++	/* (then those of the sheets it imports, the last first) */
++	for (const css_rule *r = sheet->last_rule; r != NULL; r = r->prev) {
++		const css_rule_import *imp = (const css_rule_import *) r;
++		if (r->type == CSS_RULE_IMPORT && imp->sheet != NULL &&
++				css_stylesheet_find_keyframes(imp->sheet, name,
++						text) == CSS_OK)
++			return CSS_OK;
++	}
++	return CSS_INVALID;
++}
++
++/* (OSSys) Keeps a @keyframes rule's name and text (both referenced). */
++css_error css__stylesheet_add_keyframes(css_stylesheet *sheet,
++		lwc_string *name, lwc_string *text)
++{
++	lwc_string **k = realloc(sheet->keyframes,
++			(sheet->keyframes_n + 1) * 2 * sizeof *k);
++	if (k == NULL)
++		return CSS_NOMEM;
++	sheet->keyframes = k;
++	k[sheet->keyframes_n * 2] = lwc_string_ref(name);
++	k[sheet->keyframes_n * 2 + 1] = lwc_string_ref(text);
++	sheet->keyframes_n++;
++	sheet->size += lwc_string_length(text);
++	return CSS_OK;
++}
++
+ /******************************************************************************
+  * Library-private API below here					      *
+  ******************************************************************************/
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index 8c21151..fc5a475 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -235,10 +235,15 @@ struct css_stylesheet {
+ 	uint32_t *string_index;			/**< (OSSys) Hash of the vector:
+ 						 * 0 empty, else entry + 1 */
+ 	uint32_t string_index_l;		/**< Its size, a power of two */
++	lwc_string **keyframes;			/**< (OSSys) @keyframes: name, text,
++						 * ... */
++	uint32_t keyframes_n;			/**< (OSSys) how many */
+ };
+ 
+ css_error css__stylesheet_style_create(css_stylesheet *sheet,
+ 		css_style **style);
++css_error css__stylesheet_add_keyframes(css_stylesheet *sheet,
++		lwc_string *name, lwc_string *text);
+ css_error css__stylesheet_style_append(css_style *style, css_code_t code);
+ css_error css__stylesheet_style_vappend(css_style *style, uint32_t style_count,
+ 		...);

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html><head><title>Scripts</title><script src="check.js"></script></head>
+<body>
+<script id="inl">T("script.currentScript-inline", function () { return document.currentScript && document.currentScript.id === "inl"; });</script>
+<script id="ext" src="scrcurrent.js"></script>
+<script>
+setTimeout(function () { T("script.currentScript-timer", function () { return document.currentScript === null; }); }, 0);
+T("script.async-default", function () { var s = document.createElement("script"); var a = s.async; s.async = false; return a === true && s.async === false; });
+T("script.async-parser", function () { return document.getElementById("inl").async === false; });
+
+// A script made by a script: it runs, then its element hears load; one that is not there hears error.
+var made = document.createElement("script");
+made.src = "scrmade.js";
+var madeLoads = 0, bubbled = 0;
+made.onload = function () { madeLoads++; R("script.inserted-load", window.madeRan === true, "ran " + window.madeRan); };
+// (load does not bubble: the document does not hear it; the element hears it once.)
+document.addEventListener("load", function () { bubbled++; });
+setTimeout(function () {
+  T("script.load-once", function () { return madeLoads === 1 || madeLoads; });
+  T("script.load-not-bubbling", function () { return bubbled === 0 || bubbled; });
+}, 1500);
+document.head.appendChild(made);
+var missing = document.createElement("script");
+missing.src = "scrnothere.js";
+missing.addEventListener("error", function () { R("script.inserted-error", true); });
+missing.addEventListener("load", function () { R("script.inserted-error", false, "load"); });
+document.head.appendChild(missing);
+
+// Scripts whose async was set false run in the order they were inserted, the first (slow) one first.
+window.ordLog = [];
+var left = 3;
+["scrord1.js?delay=400", "scrord2.js", "scrord3.js?delay=100"].forEach(function (u) {
+  var s = document.createElement("script");
+  s.async = false;
+  s.src = u;
+  s.onload = function () { if (--left === 0) R("script.ordered", ordLog.join() === "1,2,3", ordLog.join()); };
+  document.body.appendChild(s);
+});
+
+// A MessageChannel delivers its messages as tasks (React's scheduler posts to itself through one).
+var mc = new MessageChannel(), sync = true;
+mc.port1.onmessage = function (e) { R("script.MessageChannel", !sync && e.data && e.data.n === 3, JSON.stringify(e.data)); };
+mc.port2.postMessage({ n: 3 });
+sync = false;
+var bc1 = new BroadcastChannel("x"), bc2 = new BroadcastChannel("x");
+bc2.addEventListener("message", function (e) { R("script.BroadcastChannel", e.data === "hi", e.data); });
+bc1.postMessage("hi");
+
+// A script runs once: moved, it does not run again.
+window.onceRuns = 0;
+var once = document.createElement("script");
+once.textContent = "window.onceRuns++;";
+document.body.appendChild(once);
+document.head.appendChild(once);
+T("script.runs-once", function () { return window.onceRuns === 1 || window.onceRuns; });
+
+// An inline script made by a script runs at once, as it is inserted.
+var inline = document.createElement("script");
+inline.textContent = "window.inlineNow = document.currentScript;";
+document.body.appendChild(inline);
+T("script.inserted-inline", function () { return window.inlineNow === inline; });
+</script>
+</body></html>

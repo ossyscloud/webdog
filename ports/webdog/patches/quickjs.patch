@@ -1,0 +1,296 @@
+--- a/Makefile.defaults
++++ b/Makefile.defaults
+@@ -71,6 +71,12 @@
+ # Valid options: YES, NO
+ NETSURF_USE_DUKTAPE := YES
+ 
++# Enable NetSurf's use of QuickJS-ng for javascript, in place of Duktape
++# (the bindings are the same; duktape/duk_quickjs.c gives them what of
++# Duktape's API they use, over QuickJS-ng's libqjs and quickjs.h)
++# Valid options: YES, NO
++NETSURF_USE_QUICKJS := NO
++
+ # Enable NetSurf's use of libharu for PDF export and GTK printing support.
+ # There is no auto-detection available for this, as it does not have a
+ # pkg-config file.
+--- a/content/handlers/javascript/Makefile
++++ b/content/handlers/javascript/Makefile
+@@ -6,8 +6,8 @@
+ 
+ S_JAVASCRIPT_BINDING:=
+ 
+-ifeq ($(NETSURF_USE_DUKTAPE),YES)
+-# Duktape
++ifneq ($(filter YES,$(NETSURF_USE_DUKTAPE) $(NETSURF_USE_QUICKJS)),)
++# Duktape, or QuickJS-ng under the same bindings
+ include content/handlers/javascript/duktape/Makefile
+ else
+ # None
+--- a/content/handlers/javascript/duktape/Makefile
++++ b/content/handlers/javascript/duktape/Makefile
+@@ -55,6 +55,23 @@
+ 
+ $(S_JAVASCRIPT_BINDING): $(BINDINGS)
+ 
++ifeq ($(NETSURF_USE_QUICKJS),YES)
++# QuickJS-ng (libqjs and quickjs.h, found by the compiler's and linker's
++# paths), under the Duktape bindings: duk_quickjs.c is the part of Duktape's
++# API they use. ossys.js adds what the bindings lack, in JavaScript.
++S_JAVASCRIPT += content.c duktape/dukky.c duktape/duk_quickjs.c duktape/ossys_native.c
++CFLAGS += -DNETSURF_USE_QUICKJS
++LDFLAGS += -lqjs -lm
++
++content/handlers/javascript/duktape/dukky.c: $(OBJROOT)/duktape/ossys.js.inc
++
++# (ossys.js as bytecode, by qjsc of the same QuickJS built for the build machine (QJSC): each page reads it.)
++$(OBJROOT)/duktape/ossys.js.inc: content/handlers/javascript/duktape/ossys.js
++	$(Q)$(MKDIR) -p $(OBJROOT)/duktape
++	$(VQ)echo "    QJSC: $<"
++	$(Q)$(QJSC) -C -s -n ossys.js -N ossys_js -o $@ $<
++else
+ S_JAVASCRIPT += content.c duktape/dukky.c duktape/duktape.c
+ 
+ CFLAGS += -DDUK_OPT_HAVE_CUSTOM_H
++endif
+--- a/content/handlers/javascript/duktape/dukky.c
++++ b/content/handlers/javascript/duktape/dukky.c
+@@ -44,6 +44,28 @@
+ #include "duktape.h"
+ #include "dukky.h"
+ 
++#if defined(NETSURF_USE_QUICKJS)
++#include "netsurf/browser_window.h"
++#include "duktape/private.h"
++#include "duktape/ossys.js.inc"
++#include "ossys_native.h"
++
++/* Uncaught errors go to the page's console, as script errors (QuickJS-ng). */
++static void dukky_report(duk_context *ctx, const char *msg)
++{
++	window_private_t *priv;
++	duk_push_global_object(ctx);
++	duk_get_prop_string(ctx, -1, PRIVATE_MAGIC);
++	priv = duk_get_pointer(ctx, -1);
++	duk_pop_2(ctx);
++	if (priv != NULL && priv->win != NULL && priv->closed_down == false) {
++		browser_window_console_log(priv->win, BW_CS_SCRIPT_ERROR, msg, strlen(msg), BW_CS_FLAG_LEVEL_ERROR);
++	} else {
++		NSLOG(jserrors, WARNING, "%s", msg);
++	}
++}
++#endif
++
+ #include <dom/dom.h>
+ 
+ #define EVENT_MAGIC MAGIC(EVENT_MAP)
+@@ -609,6 +631,11 @@
+ 		ret,
+ 		NULL);
+ 	if (ret->ctx == NULL) { free(ret); return NSERROR_NOMEM; }
++#if defined(NETSURF_USE_QUICKJS)
++	/* (Each thread is a QuickJS context with its own built-ins: the
++	 * prototypes are made with each thread, in js_newthread.) */
++	duk_quickjs_set_reporter(ctx, dukky_report);
++#else
+ 	/* Create the prototype stuffs */
+ 	duk_push_global_object(ctx);
+ 	duk_push_boolean(ctx, true);
+@@ -616,6 +643,7 @@
+ 	duk_put_global_string(ctx, PROTO_MAGIC);
+ 	/* Create prototypes here */
+ 	dukky_create_prototypes(ctx);
++#endif
+ 	/* Now create the thread map */
+ 	duk_push_object(ctx);
+ 	duk_put_global_string(ctx, THREAD_MAP);
+@@ -672,6 +700,12 @@
+ 	duk_put_prop_index(heap->ctx, -2, ret->thread_idx);
+ 	heap->live_threads++;
+ 	duk_pop(heap->ctx); /* ... */
++#if defined(NETSURF_USE_QUICKJS)
++	/* This thread's prototypes, on its own global object. */
++	duk_push_global_object(CTX);
++	duk_put_global_string(CTX, PROTO_MAGIC);
++	dukky_create_prototypes(CTX);
++#endif
+ 	duk_push_int(CTX, 0);
+ 	duk_push_int(CTX, 1);
+ 	duk_push_int(CTX, 2);
+@@ -746,6 +780,26 @@
+ 	duk_pop(CTX);
+ 	/* ... */
+ 
++#if defined(NETSURF_USE_QUICKJS)
++	/* OSSys's additions: what the page's scripts need that the bindings
++	 * lack, in JavaScript (ossys.js), over a few native helpers. */
++	ossys_native_install(CTX, win_priv, doc_priv);
++	/* (Compiled at build time: its bytecode is read, not its source
++	 * compiled, for every page.) */
++	if (duk_load_bytecode(CTX, ossys_js, ossys_js_size) != 0) {
++		NSLOG(dukky, CRITICAL, "%s", duk_safe_to_string(CTX, -1));
++		NSLOG(dukky, CRITICAL, "Unable to load ossys.js, thread aborted");
++		js_destroythread(ret);
++		return NSERROR_INIT_FAILED;
++	}
++	if (dukky_pcall(CTX, 0, true) != 0) {
++		NSLOG(dukky, CRITICAL, "Unable to run ossys.js, thread aborted");
++		js_destroythread(ret);
++		return NSERROR_INIT_FAILED;
++	}
++	duk_pop(CTX);
++#endif
++
+ 	dukky_log_stack_frame(CTX, "New thread created");
+ 	NSLOG(dukky, DEBUG, "New thread is %p in heap %p", thread, heap);
+ 	*thread = ret;
+@@ -770,6 +824,9 @@
+ 	NSLOG(dukky, DEBUG, "Closing down extant thread %p in heap %p", thread, thread->heap);
+ 	duk_get_global_string(CTX, MAGIC(closedownThread));
+ 	dukky_pcall(CTX, 0, true);
++#if defined(NETSURF_USE_QUICKJS)
++	ossys_native_close(CTX);
++#endif
+ 
+ 	/* Restore whatever stack we had */
+ 	duk_set_top(CTX, top);
+@@ -792,6 +849,9 @@
+ 	duk_get_global_string(CTX, MAGIC(closedownThread));
+ 	dukky_pcall(CTX, 0, true);
+ 
++#if defined(NETSURF_USE_QUICKJS)
++	ossys_native_forget(CTX);
++#endif
+ 	/* Now delete the thread from the heap */
+ 	duk_get_global_string(heap->ctx, THREAD_MAP); /* ... threads */
+ 	duk_del_prop_index(heap->ctx, -1, thread->thread_idx);
+@@ -858,7 +918,19 @@
+ 	/* stack is ..., errobj */
+ 	duk_dup_top(ctx);
+ 	/* ..., errobj, errobj */
++#if defined(NETSURF_USE_QUICKJS)
++	{
++		const char *what = duk_safe_to_stacktrace(ctx, -1);
++		char *line = malloc(strlen(what) + 10);
++		if (line != NULL) {
++			sprintf(line, "Uncaught %s", what);
++			dukky_report(ctx, line);
++			free(line);
++		}
++	}
++#else
+ 	NSLOG(jserrors, WARNING, "Uncaught error in JS: %s", duk_safe_to_stacktrace(ctx, -1));
++#endif
+ 	/* ..., errobj, errobj.stackstring */
+ 	duk_pop(ctx);
+ 	/* ..., errobj */
+@@ -1203,6 +1275,9 @@
+ 		/* ... err */
+ 		NSLOG(dukky, DEBUG,
+ 		      "OH NOES! An error running a callback.  Meh.");
++#if defined(NETSURF_USE_QUICKJS)
++		dukky_dump_error(ctx);
++#endif
+ 		exc = dom_event_stop_immediate_propagation(evt);
+ 		if (exc != DOM_NO_ERR)
+ 			NSLOG(dukky, DEBUG,
+@@ -1302,6 +1377,9 @@
+ 			/* ... copy handler err */
+ 			NSLOG(dukky, DEBUG,
+ 			      "OH NOES! An error running a callback.  Meh.");
++#if defined(NETSURF_USE_QUICKJS)
++			dukky_dump_error(ctx);
++#endif
+ 			exc = dom_event_stop_immediate_propagation(evt);
+ 			if (exc != DOM_NO_ERR)
+ 				NSLOG(dukky, DEBUG,
+@@ -1593,6 +1671,24 @@
+ 	 * we swallow the event silently
+ 	 */
+ 
++#if defined(NETSURF_USE_QUICKJS)
++	/* The window's own listeners (ossys.js keeps them), before its onload. */
++	dukky_enter_thread(thread);
++	duk_get_global_string(CTX, "__ossys");
++	duk_get_prop_string(CTX, -1, "fireWindowEvent");
++	duk_insert(CTX, -2);
++	duk_push_string(CTX, type);
++	dukky_reset_start_time(CTX);
++	if (duk_pcall_method(CTX, 1) != 0)
++		dukky_dump_error(CTX);
++	duk_pop(CTX);
++	if (thread->pending_destroy) {
++		dukky_leave_thread(thread);
++		return true;
++	}
++	dukky_leave_thread(thread);
++#endif
++
+ 	exc = dom_event_create(&evt);
+ 	if (exc != DOM_NO_ERR) return true;
+ 	exc = dom_event_init(evt, corestring_dom_load, false, false);
+@@ -1651,6 +1747,9 @@
+ 		/* ... err */
+ 		NSLOG(dukky, DEBUG,
+ 		      "OH NOES! An error running a handler.  Meh.");
++#if defined(NETSURF_USE_QUICKJS)
++		dukky_dump_error(CTX);
++#endif
+ 		duk_get_prop_string(CTX, -1, "name");
+ 		duk_get_prop_string(CTX, -2, "message");
+ 		duk_get_prop_string(CTX, -3, "fileName");
+--- a/content/handlers/javascript/duktape/duktape.h
++++ b/content/handlers/javascript/duktape/duktape.h
+@@ -1,3 +1,7 @@
++#if defined(NETSURF_USE_QUICKJS)
++/* NetSurf on QuickJS-ng: Duktape's API as the bindings use it (duk_quickjs.c). */
++#include "duk_quickjs.h"
++#else
+ /*
+  *  Duktape public API for Duktape 2.7.0.
+  *
+@@ -1454,3 +1458,5 @@
+  */
+ 
+ #endif  /* DUKTAPE_H_INCLUDED */
++
++#endif /* NETSURF_USE_QUICKJS */
+--- a/content/handlers/javascript/duktape/generics.js
++++ b/content/handlers/javascript/duktape/generics.js
+@@ -12,14 +12,16 @@
+     makeListProxy: function(inner) {
+ 	return new Proxy(inner, {
+ 	    has: function(target, key) {
+-		if (typeof key == 'number') {
++		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9][0-9]*)$/.test(key))) {
++		    key = +key;
+ 		    return (key >= 0) && (key < target.length);
+ 		} else {
+ 		    return key in target;
+ 		}
+ 	    },
+ 	    get: function(target, key) {
+-		if (typeof key == 'number') {
++		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9][0-9]*)$/.test(key))) {
++		    key = +key;
+ 		    return target.item(key);
+ 		} else {
+ 		    return target[key];
+@@ -31,14 +33,16 @@
+     makeNodeMapProxy: function(inner) {
+ 	return new Proxy(inner, {
+ 	    has: function(target, key) {
+-		if (typeof key == 'number') {
++		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9][0-9]*)$/.test(key))) {
++		    key = +key;
+ 		    return (key >= 0) && (key < target.length);
+ 		} else {
+ 		    return target.getNamedItem(key) || (key in target);
+ 		}
+ 	    },
+ 	    get: function(target, key) {
+-		if (typeof key == 'number') {
++		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9][0-9]*)$/.test(key))) {
++		    key = +key;
+ 		    return target.item(key);
+ 		} else {
+ 		    var attr = target.getNamedItem(key);

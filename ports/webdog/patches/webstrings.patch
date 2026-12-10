@@ -1,0 +1,205 @@
+--- a/content/handlers/javascript/duktape/CanvasRenderingContext2D.bnd
++++ b/content/handlers/javascript/duktape/CanvasRenderingContext2D.bnd
+@@ -142,7 +142,7 @@
+ 					&width_s);
+ 	if (exc == DOM_NO_ERR && width_s != NULL) {
+ 		const char *ptr = (const char *)dom_string_data(width_s);
+-		const char *endptr = ptr + dom_string_length(width_s);
++		const char *endptr = ptr + dom_string_byte_length(width_s);
+ 		char * ended;
+ 		unsigned long width_n = strtoul(ptr, &ended, 10);
+ 
+@@ -159,7 +159,7 @@
+ 					&height_s);
+ 	if (exc == DOM_NO_ERR && height_s != NULL) {
+ 		const char *ptr = (const char *)dom_string_data(height_s);
+-		const char *endptr = ptr + dom_string_length(height_s);
++		const char *endptr = ptr + dom_string_byte_length(height_s);
+ 		char * ended;
+ 		unsigned long height_n = strtoul(ptr, &ended, 10);
+ 
+--- a/content/handlers/javascript/duktape/DOMSettableTokenList.bnd
++++ b/content/handlers/javascript/duktape/DOMSettableTokenList.bnd
+@@ -21,7 +21,7 @@
+ 	exc = dom_tokenlist_get_value(priv->parent.tokens, &value);
+ 	if (exc != DOM_NO_ERR) return 0; /* coerced to undefined */
+ 
+-	duk_push_lstring(ctx, dom_string_data(value), dom_string_length(value));
++	duk_push_lstring(ctx, dom_string_data(value), dom_string_byte_length(value));
+ 	dom_string_unref(value);
+ 
+ 	return 1;
+--- a/content/handlers/javascript/duktape/DOMTokenList.bnd
++++ b/content/handlers/javascript/duktape/DOMTokenList.bnd
+@@ -52,7 +52,7 @@
+         return 1;
+     }
+ 
+-    duk_push_lstring(ctx, dom_string_data(value), dom_string_length(value));
++    duk_push_lstring(ctx, dom_string_data(value), dom_string_byte_length(value));
+ 	dom_string_unref(value);
+ 
+ 	return 1;
+--- a/content/handlers/javascript/duktape/Element.bnd
++++ b/content/handlers/javascript/duktape/Element.bnd
+@@ -233,7 +233,7 @@
+ 		duk_push_lstring(ctx, "", 0);
+ 	} else {
+ 		duk_push_lstring(ctx, dom_string_data(idstr),
+-				 dom_string_length(idstr));
++				 dom_string_byte_length(idstr));
+ 		dom_string_unref(idstr);
+ 	}
+ 	return 1;
+@@ -299,7 +299,7 @@
+ 		duk_push_null(ctx);
+ 	} else {
+ 		duk_push_lstring(ctx, dom_string_data(attr_value),
+-				 dom_string_length(attr_value));
++				 dom_string_byte_length(attr_value));
+ 		dom_string_unref(attr_value);
+ 	}
+ 	return 1;
+@@ -368,7 +368,7 @@
+ 		duk_push_lstring(ctx, "", 0);
+ 	} else {
+ 		duk_push_lstring(ctx, dom_string_data(classstr),
+-				 dom_string_length(classstr));
++				 dom_string_byte_length(classstr));
+ 		dom_string_unref(classstr);
+ 	}
+ 	return 1;
+--- a/content/handlers/javascript/duktape/Event.bnd
++++ b/content/handlers/javascript/duktape/Event.bnd
+@@ -37,7 +37,7 @@
+ 		duk_push_lstring(ctx, "", 0);
+ 	} else {
+ 		duk_push_lstring(ctx, dom_string_data(ret),
+-				dom_string_length(ret));
++				dom_string_byte_length(ret));
+ 		dom_string_unref(ret);
+ 	}
+ 
+--- a/content/handlers/javascript/duktape/KeyboardEvent.bnd
++++ b/content/handlers/javascript/duktape/KeyboardEvent.bnd
+@@ -20,7 +20,7 @@
+ 		return 0;
+ 	}
+ 
+-	duk_push_lstring(ctx, dom_string_data(key), dom_string_length(key));
++	duk_push_lstring(ctx, dom_string_data(key), dom_string_byte_length(key));
+ 	dom_string_unref(key);
+ 	return 1;
+ %}
+@@ -35,7 +35,7 @@
+ 		return 0;
+ 	}
+ 
+-	duk_push_lstring(ctx, dom_string_data(code), dom_string_length(code));
++	duk_push_lstring(ctx, dom_string_data(code), dom_string_byte_length(code));
+ 	dom_string_unref(code);
+ 	return 1;
+ %}
+--- a/content/handlers/javascript/duktape/Node.bnd
++++ b/content/handlers/javascript/duktape/Node.bnd
+@@ -43,7 +43,7 @@
+ 	dom_string *str = NULL;
+ 	exc = dom_node_get_node_name(priv->node, &str);
+ 	if (exc != DOM_NO_ERR) return 0;
+-	duk_push_lstring(ctx, dom_string_data(str), dom_string_length(str));
++	duk_push_lstring(ctx, dom_string_data(str), dom_string_byte_length(str));
+ 	dom_string_unref(str);
+ 	return 1;
+ %}
+@@ -55,7 +55,7 @@
+ 	exc = dom_node_get_base(priv->node, &base);
+ 	if (exc != DOM_NO_ERR) return 0;
+ 	assert(base != NULL);
+-	duk_push_lstring(ctx, dom_string_data(base), dom_string_length(base));
++	duk_push_lstring(ctx, dom_string_data(base), dom_string_byte_length(base));
+ 	dom_string_unref(base);
+ 	return 1;
+ %}
+@@ -204,7 +204,7 @@
+ 	}
+ 
+ 	if (content != NULL) {
+-		duk_push_lstring(ctx, dom_string_data(content), dom_string_length(content));
++		duk_push_lstring(ctx, dom_string_data(content), dom_string_byte_length(content));
+ 		dom_string_unref(content);
+ 		return 1;
+ 	}
+@@ -236,7 +236,7 @@
+ 	}
+ 
+ 	if (content != NULL) {
+-		duk_push_lstring(ctx, dom_string_data(content), dom_string_length(content));
++		duk_push_lstring(ctx, dom_string_data(content), dom_string_byte_length(content));
+ 		dom_string_unref(content);
+ 		return 1;
+ 	}
+@@ -357,7 +357,7 @@
+ 	dom_string_unref(ns);
+ 	if (exc != DOM_NO_ERR) return 0;
+ 	if (pfx == NULL) return 0;
+-	duk_push_lstring(ctx, dom_string_data(pfx), dom_string_length(pfx));
++	duk_push_lstring(ctx, dom_string_data(pfx), dom_string_byte_length(pfx));
+ 	dom_string_unref(pfx);
+ 	return 0;
+ %}
+@@ -374,7 +374,7 @@
+ 	dom_string_unref(pfx);
+ 	if (exc != DOM_NO_ERR) return 0;
+ 	if (ns == NULL) return 0;
+-	duk_push_lstring(ctx, dom_string_data(ns), dom_string_length(ns));
++	duk_push_lstring(ctx, dom_string_data(ns), dom_string_byte_length(ns));
+ 	dom_string_unref(ns);
+ 	return 0;
+ %}
+--- a/content/handlers/javascript/duktape/dukky.c
++++ b/content/handlers/javascript/duktape/dukky.c
+@@ -1155,7 +1155,7 @@
+ 	}
+ 
+ 	dom_string_unref(onname);
+-	duk_push_lstring(ctx, dom_string_data(val), dom_string_length(val));
++	duk_push_lstring(ctx, dom_string_data(val), dom_string_byte_length(val));
+ 	dom_string_unref(val);
+ }
+ 
+@@ -1168,7 +1168,7 @@
+ 	 */
+ 	duk_get_prop_string(ctx, -1, HANDLER_MAGIC);
+ 	/* ... node handlers */
+-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
++	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+ 	/* ... node handlers name */
+ 	duk_get_prop(ctx, -2);
+ 	/* ... node handlers handler? */
+@@ -1309,7 +1309,7 @@
+ 	duk_pop(ctx);
+ handle_extras:
+ 	/* ... */
+-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
++	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+ 	dukky_push_node(ctx, (dom_node *)targ);
+ 	/* ... type node */
+ 	if (dukky_event_target_push_listeners(ctx, true)) {
+@@ -1439,7 +1439,7 @@
+ 	/* ... node */
+ 	duk_get_prop_string(ctx, -1, HANDLER_LISTENER_MAGIC);
+ 	/* ... node handlers */
+-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
++	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+ 	/* ... node handlers name */
+ 	if (duk_has_prop(ctx, -2)) {
+ 		/* ... node handlers */
+@@ -1448,7 +1448,7 @@
+ 		return;
+ 	}
+ 	/* ... node handlers */
+-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
++	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+ 	/* ... node handlers name */
+ 	duk_push_boolean(ctx, true);
+ 	/* ... node handlers name true */

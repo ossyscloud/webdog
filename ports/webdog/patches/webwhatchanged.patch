@@ -1,0 +1,586 @@
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -1514,9 +1514,20 @@
+ 
+ 		if (ntype == DOM_ELEMENT_NODE ||
+ 		    ntype == DOM_TEXT_NODE) {
+-			*match = false;
+-			dom_node_unref(n);
+-			break;
++			/* (OSSys: a text node with no text is as none, as in
++			 * browsers: setting textContent to "" leaves one) */
++			dom_string *data = NULL;
++			if (ntype == DOM_TEXT_NODE &&
++			    dom_characterdata_get_data(n, &data) == DOM_NO_ERR &&
++			    data != NULL && dom_string_byte_length(data) == 0) {
++				dom_string_unref(data);
++			} else {
++				if (data != NULL)
++					dom_string_unref(data);
++				*match = false;
++				dom_node_unref(n);
++				break;
++			}
+ 		}
+ 
+ 		err = dom_node_get_next_sibling(n, &next);
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -16,6 +16,7 @@
+ 	webfont.c		\
+ 	transform.c		\
+ 	anim.c			\
++	restyle.c		\
+ 	webinput.c		\
+ 	forms.c			\
+ 	html.c			\
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -88,6 +88,12 @@
+ 
+ static const content_type image_types = CONTENT_IMAGE;
+ 
++/* OSSys: while one element's boxes alone are built again (dom_to_box_part):
++ * the element, where the walk over the tree stops, and the container its
++ * boxes go into. */
++static dom_node *part_root = NULL;
++static struct box *part_container = NULL;
++
+ /* mapping from CSS display to box type
+  * this table must be in sync with libcss' css_display enum */
+ static const box_type box_map[] = {
+@@ -176,7 +182,12 @@
+ 			parent_box = box_for_node(parent_node);
+ 
+ 			if (parent_box != NULL) {
+-				props->parent_style = parent_box->style;
++				/* (OSSys: the element's own style, not one an
++				 * animation gave its box: html/anim.c) */
++				props->parent_style = parent_box->styles != NULL ?
++					parent_box->styles->styles[
++						CSS_PSEUDO_ELEMENT_NONE] :
++					parent_box->style;
+ 				props->href = parent_box->href;
+ 				props->target = parent_box->target;
+ 				props->title = parent_box->title;
+@@ -501,7 +512,21 @@
+ 	}
+ 
+ 	if (props.node_is_root == false) {
+-		root_style = ctx->root_box->style;
++		root_style = ctx->root_box->styles != NULL ?
++			ctx->root_box->styles->styles[CSS_PSEUDO_ELEMENT_NONE] :
++			ctx->root_box->style;
++	}
++
++	/* (OSSys: the element whose boxes alone are built again,
++	 * dom_to_box_part, goes into the container given, which stands for
++	 * its containing block.) */
++	if (ctx->n == part_root && part_container != NULL) {
++		part_container->type = props.containing_block != NULL &&
++			(props.containing_block->type == BOX_FLEX ||
++			 props.containing_block->type == BOX_INLINE_FLEX) ?
++			BOX_FLEX : BOX_BLOCK;
++		props.containing_block = part_container;
++		props.inline_container = NULL;
+ 	}
+ 
+ 	styles = box_get_style(ctx->content, props.parent_style, root_style,
+@@ -868,6 +893,13 @@
+ 
+ 	if (convert_children && has_children) {
+ 		dom_node_unref(n);
++	} else if (n == part_root) {
++		/* (OSSys: the element built again alone has no children, or
++		 * none to build) */
++		if (box_for_node(n) != NULL)
++			box_construct_element_after(n, content);
++		dom_node_unref(n);
++		return NULL;
+ 	} else {
+ 		next = shadow_flat_next_sibling(n);
+ 
+@@ -889,6 +921,17 @@
+ 					return NULL;
+ 				}
+ 
++				/* (OSSys: the end of the element built again
++				 * alone) */
++				if (parent == part_root) {
++					if (box_for_node(parent) != NULL)
++						box_construct_element_after(
++							parent, content);
++					dom_node_unref(parent);
++					dom_node_unref(n);
++					return NULL;
++				}
++
+ 				parent_next = shadow_flat_next_sibling(parent);
+ 
+ 				if (parent_next != NULL) {
+@@ -1052,7 +1095,9 @@
+ 
+ 		box->type = BOX_TEXT;
+ 
+-		box->text = talloc_strdup(ctx->bctx, text);
++		/* (OSSys: the box's own, freed with it when a part of the
++		 * tree is built again: html/restyle.c) */
++		box->text = talloc_strdup(box, text);
+ 		free(text);
+ 		if (box->text == NULL)
+ 			return false;
+@@ -1171,7 +1216,7 @@
+ 
+ 			box->type = BOX_TEXT;
+ 
+-			box->text = talloc_strdup(ctx->bctx, current);
++			box->text = talloc_strdup(box, current);
+ 			if (box->text == NULL) {
+ 				free(text);
+ 				return false;
+@@ -1347,6 +1392,64 @@
+ 
+ 
+ /* exported function documented in html/box_construct.h */
++bool dom_to_box_part(dom_node *n, html_content *c, struct box *container)
++{
++	struct box_construct_ctx ctx;
++	bool ok = true;
++
++	if (c->layout == NULL || c->bctx == NULL || part_root != NULL)
++		return false;
++	ctx.content = c;
++	ctx.n = dom_node_ref(n);
++	ctx.root_box = c->layout;
++	ctx.cb = NULL;
++	ctx.bctx = c->bctx;
++	part_root = n;
++	part_container = container;
++
++	while (ctx.n != NULL) {
++		dom_node *next;
++		bool convert_children = true;
++
++		if (box_construct_element(&ctx, &convert_children) == false) {
++			dom_node_unref(ctx.n);
++			ok = false;
++			break;
++		}
++		next = next_node(ctx.n, c, convert_children);
++		while (next != NULL) {
++			dom_node_type type;
++
++			if (dom_node_get_node_type(next, &type) != DOM_NO_ERR) {
++				dom_node_unref(next);
++				next = NULL;
++				ok = false;
++				break;
++			}
++			if (type == DOM_ELEMENT_NODE)
++				break;
++			if (type == DOM_TEXT_NODE) {
++				ctx.n = next;
++				if (box_construct_text(&ctx) == false) {
++					dom_node_unref(next);
++					next = NULL;
++					ok = false;
++					break;
++				}
++			}
++			next = next_node(next, c, true);
++		}
++		if (!ok)
++			break;
++		ctx.n = next;
++	}
++
++	part_root = NULL;
++	part_container = NULL;
++	return ok;
++}
++
++/* exported function documented in html/box_construct.h */
+ void dom_to_box_now(void *box_conversion_context)
+ {
+ 	guit->misc->schedule(-1, (void *)convert_xml_to_box, box_conversion_context);
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -116,4 +116,18 @@
+  */
+ bool box_extract_link(const struct html_content *content, const struct dom_string *dsrel, struct nsurl *base, struct nsurl **result);
+ 
++/**
++ * OSSys: builds the boxes of one element and what is under it again, at
++ * once, into container (an empty block box standing for its containing
++ * block, made in the document's box context); the element's and its
++ * descendants' nodes are given the new boxes (html/restyle.c).
++ *
++ * \param n  the element
++ * \param c  its document, with a box tree
++ * \param container  where its boxes go
++ * \return false on failure (what was built is in container, to be freed)
++ */
++bool dom_to_box_part(struct dom_node *n, struct html_content *c,
++		struct box *container);
++
+ #endif
+--- a/content/handlers/html/box_normalise.c
++++ b/content/handlers/html/box_normalise.c
+@@ -1204,3 +1204,13 @@
+ 
+ 	return true;
+ }
++
++/* Exported function documented in html/box_normalise.h */
++bool
++box_normalise_part(struct box *container, const struct box *root,
++		html_content *c)
++{
++	if (container->type == BOX_FLEX)
++		return box_normalise_flex(container, root, c);
++	return box_normalise_block(container, root, c);
++}
+--- a/content/handlers/html/box_normalise.h
++++ b/content/handlers/html/box_normalise.h
+@@ -63,4 +63,11 @@
+  */
+ bool box_normalise_block(struct box *block, const struct box *root, struct html_content *c);
+ 
++/**
++ * OSSys: normalises what dom_to_box_part built into its container (a block
++ * or flex container box standing for the element's containing block), as
++ * the element's containing block would have been.
++ */
++bool box_normalise_part(struct box *container, const struct box *root, struct html_content *c);
++
+ #endif
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -40,6 +40,7 @@
+ #include "css/css.h"
+ #include "desktop/gui_internal.h"
+ 
++#include "html/restyle.h"
+ #include "html/html.h"
+ #include "html/private.h"
+ #include "html/css.h"
+@@ -116,6 +117,7 @@
+ 	shadow_build++;
+ 	css_select_ctx_destroy(c->select_ctx);
+ 	c->select_ctx = ctx;
++	html_restyle_sheets_changed(c);
+ 	html_dom_changed(c);
+ 	return true;
+ }
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -36,6 +36,7 @@
+ 
+ #include "netsurf/bitmap.h"
+ 
++#include "html/restyle.h"
+ #include "html/private.h"
+ #include "html/object.h"
+ #include "html/css.h"
+@@ -668,9 +669,28 @@
+ 	if (htmlc->jsthread != NULL)
+ 		ossys_native_elements_changed(htmlc, (dom_node *)node, 0, NULL);
+ #endif
++	/* OSSys: what was added is to be shown: its parent's children
++	 * changed (html/restyle.c); a base element changes every link. */
++	{
++		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++		dom_node *parent = NULL;
++		dom_node_type t = DOM_ELEMENT_NODE;
++		if (dom_node_get_node_type(node, &t) == DOM_NO_ERR &&
++				t == DOM_ELEMENT_NODE)
++			dom_html_element_get_tag_type(node, &tag);
++		if (t != DOM_ELEMENT_NODE && t != DOM_TEXT_NODE) {
++			/* (an attribute: DOMAttrModified tells of it) */
++		} else if (tag != DOM_HTML_ELEMENT_TYPE_BASE &&
++				dom_node_get_parent_node(node, &parent) ==
++				DOM_NO_ERR && parent != NULL) {
++			html_restyle_subtree(htmlc, (dom_node *)node);
++			html_dom_changed_at(htmlc, parent, NULL);
++			dom_node_unref(parent);
++		} else {
++			html_dom_changed(htmlc);
++		}
++	}
+ 	dom_node_unref(node);
+-	/* OSSys: what was added is to be shown. */
+-	html_dom_changed(htmlc);
+ }
+ 
+ 
+@@ -756,9 +776,11 @@
+ 				break;
+ 			}
+ 		}
++		/* OSSys: what changed (children removed, attributes, text) is to
++		 * be shown: the children of this element (an attribute change,
++		 * noted already, comes here too: html/restyle.c). */
++		html_dom_changed_at(htmlc, (dom_node *)node, NULL);
+ 		dom_node_unref(node);
+-		/* OSSys: what changed (children removed, attributes, text) is to be shown. */
+-		html_dom_changed(htmlc);
+ 	}
+ }
+ 
+@@ -801,7 +823,16 @@
+ 		if (value)
+ 			return;
+ 	}
+-	html_dom_changed(pw);
++	{
++		dom_event_target *target = NULL;
++		if (dom_event_get_target(evt, &target) == DOM_NO_ERR &&
++				target != NULL) {
++			html_dom_changed_at(pw, (dom_node *)target, evt);
++			dom_node_unref(target);
++		} else {
++			html_dom_changed(pw);
++		}
++	}
+ }
+ 
+ #if defined(NETSURF_USE_QUICKJS)
+@@ -816,6 +847,8 @@
+ 	if (dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL) {
+ 		/* (and its style sheets no longer apply) */
+ 		html_css_node_removed(htmlc, (dom_node *)node);
++		/* (what :has() matches may change: html/restyle.c) */
++		html_restyle_subtree(htmlc, (dom_node *)node);
+ 		if (htmlc->jsthread != NULL)
+ 			ossys_native_elements_changed(htmlc, (dom_node *)node, 1, evt);
+ 		dom_node_unref(node);
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -77,6 +77,7 @@
+ #include "html/webinput.h"
+ #include "css/select.h"
+ #include "html/shadow.h"
++#include "html/restyle.h"
+ 
+ #define CHUNK 4096
+ 
+@@ -1227,6 +1228,8 @@
+  * again because the page around them changed. */
+ 
+ #define HTML_REBUILD_DELAY_MS 30
++/* (and when only parts are built again, html/restyle.c) */
++#define HTML_RESTYLE_DELAY_MS 8
+ 
+ /* What refers to the old tree's boxes from outside it: the DOM's nodes (where
+  * the new tree has not put its own) and form controls. */
+@@ -1331,6 +1334,9 @@
+ 	if (c->rebuild_again) {
+ 		c->rebuild_again = false;
+ 		html_dom_changed(c);
++	} else if (html_restyle_waiting(c)) {
++		/* (changes noted while it was built: html/restyle.c) */
++		html_dom_changed_at(c, NULL, NULL);
+ 	}
+ }
+ 
+@@ -1341,15 +1347,22 @@
+ 
+ 	c->rebuild_pending = false;
+ 	if (c->box_conversion_context != NULL || c->base.locked || c->reflowing) {
+-		html_dom_changed(c);
++		/* (later: what was noted is kept) */
++		c->rebuild_pending = true;
++		guit->misc->schedule(HTML_REBUILD_DELAY_MS, html_rebuild, c);
+ 		return;
+ 	}
+ 	if (c->layout == NULL || c->bctx == NULL)
+ 		return;
++	/* (OSSys: only the parts the changes touch, where they can be told
++	 * apart: html/restyle.c) */
++	if (html_restyle_parts(c))
++		return;
+ 	if (dom_document_get_document_element(c->document, (void *)&html) != DOM_NO_ERR || html == NULL)
+ 		return;
+ 
+ 	/* The new tree is built beside the old one, which stays shown. */
++	html_restyle_forget(c);
+ 	nsu_getmonotonic_ms(&c->rebuild_started);
+ 	/* (OSSys: the text field with the keyboard keeps it) */
+ 	html_input_rebuild_start(c);
+@@ -1412,6 +1425,7 @@
+ 		c->rebuild_again = true;
+ 		return;
+ 	}
++	html_restyle_whole(c);
+ 	if (c->rebuild_pending)
+ 		return;
+ 	c->rebuild_pending = true;
+@@ -1423,6 +1437,39 @@
+ 	guit->misc->schedule(delay, html_rebuild, c);
+ }
+ 
++/* exported interface documented in html/private.h */
++void html_dom_changed_at(html_content *c, dom_node *node, dom_event *evt)
++{
++	int delay;
++	if (c->had_initial_layout == false)
++		return;
++	if (c->box_conversion_context != NULL) {
++		/* (the whole tree is being built again: what changes
++		 * meanwhile is noted, and built again in part when it is
++		 * done, html_rebuild_done) */
++		if (node == NULL || !html_restyle_note(c, node, evt))
++			c->rebuild_again = true;
++		return;
++	}
++	/* (a rebuild of the whole tree waits already when nothing was
++	 * noted of it) */
++	if (node != NULL && ((c->rebuild_pending && c->restyle == NULL) ||
++			!html_restyle_note(c, node, evt))) {
++		html_dom_changed(c);
++		return;
++	}
++	if (c->rebuild_pending)
++		return;
++	c->rebuild_pending = true;
++	/* (parts are built again a moment later, changes close together
++	 * taken together; at most every other spell of what the last took) */
++	delay = HTML_RESTYLE_DELAY_MS;
++	if (html_restyle_took(c) * 2 > (unsigned)delay)
++		delay = html_restyle_took(c) * 2 > 2000 ? 2000 :
++				(int)(html_restyle_took(c) * 2);
++	guit->misc->schedule(delay, html_rebuild, c);
++}
++
+ static void html_free_layout(html_content *htmlc)
+ {
+ 	if (htmlc->bctx != NULL) {
+@@ -1452,6 +1499,7 @@
+ 		guit->misc->schedule(-1, html_rebuild, html);
+ 		html->rebuild_pending = false;
+ 	}
++	html_restyle_destroy(html);
+ 
+ 	/* If we're still converting a layout, cancel it */
+ 	if (html->box_conversion_context != NULL) {
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -109,6 +109,9 @@
+ 	/** Bitmap of acceptable content types */
+ 	content_type permitted_types;
+ 	bool background;  /**< This object is a background image. */
++	/** OSSys: its fetch is over (done or failed): it no longer counts
++	 * among the document's active fetches */
++	bool finished;
+ };
+ 
+ 
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -215,6 +215,7 @@
+ 	case CONTENT_MSG_DONE:
+ 		c->base.active--;
+ 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
++		o->finished = true;
+ 
+ 		html_object_done(box, object, o->background);
+ 
+@@ -251,6 +252,7 @@
+ 
+ 		c->base.active--;
+ 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
++		o->finished = true;
+ 
+ 		html_object_failed(box, c, o->background);
+ 
+@@ -733,6 +735,41 @@
+ 
+ 
+ /* exported interface documented in html/object.h */
++void html_object_free_part(html_content *html, struct box *old,
++		struct content_html_object *since)
++{
++	struct content_html_object **op = &html->object_list;
++	while (*op != NULL && *op != since) {
++		struct content_html_object *o = *op;
++		bool go = since != NULL || old == NULL;
++		if (!go) {
++			for (struct box *b = o->box; b != NULL; b = b->parent)
++				if (b == old) {
++					go = true;
++					break;
++				}
++		}
++		if (!go) {
++			op = &o->next;
++			continue;
++		}
++		*op = o->next;
++		/* (a fetch let go before it was over will not be heard of
++		 * again: it counts no longer) */
++		if (!o->finished && o->box != NULL && html->base.active > 0)
++			html->base.active--;
++		if (o->content != NULL) {
++			if (content_get_type(o->content) == CONTENT_HTML)
++				guit->misc->schedule(-1, html_object_refresh, o);
++			hlcache_handle_release(o->content);
++		}
++		if (html->num_objects > 0)
++			html->num_objects--;
++		free(o);
++	}
++}
++
++/* exported interface documented in html/object.h */
+ bool
+ html_fetch_object(html_content *c,
+ 		  nsurl *url,
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -57,6 +57,15 @@
+ nserror html_object_free_objects(struct html_content *html);
+ 
+ /**
++ * OSSys: lets go of some of the document's objects: those of the boxes under
++ * (and of) old, a part of the box tree that has been taken out of it
++ * (html/restyle.c); or, with since given, those fetched since the object
++ * list began with since. A fetch not over yet no longer counts.
++ */
++void html_object_free_part(struct html_content *html, struct box *old,
++		struct content_html_object *since);
++
++/**
+  * close content of content objects associated with a HTML content
+  *
+  * \param html The html content to close the objects from.
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -242,6 +242,10 @@
+ 	/** OSSys: CSS transitions and animations (html/anim.c), or NULL if
+ 	 * nothing on the page has ever asked for one */
+ 	struct html_anim *anim;
++	/** OSSys: what changed in the DOM since the box tree was last built,
++	 * so that only the part of the tree it touches is built again
++	 * (html/restyle.c), or NULL */
++	struct html_restyle *restyle;
+ 
+ } html_content;
+ 
+@@ -334,6 +338,17 @@
+ void html_dom_changed(html_content *html);
+ 
+ /**
++ * OSSys: the DOM changed at one element: an attribute of it (evt the
++ * DOMAttrModified event), or its children or their text (evt NULL). As
++ * html_dom_changed, but where the change can be told apart from the rest of
++ * the page, only the part of the box tree it touches is built again, laid
++ * out and redrawn (html/restyle.c). With node NULL: what was noted already
++ * is to be built again.
++ */
++void html_dom_changed_at(html_content *html, struct dom_node *node,
++		struct dom_event *evt);
++
++/**
+  * OSSys: brings the layout up to date with the DOM now (a script asks where
+  * something is), if the page has been laid out: what html_dom_changed would
+  * have done a moment later is done at once. False if there is no layout.

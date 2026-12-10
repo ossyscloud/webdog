@@ -1,0 +1,397 @@
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -31,6 +31,21 @@
+ #include "css/internal.h"
+ #include "css/hints.h"
+ #include "css/select.h"
++#include "html/shadow.h"
++
++/* OSSys: the parent for selection, an element or NULL (no reference kept): in a shadow tree, the
++ * shadow root's children have its host (html/shadow.h). */
++static dom_node *shadow_element_parent(dom_node *n)
++{
++	dom_node *p = shadow_style_parent(n);
++	dom_node_type type;
++	if (p == NULL)
++		return NULL;
++	dom_node_unref(p);
++	if (dom_node_get_node_type(p, &type) != DOM_NO_ERR || type != DOM_ELEMENT_NODE)
++		return NULL;
++	return p;
++}
+ 
+ static css_error node_name(void *pw, void *node, css_qname *qname);
+ static css_error node_classes(void *pw, void *node,
+@@ -471,6 +486,19 @@
+ css_error named_ancestor_node(void *pw, void *node,
+ 		const css_qname *qname, void **ancestor)
+ {
++	if (shadow_trees_exist) {
++		bool match = false;
++		dom_node *n;
++		*ancestor = NULL;
++		for (n = shadow_element_parent(node); n != NULL; n = shadow_element_parent(n)) {
++			node_has_name(pw, n, qname, &match);
++			if (match) {
++				*ancestor = n;
++				break;
++			}
++		}
++		return CSS_OK;
++	}
+ 	dom_element_named_ancestor_node(node, qname->name,
+ 			(struct dom_element **)ancestor);
+ 	dom_node_unref(*ancestor);
+@@ -492,6 +520,17 @@
+ css_error named_parent_node(void *pw, void *node,
+ 		const css_qname *qname, void **parent)
+ {
++	if (shadow_trees_exist) {
++		bool match = false;
++		dom_node *p = shadow_element_parent(node);
++		*parent = NULL;
++		if (p != NULL) {
++			node_has_name(pw, p, qname, &match);
++			if (match)
++				*parent = p;
++		}
++		return CSS_OK;
++	}
+ 	dom_element_named_parent_node(node, qname->name,
+ 			(struct dom_element **)parent);
+ 	dom_node_unref(*parent);
+@@ -643,6 +682,10 @@
+  */
+ css_error parent_node(void *pw, void *node, void **parent)
+ {
++	if (shadow_trees_exist) {
++		*parent = shadow_element_parent(node);
++		return CSS_OK;
++	}
+ 	dom_element_parent_node(node, (struct dom_element **)parent);
+ 	dom_node_unref(*parent);
+ 
+@@ -818,6 +861,20 @@
+ 	dom_string *name;
+ 	dom_exception err;
+ 
++	/* (OSSys: :host in a shadow tree's style is [ossys-host], the host: html/shadow.c.) */
++	if (shadow_trees_exist && lwc_string_length(qname->name) == 10 &&
++	    memcmp(lwc_string_data(qname->name), "ossys-host", 10) == 0) {
++		*match = shadow_root_of(n) != NULL;
++		return CSS_OK;
++	}
++	/* (OSSys: libcss asks for :defined as the attribute ":defined", which
++	 * no attribute can be named.) */
++	if (lwc_string_length(qname->name) == 8 &&
++	    memcmp(lwc_string_data(qname->name), ":defined", 8) == 0) {
++		*match = shadow_is_defined(n);
++		return CSS_OK;
++	}
++
+ 	err = dom_string_create_interned(
+ 			(const uint8_t *) lwc_string_data(qname->name),
+ 			lwc_string_length(qname->name), &name);
+@@ -1740,6 +1797,9 @@
+ 		if (dom_node_set_user_data(n, corestring_dom___ns_key_libcss_node_data,
+ 				NULL, NULL, &old) == DOM_NO_ERR && old != NULL)
+ 			css_libcss_node_data_handler(&selection_handler, CSS_NODE_DELETED, NULL, n, NULL, old);
++		/* (OSSys: and a host's shadow tree's.) */
++		if (shadow_trees_exist && shadow_root_of(n) != NULL)
++			nscss_forget_node_data(shadow_root_of(n));
+ 		next = NULL;
+ 		if (dom_node_get_first_child(n, &next) == DOM_NO_ERR && next != NULL) {
+ 			dom_node_unref(n);
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -1,6 +1,7 @@
+ # HTML content handler sources
+ 
+ S_HTML := box_construct.c	\
++	shadow.c		\
+ 	box_inspect.c		\
+ 	box_manipulate.c	\
+ 	box_normalise.c		\
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -47,6 +47,7 @@
+ #include "html/box_special.h"
+ #include "html/box_normalise.h"
+ #include "html/form_internal.h"
++#include "html/shadow.h"
+ 
+ /**
+  * Context for box tree construction
+@@ -125,9 +126,8 @@
+ 	dom_node_type type;
+ 	dom_exception err;
+ 
+-	err = dom_node_get_parent_node(n, &parent);
+-	if (err != DOM_NO_ERR)
+-		return false;
++	/* (OSSys: in the flat tree: a shadow tree's nodes are under its host.) */
++	parent = shadow_flat_parent(n);
+ 
+ 	if (parent != NULL) {
+ 		err = dom_node_get_node_type(parent, &type);
+@@ -166,9 +166,9 @@
+ 
+ 		/* Find ancestor node containing parent box */
+ 		while (true) {
+-			err = dom_node_get_parent_node(current_node,
+-					&parent_node);
+-			if (err != DOM_NO_ERR || parent_node == NULL)
++			parent_node = shadow_flat_parent(current_node);
++			err = DOM_NO_ERR;
++			if (parent_node == NULL)
+ 				break;
+ 
+ 			parent_box = box_for_node(parent_node);
+@@ -193,9 +193,9 @@
+ 		while (true) {
+ 			struct box *b;
+ 
+-			err = dom_node_get_parent_node(current_node,
+-					&parent_node);
+-			if (err != DOM_NO_ERR || parent_node == NULL) {
++			parent_node = shadow_flat_parent(current_node);
++			err = DOM_NO_ERR;
++			if (parent_node == NULL) {
+ 				if (current_node != n)
+ 					dom_node_unref(current_node);
+ 				break;
+@@ -278,7 +278,10 @@
+ 	}
+ 
+ 	/* Populate selection context */
+-	ctx.ctx = c->select_ctx;
++	/* (OSSys: a shadow tree's nodes, and a host with :host rules, have their own.) */
++	ctx.ctx = shadow_select_ctx(c, n);
++	if (ctx.ctx == NULL)
++		ctx.ctx = c->select_ctx;
+ 	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
+ 	ctx.base_url = c->base_url;
+ 	ctx.universal = c->universal;
+@@ -782,9 +785,13 @@
+ 		bool has_children;
+ 		dom_exception err;
+ 
+-		err = dom_node_has_child_nodes(n, &has_children);
+-		if (err != DOM_NO_ERR)
+-			return;
++		{
++			dom_node *first = shadow_flat_first_child(n);
++			has_children = first != NULL;
++			if (first != NULL)
++				dom_node_unref(first);
++		}
++		(void)err;
+ 
+ 		if (has_children == false ||
+ 				(box->flags & CONVERT_CHILDREN) == 0) {
+@@ -845,25 +852,16 @@
+ 	bool has_children;
+ 	dom_exception err;
+ 
+-	err = dom_node_has_child_nodes(n, &has_children);
+-	if (err != DOM_NO_ERR) {
+-		dom_node_unref(n);
+-		return NULL;
+-	}
++	/* (OSSys: the flat tree, in which a shadow tree stands for its host's
++	 * children: html/shadow.h.) */
++	next = convert_children ? shadow_flat_first_child(n) : NULL;
++	has_children = next != NULL;
++	err = DOM_NO_ERR;
+ 
+ 	if (convert_children && has_children) {
+-		err = dom_node_get_first_child(n, &next);
+-		if (err != DOM_NO_ERR) {
+-			dom_node_unref(n);
+-			return NULL;
+-		}
+ 		dom_node_unref(n);
+ 	} else {
+-		err = dom_node_get_next_sibling(n, &next);
+-		if (err != DOM_NO_ERR) {
+-			dom_node_unref(n);
+-			return NULL;
+-		}
++		next = shadow_flat_next_sibling(n);
+ 
+ 		if (next != NULL) {
+ 			if (box_for_node(n) != NULL)
+@@ -877,21 +875,13 @@
+ 				dom_node *parent = NULL;
+ 				dom_node *parent_next = NULL;
+ 
+-				err = dom_node_get_parent_node(n, &parent);
+-				if (err != DOM_NO_ERR) {
++				parent = shadow_flat_parent(n);
++				if (parent == NULL) {
+ 					dom_node_unref(n);
+ 					return NULL;
+ 				}
+ 
+-				assert(parent != NULL);
+-
+-				err = dom_node_get_next_sibling(parent,
+-						&parent_next);
+-				if (err != DOM_NO_ERR) {
+-					dom_node_unref(parent);
+-					dom_node_unref(n);
+-					return NULL;
+-				}
++				parent_next = shadow_flat_next_sibling(parent);
+ 
+ 				if (parent_next != NULL) {
+ 					dom_node_unref(parent_next);
+@@ -912,20 +902,13 @@
+ 			if (box_is_root(n) == false) {
+ 				dom_node *parent = NULL;
+ 
+-				err = dom_node_get_parent_node(n, &parent);
+-				if (err != DOM_NO_ERR) {
++				parent = shadow_flat_parent(n);
++				if (parent == NULL) {
+ 					dom_node_unref(n);
+ 					return NULL;
+ 				}
+ 
+-				assert(parent != NULL);
+-
+-				err = dom_node_get_next_sibling(parent, &next);
+-				if (err != DOM_NO_ERR) {
+-					dom_node_unref(parent);
+-					dom_node_unref(n);
+-					return NULL;
+-				}
++				next = shadow_flat_next_sibling(parent);
+ 
+ 				if (box_for_node(parent) != NULL) {
+ 					box_construct_element_after(parent,
+@@ -1340,6 +1323,9 @@
+ 		return NSERROR_NOMEM;
+ 	}
+ 
++	/* (OSSys: what shadow trees work out for a box tree is kept for it.) */
++	shadow_build++;
++
+ 	ctx->content = c;
+ 	ctx->n = dom_node_ref(n);
+ 	ctx->root_box = NULL;
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -43,6 +43,7 @@
+ #include "html/html.h"
+ #include "html/private.h"
+ #include "html/css.h"
++#include "html/shadow.h"
+ 
+ static nsurl *html_default_stylesheet_url;
+ static nsurl *html_adblock_stylesheet_url;
+@@ -681,6 +682,12 @@
+ 			continue;
+ 		}
+ 
++		/* (OSSys: a shadow tree's style elements are for it alone:
++		 * html/shadow.c.) */
++		if (hsheet->node != NULL && shadow_in_tree(hsheet->node)) {
++			continue;
++		}
++
+ 		if (i < STYLESHEET_USER) {
+ 			origin = CSS_ORIGIN_UA;
+ 		} else if (i < STYLESHEET_START) {
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -43,6 +43,9 @@
+ #include "html/box_construct.h"
+ #include "html/form_internal.h"
+ #include "html/dom_event.h"
++#if defined(NETSURF_USE_QUICKJS)
++#include "javascript/duktape/ossys_scripts.h"
++#endif
+ 
+ 
+ /**
+@@ -660,6 +663,11 @@
+ 			}
+ 		}
+ 	}
++#if defined(NETSURF_USE_QUICKJS)
++	/* OSSys: custom elements put into the tree (ossys_native.c). */
++	if (htmlc->jsthread != NULL)
++		ossys_native_elements_changed(htmlc, (dom_node *)node, 0, NULL);
++#endif
+ 	dom_node_unref(node);
+ 	/* OSSys: what was added is to be shown. */
+ 	html_dom_changed(htmlc);
+@@ -760,9 +768,34 @@
+ static void
+ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
+ {
++#if defined(NETSURF_USE_QUICKJS)
++	/* (A custom element's observed attributes: ossys_native.c.) */
++	html_content *htmlc = pw;
++	dom_event_target *node = NULL;
++	if (htmlc->jsthread != NULL && dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL) {
++		ossys_native_elements_changed(htmlc, (dom_node *)node, 2, evt);
++		dom_node_unref(node);
++	}
++#endif
+ 	html_dom_changed(pw);
+ }
+ 
++#if defined(NETSURF_USE_QUICKJS)
++/**
++ * OSSys: callback for DOMNodeRemoved end type (custom elements taken out of the tree)
++ */
++static void
++dom_default_action_DOMNodeRemoved_cb(struct dom_event *evt, void *pw)
++{
++	html_content *htmlc = pw;
++	dom_event_target *node = NULL;
++	if (htmlc->jsthread != NULL && dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL) {
++		ossys_native_elements_changed(htmlc, (dom_node *)node, 1, evt);
++		dom_node_unref(node);
++	}
++}
++#endif
++
+ 
+ /**
+  * callback for default action finished
+@@ -796,6 +829,12 @@
+ 		} else if (dom_string_isequal(type, corestring_dom_DOMAttrModified)) {
+ 			return dom_default_action_DOMAttrModified_cb;
+ 		}
++#if defined(NETSURF_USE_QUICKJS)
++		else if (dom_string_length(type) == 14 &&
++			 memcmp(dom_string_data(type), "DOMNodeRemoved", 14) == 0) {
++			return dom_default_action_DOMNodeRemoved_cb;
++		}
++#endif
+ 	} else if (phase == DOM_DEFAULT_ACTION_FINISHED) {
+ 		return dom_default_action_finished_cb;
+ 	}
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -73,6 +73,7 @@
+ #include "html/layout.h"
+ #include "html/textselection.h"
+ #include "css/select.h"
++#include "html/shadow.h"
+ 
+ #define CHUNK 4096
+ 
+@@ -1498,6 +1499,9 @@
+ 		html->iframe = NULL;
+ 	}
+ 
++	/* (OSSys: what shadow trees made from the document's style.) */
++	shadow_forget(html);
++
+ 	/* Destroy selection context */
+ 	if (html->select_ctx != NULL) {
+ 		css_select_ctx_destroy(html->select_ctx);

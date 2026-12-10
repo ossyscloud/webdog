@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html><head><title>Transitions and animations</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+.box { width: 200px; height: 60px; margin: 4px 0; }
+#half { background: #ff0000; opacity: 0.5; }
+#gone { background: #20c020; opacity: 0; }
+#mover { width: 100px; height: 40px; background: #3070f0; animation: slide 400ms linear forwards; }
+@keyframes slide { from { transform: translateX(0); } to { transform: translateX(300px); } }
+#parse { transition: opacity 0.5s ease-in, width 1s linear 200ms; animation: spin 2s steps(4) infinite alternate both paused; }
+#fade { background: #c0c0c0; opacity: 1; transition: opacity 1000ms linear; }
+#fade.out { opacity: 0; }
+#col { background: rgb(255, 0, 0); transition: background-color 1000ms linear; }
+#col.blue { background: rgb(0, 0, 255); }
+#wide { width: 100px; height: 10px; background: #808080; transition: width 1000ms linear; }
+#wide.big { width: 200px; }
+#tr { width: 20px; height: 10px; transition: transform 1000ms linear; }
+#tr.on { transform: translateX(100px); }
+#kf { width: 20px; height: 10px; animation: fadein 1000ms linear; }
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+#it { width: 20px; height: 10px; animation: blink 200ms linear 3; }
+@keyframes blink { 50% { opacity: 0.5; } }
+#fill { width: 20px; height: 10px; background: rgb(10, 20, 30); animation: paint 200ms forwards; }
+#nofill { width: 20px; height: 10px; background: rgb(10, 20, 30); animation: paint 200ms; }
+@keyframes paint { to { background-color: rgb(200, 100, 50); } }
+#del { width: 20px; height: 10px; opacity: 1; transition: opacity 400ms linear 600ms; }
+#del.out { opacity: 0; }
+#none { width: 20px; height: 10px; animation: nosuchkeyframes 100ms; }
+#steps { width: 20px; height: 10px; animation: stepper 1000ms steps(4) both; }
+@keyframes stepper { from { margin-left: 0px; } to { margin-left: 100px; } }
+#pause { width: 20px; height: 10px; animation: fadein 1000ms linear paused; }
+#rev { width: 20px; height: 10px; opacity: 1; transition: opacity 1000ms linear; }
+#rev.out { opacity: 0; }
+#gone2 { width: 20px; height: 10px; opacity: 1; transition: opacity 1000ms linear; }
+#gone2.out { opacity: 0; }
+#mq { width: 10px; height: 5px; }
+@media (prefers-reduced-motion: no-preference) { #mq { width: 77px; } }
+@media (prefers-reduced-motion: reduce) { #mq { height: 33px; } }
+#spin { width: 20px; height: 20px; background: #a0a0a0; animation: turn 1s linear infinite; }
+@-webkit-keyframes turn { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+#var { --d: 300ms; transition: opacity var(--d) linear; }
+</style></head>
+<body>
+<div id="half" class="box"></div>
+<div id="gone" class="box"></div>
+<div id="mover"></div>
+<div id="parse"></div>
+<div id="fade" class="box"></div>
+<div id="col" class="box"></div>
+<div id="wide"></div>
+<div id="tr"></div>
+<div id="kf"></div>
+<div id="it"></div>
+<div id="fill"></div>
+<div id="nofill"></div>
+<div id="del"></div>
+<div id="none"></div>
+<div id="steps"></div>
+<div id="pause"></div>
+<div id="rev"></div>
+<div id="gone2"></div>
+<div id="mq"></div>
+<div id="var"></div>
+<div id="spin"></div>
+<script>
+function $(id) { return document.getElementById(id); }
+function cs(id, p) { return getComputedStyle($(id))[p]; }
+function num(id, p) { return parseFloat(cs(id, p)); }
+var seen = {};
+function note(e) { var k = e.target.id + ":" + e.type; (seen[k] = seen[k] || []).push(e); }
+["transitionrun", "transitionstart", "transitionend", "transitioncancel", "animationstart", "animationiteration", "animationend", "animationcancel"].forEach(function (t) { document.addEventListener(t, note); });
+function events(id, type) { return (seen[id + ":" + type] || []).length; }
+window.addEventListener("load", function () {
+  /* the page has been laid out: the changes that start transitions */
+  setTimeout(function () {
+    T("anim.parse-transition", function () { var d = cs("parse", "transitionDuration"), p = cs("parse", "transitionProperty"), t = cs("parse", "transitionTimingFunction"), de = cs("parse", "transitionDelay"); return (d === "0.5s, 1s" && p === "opacity, width" && t === "ease-in, linear" && de === "0s, 0.2s") || [d, p, t, de].join(" | "); });
+    T("anim.parse-animation", function () { var v = [cs("parse", "animationName"), cs("parse", "animationDuration"), cs("parse", "animationTimingFunction"), cs("parse", "animationIterationCount"), cs("parse", "animationDirection"), cs("parse", "animationFillMode"), cs("parse", "animationPlayState")].join(" "); return v === "spin 2s steps(4) infinite alternate both paused" || v; });
+    T("anim.parse-var", function () { var d = cs("var", "transitionDuration"); return d === "0.3s" || d; });
+    T("anim.media-no-preference", function () { return num("mq", "width") === 77 || cs("mq", "width"); });
+    T("anim.media-reduce-not", function () { return num("mq", "height") === 5 || cs("mq", "height"); });
+    T("anim.matchmedia", function () { return (matchMedia("(prefers-reduced-motion: no-preference)").matches && !matchMedia("(prefers-reduced-motion: reduce)").matches) || "wrong"; });
+    /* the desktop's reduced-motion setting turned on meanwhile (run.ts, motion): the list hears it, the style sheets see it */
+    var mql = matchMedia("(prefers-reduced-motion: reduce)"), heard = [];
+    mql.addEventListener("change", function (e) {
+      heard.push(e.matches + " " + (e instanceof MediaQueryListEvent) + " " + (e.media === mql.media));
+      setTimeout(function () {
+        T("anim.motion-live-event", function () { return (heard.join() === "true true true" && mql.matches && matchMedia("(prefers-reduced-motion)").matches) || heard.join(); });
+        T("anim.motion-live-css", function () { return (num("mq", "height") === 33 && num("mq", "width") === 10) || cs("mq", "width") + " " + cs("mq", "height"); });
+      }, 500);
+    });
+    var t0 = Date.now();
+    $("fade").className = "box out";
+    $("col").className = "box blue";
+    $("wide").className = "big";
+    $("tr").className = "on";
+    $("del").className = "out";
+    $("rev").className = "out";
+    $("gone2").className = "out";
+    var sample = function () {
+      T("anim.transition-midway", function () { var o = num("fade", "opacity"); return (o > 0.05 && o < 0.95) || "opacity " + o; });
+      T("anim.transition-colour", function () { var c = cs("col", "backgroundColor"), m = /rgba?\((\d+), (\d+), (\d+)/.exec(c); return (m && +m[1] > 10 && +m[1] < 245 && +m[3] > 10 && +m[3] < 245 && +m[2] === 0) || c; });
+      T("anim.transition-width", function () { var w = $("wide").getBoundingClientRect().width; return (w > 105 && w < 195) || "width " + w; });
+      T("anim.transition-transform", function () { var t = cs("tr", "transform"), m = /matrix\(1, 0, 0, 1, ([\d.]+), 0\)/.exec(t); return (m && +m[1] > 5 && +m[1] < 95) || t; });
+      T("anim.transition-delay-waits", function () { var o = num("del", "opacity"); return (Date.now() - t0 < 600 ? o === 1 : true) || "opacity " + o; });
+      T("anim.run-event", function () { return (events("fade", "transitionrun") === 1 && seen["fade:transitionrun"][0].propertyName === "opacity") || events("fade", "transitionrun"); });
+      T("anim.keyframes-midway", function () { var o = num("kf", "opacity"); return (o > 0.05 && o < 0.95) || "opacity " + o; });
+      T("anim.paused", function () { var o = num("pause", "opacity"); return o === 0 || "opacity " + o; });
+      T("anim.spinner-turning", function () { var t = cs("spin", "transform"); return (t !== "none" && t !== "matrix(1, 0, 0, 1, 0, 0)") || t; });
+      T("anim.steps", function () { var m = $("steps").getBoundingClientRect().left; return [0, 25, 50, 75, 100].indexOf(Math.round(m)) >= 0 || "at " + m; });
+      /* reversed midway: from where it had got to, not from the end */
+      var before = num("rev", "opacity");
+      $("rev").className = "";
+      setTimeout(function () {
+        var after = num("rev", "opacity");
+        T("anim.reversed-smooth", function () { return (after < 1 && Math.abs(after - before) < 0.5) || before + " then " + after; });
+      }, 50);
+      $("gone2").style.display = "none";
+    };
+    setTimeout(sample, 500);
+    setTimeout(function () {
+      T("anim.transition-final", function () { var o = num("fade", "opacity"); return o === 0 || "opacity " + o; });
+      T("anim.transition-end-event", function () { var e = seen["fade:transitionend"]; return (e && e.length === 1 && e[0].propertyName === "opacity" && Math.abs(e[0].elapsedTime - 1) < 0.01 && e[0] instanceof TransitionEvent) || (e ? e.length + " " + e[0].propertyName + " " + e[0].elapsedTime : "none"); });
+      T("anim.start-event", function () { return events("fade", "transitionstart") === 1 || events("fade", "transitionstart"); });
+      T("anim.colour-final", function () { var c = cs("col", "backgroundColor"); return c === "rgb(0, 0, 255)" || c; });
+      T("anim.width-final", function () { var w = $("wide").getBoundingClientRect().width; return w === 200 || w; });
+      T("anim.keyframes-events", function () { var s = seen["kf:animationstart"], e = seen["kf:animationend"]; return (s && e && s.length === 1 && e.length === 1 && e[0].animationName === "fadein" && e[0] instanceof AnimationEvent) || (s ? s.length : 0) + " " + (e ? e.length : 0); });
+      T("anim.keyframes-final", function () { var o = num("kf", "opacity"); return o === 1 || o; });
+      T("anim.iterations", function () { return (events("it", "animationiteration") === 2 && events("it", "animationend") === 1) || events("it", "animationiteration") + " " + events("it", "animationend"); });
+      T("anim.fill-forwards", function () { var c = cs("fill", "backgroundColor"); return c === "rgb(200, 100, 50)" || c; });
+      T("anim.no-fill", function () { var c = cs("nofill", "backgroundColor"); return c === "rgb(10, 20, 30)" || c; });
+      T("anim.unknown-silent", function () { return events("none", "animationstart") + events("none", "animationend") === 0 || "events"; });
+      T("anim.display-none-cancels", function () { return (events("gone2", "transitionend") === 0) || "ended"; });
+      T("anim.steps-final", function () { var m = $("steps").getBoundingClientRect().left; return Math.round(m) === 100 || m; });
+      T("anim.delay-final", function () { var o = num("del", "opacity"); return o === 0 || o; });
+      R("anim.done", true);
+    }, 2500);
+  }, 300);
+});
+</script>
+</body></html>

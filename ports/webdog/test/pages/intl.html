@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html><head><title>Intl</title><meta charset="utf-8"><script src="check.js"></script></head>
+<body><h1>Intl (ECMA-402) on ICU</h1>
+<p>Expected values are Chromium's (ICU 7x, CLDR 4x) where they agree.</p>
+<script>
+var d = new Date(Date.UTC(2024, 0, 15, 13, 5, 9, 123));
+var json = function (x) { return JSON.stringify(x); };
+T("intl.object", function () { return typeof Intl === "object" && Object.prototype.toString.call(Intl) === "[object Intl]" && !Object.keys(window).includes("Intl"); });
+T("intl.constructors", function () {
+  return ["Collator", "DateTimeFormat", "DisplayNames", "ListFormat", "NumberFormat", "PluralRules", "RelativeTimeFormat", "Segmenter"]
+    .every(function (n) { return typeof Intl[n] === "function" && typeof Intl[n].supportedLocalesOf === "function"; }) && typeof Intl.Locale === "function";
+});
+T("intl.canonical", function () { return json(Intl.getCanonicalLocales(["EN-us", "zh-hant-tw", "en-US"])) === '["en-US","zh-Hant-TW"]'; });
+T("intl.canonical-bad", function () { try { Intl.getCanonicalLocales("en_US"); return false; } catch (e) { return e instanceof RangeError; } });
+T("intl.supported", function () { return json(Intl.NumberFormat.supportedLocalesOf(["fr-CA", "xx-YY", "de"])) === '["fr-CA","de"]'; });
+
+// NumberFormat
+T("intl.nf.en", function () { return new Intl.NumberFormat("en-US").format(1234567.891) === "1,234,567.891"; });
+T("intl.nf.de", function () { return new Intl.NumberFormat("de-DE").format(1234567.891) === "1.234.567,891"; });
+T("intl.nf.fr", function () { return new Intl.NumberFormat("fr-FR").format(1234.5) === "1 234,5"; });
+T("intl.nf.currency", function () {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency: "EUR" }).format(-1234.5) === "-€1,234.50"
+    && new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(1234.5) === "1.234,50 €"
+    && new Intl.NumberFormat("ja-JP", { style: "currency", currency: "JPY" }).format(1234.5) === "￥1,235";
+});
+T("intl.nf.accounting", function () { return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", currencySign: "accounting" }).format(-5) === "($5.00)"; });
+T("intl.nf.compact", function () {
+  return new Intl.NumberFormat("en", { notation: "compact" }).format(1234567) === "1.2M"
+    && new Intl.NumberFormat("en", { notation: "compact", compactDisplay: "long" }).format(1234567) === "1.2 million";
+});
+T("intl.nf.percent", function () { return new Intl.NumberFormat("en", { style: "percent", maximumFractionDigits: 1 }).format(0.1234) === "12.3%"; });
+T("intl.nf.unit", function () {
+  return new Intl.NumberFormat("en", { style: "unit", unit: "kilometer-per-hour" }).format(50) === "50 km/h"
+    && new Intl.NumberFormat("en", { style: "unit", unit: "liter", unitDisplay: "long" }).format(16) === "16 liters";
+});
+T("intl.nf.sign", function () {
+  return new Intl.NumberFormat("en", { signDisplay: "always" }).format(5) === "+5"
+    && new Intl.NumberFormat("en", { signDisplay: "exceptZero" }).format(0) === "0";
+});
+T("intl.nf.digits", function () {
+  return new Intl.NumberFormat("en", { maximumSignificantDigits: 3 }).format(123456) === "123,000"
+    && new Intl.NumberFormat("en", { minimumIntegerDigits: 3 }).format(7) === "007"
+    && new Intl.NumberFormat("en", { minimumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger" }).format(5) === "5"
+    && new Intl.NumberFormat("en", { maximumFractionDigits: 0, roundingMode: "floor" }).format(2.9) === "2";
+});
+T("intl.nf.parts", function () {
+  return json(new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).formatToParts(-1234.56)) ===
+    '[{"type":"minusSign","value":"-"},{"type":"currency","value":"$"},{"type":"integer","value":"1"},{"type":"group","value":","},{"type":"integer","value":"234"},{"type":"decimal","value":"."},{"type":"fraction","value":"56"}]';
+});
+T("intl.nf.bigint", function () { return new Intl.NumberFormat("en").format(12345678901234567890n) === "12,345,678,901,234,567,890"; });
+T("intl.nf.range", function () { return new Intl.NumberFormat("en", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).formatRange(3, 5) === "$3 – $5"; });
+T("intl.nf.arabic", function () { return new Intl.NumberFormat("ar-EG").format(1234.5) === "١٬٢٣٤٫٥" && new Intl.NumberFormat("en-u-nu-arab").resolvedOptions().numberingSystem === "arab"; });
+T("intl.nf.resolved", function () {
+  var o = new Intl.NumberFormat("de", { style: "currency", currency: "EUR" }).resolvedOptions();
+  return o.locale === "de" && o.minimumFractionDigits === 2 && o.maximumFractionDigits === 2 && o.currencyDisplay === "symbol" && o.useGrouping === "auto";
+});
+T("intl.nf.bound", function () { return [1, 2.5].map(new Intl.NumberFormat("fr").format).join(" ; ") === "1 ; 2,5"; });
+
+// DateTimeFormat
+T("intl.dtf.default", function () { return new Intl.DateTimeFormat("en-US", { timeZone: "UTC" }).format(d) === "1/15/2024"; });
+T("intl.dtf.styles", function () {
+  return new Intl.DateTimeFormat("en-US", { dateStyle: "full", timeStyle: "long", timeZone: "America/New_York" }).format(d) === "Monday, January 15, 2024 at 8:05:09 AM EST";
+});
+T("intl.dtf.gb", function () {
+  return new Intl.DateTimeFormat("en-GB", { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }).format(d) === "15 Jan 2024, 13:05";
+});
+T("intl.dtf.de", function () { return new Intl.DateTimeFormat("de-DE", { weekday: "long", year: "numeric", month: "long", day: "numeric", timeZone: "Europe/Berlin" }).format(d) === "Montag, 15. Januar 2024"; });
+T("intl.dtf.ja", function () { return new Intl.DateTimeFormat("ja-JP", { dateStyle: "long", timeZone: "Asia/Tokyo" }).format(d) === "2024年1月15日"; });
+T("intl.dtf.zh-ko-fr", function () {
+  return new Intl.DateTimeFormat("zh-CN", { dateStyle: "full", timeZone: "UTC" }).format(d) === "2024年1月15日星期一"
+    && new Intl.DateTimeFormat("ko", { weekday: "long", timeZone: "UTC" }).format(d) === "월요일"
+    && new Intl.DateTimeFormat("fr", { weekday: "short", timeZone: "UTC" }).format(d) === "lun.";
+});
+T("intl.dtf.hour12", function () {
+  return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "numeric", hour12: false, timeZone: "UTC" }).format(d) === "13:05"
+    && new Intl.DateTimeFormat("en-GB", { timeStyle: "short", hour12: true, timeZone: "UTC" }).format(d) === "1:05 pm";
+});
+T("intl.dtf.parts", function () {
+  return json(new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "numeric", timeZone: "UTC" }).formatToParts(d)) ===
+    '[{"type":"hour","value":"1"},{"type":"literal","value":":"},{"type":"minute","value":"05"},{"type":"literal","value":" "},{"type":"dayPeriod","value":"PM"}]';
+});
+T("intl.dtf.range", function () {
+  return new Intl.DateTimeFormat("en", { dateStyle: "medium", timeZone: "UTC" }).formatRange(d, new Date(Date.UTC(2024, 0, 20))) === "Jan 15 – 20, 2024";
+});
+T("intl.dtf.range-parts", function () {
+  var p = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", timeZone: "UTC" }).formatRangeToParts(d, new Date(Date.UTC(2024, 0, 20)));
+  return p.length === 5 && p[2].type === "day" && p[2].source === "startRange" && p[4].source === "endRange" && p[0].source === "shared";
+});
+T("intl.dtf.zone-name", function () { return new Intl.DateTimeFormat("en-GB", { timeZoneName: "short", hour: "numeric", timeZone: "Europe/London" }).format(new Date(Date.UTC(2024, 6, 1, 12))) === "13 BST"; });
+T("intl.dtf.zones", function () {
+  var bad = false;
+  try { new Intl.DateTimeFormat("en", { timeZone: "Mars/Base" }); } catch (e) { bad = e instanceof RangeError; }
+  return bad && new Intl.DateTimeFormat("en", { timeZone: "asia/kolkata" }).resolvedOptions().timeZone === "Asia/Kolkata"
+    && new Intl.DateTimeFormat("en", { timeZone: "utc" }).resolvedOptions().timeZone === "UTC";
+});
+T("intl.dtf.resolved", function () {
+  return json(new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "numeric", hour12: false, timeZone: "UTC" }).resolvedOptions()) ===
+    '{"locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"UTC","hourCycle":"h23","hour12":false,"hour":"2-digit","minute":"2-digit"}';
+});
+T("intl.dtf.calendar", function () { return new Intl.DateTimeFormat("en-u-ca-japanese", { dateStyle: "long", timeZone: "UTC" }).format(d) === "January 15, 6 Reiwa"; });
+T("intl.dtf.local", function () {
+  // The default zone: local times as Date's, the zone named.
+  var x = new Date(2024, 6, 1, 15, 30), y = new Date(1990, 0, 1, 9, 0);
+  var z = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return x.toLocaleTimeString("en-GB") === "15:30:00" && y.toLocaleTimeString("en-GB") === "09:00:00" && typeof z === "string"
+    && new Intl.DateTimeFormat("en", { timeZone: z }).resolvedOptions().timeZone === z;
+});
+
+// The built-ins' locale methods
+T("intl.toLocaleString", function () {
+  return (1234.5).toLocaleString() === "1,234.5" && (1234.5).toLocaleString("de") === "1.234,5" && (123456789n).toLocaleString("de") === "123.456.789"
+    && d.toLocaleString("en-US", { timeZone: "UTC" }) === "1/15/2024, 1:05:09 PM" && d.toLocaleDateString("de-DE", { timeZone: "UTC" }) === "15.1.2024"
+    && new Date(NaN).toLocaleString() === "Invalid Date" && [1234.5, new Date(0)].toLocaleString("en-US", { timeZone: "UTC" }) === "1,234.5,1/1/1970, 12:00:00 AM";
+});
+T("intl.localeCompare", function () {
+  return "ä".localeCompare("z", "sv") > 0 && "ä".localeCompare("z", "de") < 0 && "a".localeCompare("A", "en", { sensitivity: "base" }) === 0
+    && ["z", "ä", "a", "Z"].sort(new Intl.Collator("sv").compare).join() === "a,z,Z,ä";
+});
+T("intl.collator", function () {
+  return ["10", "9", "1"].sort(new Intl.Collator("en", { numeric: true }).compare).join() === "1,9,10"
+    && ["a", "A", "b"].sort(new Intl.Collator("en", { caseFirst: "upper" }).compare).join() === "A,a,b"
+    && new Intl.Collator("en", { ignorePunctuation: true }).compare("a-b", "ab") === 0
+    && ["Ärger", "Affe", "Zebra"].sort(new Intl.Collator("de-u-co-phonebk").compare).join() === "Ärger,Affe,Zebra";
+});
+T("intl.case", function () { return "istanbul".toLocaleUpperCase("tr") === "İSTANBUL" && "I".toLocaleLowerCase("tr") === "ı" && "straße".toLocaleUpperCase() === "STRASSE"; });
+
+// PluralRules, RelativeTimeFormat, ListFormat
+T("intl.plural", function () {
+  return [0, 1, 2, 5].map(function (n) { return new Intl.PluralRules("en").select(n); }).join() === "other,one,other,other"
+    && new Intl.PluralRules("en", { type: "ordinal" }).select(22) === "two" && new Intl.PluralRules("ru").select(3) === "few"
+    && json(new Intl.PluralRules("ar").resolvedOptions().pluralCategories) === '["zero","one","two","few","many","other"]'
+    && new Intl.PluralRules("en", { minimumFractionDigits: 1 }).select(1) === "other";
+});
+T("intl.relative", function () {
+  return new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(-1, "day") === "yesterday" && new Intl.RelativeTimeFormat("en").format(3, "hours") === "in 3 hours"
+    && new Intl.RelativeTimeFormat("fr").format(-2, "week") === "il y a 2 semaines" && new Intl.RelativeTimeFormat("es", { numeric: "auto" }).format(1, "day") === "mañana"
+    && json(new Intl.RelativeTimeFormat("en").formatToParts(100, "day")) === '[{"type":"literal","value":"in "},{"type":"integer","value":"100","unit":"day"},{"type":"literal","value":" days"}]';
+});
+T("intl.list", function () {
+  return new Intl.ListFormat("en").format(["a", "b", "c"]) === "a, b, and c" && new Intl.ListFormat("de", { type: "disjunction" }).format(["a", "b", "c"]) === "a, b oder c"
+    && json(new Intl.ListFormat("en").formatToParts(["x", "y"])) === '[{"type":"element","value":"x"},{"type":"literal","value":" and "},{"type":"element","value":"y"}]';
+});
+
+// Segmenter, Locale, DisplayNames, supportedValuesOf
+T("intl.segmenter", function () {
+  var w = [];
+  for (var s of new Intl.Segmenter("en", { granularity: "word" }).segment("Hello, world!")) w.push(s.segment + (s.isWordLike ? "*" : ""));
+  var c = new Intl.Segmenter("en", { granularity: "word" }).segment("Hello world").containing(7);
+  return w.join("|") === "Hello*|,| |world*|!" && [...new Intl.Segmenter("en").segment("é👍🏽a")].length === 3
+    && [...new Intl.Segmenter("en", { granularity: "sentence" }).segment("Hi there. How are you?")].length === 2 && c.segment === "world" && c.index === 6;
+});
+T("intl.locale", function () {
+  var l = new Intl.Locale("de-Latn-DE-u-ca-gregory-hc-h23");
+  return new Intl.Locale("zh-TW").maximize().toString() === "zh-Hant-TW" && new Intl.Locale("de-AT").minimize().toString() === "de-AT"
+    && new Intl.Locale("en", { region: "GB", hourCycle: "h23" }).toString() === "en-GB-u-hc-h23"
+    && l.language === "de" && l.script === "Latn" && l.region === "DE" && l.calendar === "gregory" && l.hourCycle === "h23" && l.baseName === "de-Latn-DE"
+    && json(new Intl.Locale("en-US").getWeekInfo()) === '{"firstDay":7,"weekend":[6,7],"minimalDays":1}';
+});
+T("intl.display-names", function () {
+  return new Intl.DisplayNames(["en"], { type: "currency" }).of("EUR") === "Euro" && new Intl.DisplayNames("de", { type: "dateTimeField" }).of("month") === "Monat";
+});
+T("intl.values", function () {
+  var z = Intl.supportedValuesOf("timeZone");
+  return z.includes("Europe/London") && z.length > 300 && Intl.supportedValuesOf("currency").includes("EUR") && Intl.supportedValuesOf("calendar").includes("gregory")
+    && Intl.supportedValuesOf("unit").includes("kilometer");
+});
+T("intl.errors", function () {
+  var n = 0;
+  try { Intl.PluralRules(); } catch (e) { if (e instanceof TypeError) n++; }
+  try { new Intl.NumberFormat("en", { style: "currency" }); } catch (e) { if (e instanceof TypeError) n++; }
+  try { new Intl.NumberFormat("en", { style: "bogus" }); } catch (e) { if (e instanceof RangeError) n++; }
+  try { new Intl.RelativeTimeFormat("en").format(1, "decade"); } catch (e) { if (e instanceof RangeError) n++; }
+  try { Date.prototype.toLocaleString.call({}); } catch (e) { if (e instanceof TypeError) n++; }
+  return n === 5 && Intl.NumberFormat("de").format(1.5) === "1,5";
+});
+</script>
+</body></html>

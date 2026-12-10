@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html><head><title>Elements</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+/* (The document's style reaches no shadow tree: a box in one stays its own colour.) */
+.box { background: #ff0000; }
+/* (:defined: an element of a defined name, once upgraded; one never defined stays hidden.) */
+shown-el:defined { display: block; background: #60a0e0; width: 200px; height: 60px; }
+never-el:not(:defined) { display: none; }
+</style>
+<script>
+// Defined before the parser meets its elements: each is made custom as it is put in.
+window.log = [];
+class EarlyEl extends HTMLElement {
+  constructor() { super(); log.push("ctor:" + (this.id || "?")); this.made = true; }
+  connectedCallback() { log.push("connected:" + this.id); }
+}
+customElements.define("early-el", EarlyEl);
+</script>
+</head>
+<body>
+<early-el id="e1"></early-el>
+<script>
+// (In NetSurf the parser has given the element its attributes before it is made custom, so the
+// constructor may see its id.)
+T("ce.parser-upgrade", function () { var e = document.getElementById("e1"); return e instanceof EarlyEl && e.made === true && /^ctor:(\?|e1),connected:e1$/.test(log.join()) || log.join(); });
+</script>
+<late-el id="l1" data-x="1"></late-el><late-el id="l2"></late-el>
+<div id="holder"></div>
+<x-card id="card"><span slot="title" id="title">T</span><b id="stray">stray</b></x-card>
+<x-closed id="closed"></x-closed>
+<button is="x-btn" id="b1">b</button>
+<shown-el></shown-el>
+<never-el><div style="background: #c04080; width: 200px; height: 60px"></div></never-el>
+<template id="tpl"><div style="background: #80ff80; width: 200px; height: 60px"></div></template>
+<div id="attrs" title="t" data-k="v"><!--note--></div>
+<x-lit id="lit"></x-lit>
+<x-adopt id="adopt"></x-adopt>
+<x-fallback><div slot="nowhere" style="background: #40e0e0; width: 200px; height: 60px"></div></x-fallback>
+<script>
+// Defined after its elements are in the document: they are upgraded, in document order.
+var order = [];
+class LateEl extends HTMLElement {
+  static get observedAttributes() { return ["data-x", "data-y"]; }
+  constructor() { super(); order.push("ctor:" + this.id); this.calls = []; }
+  connectedCallback() { order.push("connected:" + this.id); this.calls.push("connected"); }
+  disconnectedCallback() { this.calls.push("disconnected"); }
+  attributeChangedCallback(n, o, v) { order.push("attr:" + this.id + ":" + n + ":" + o + ":" + v); this.calls.push("attr " + n + " " + o + " " + v); }
+}
+T("ce.whenDefined", function () {
+  var p = customElements.whenDefined("late-el");
+  p.then(function (c) { R("ce.whenDefined-resolved", c === LateEl); });
+  return p instanceof Promise;
+});
+T("ce.not-yet-defined", function () { return !(document.getElementById("l1") instanceof LateEl) && document.querySelectorAll("late-el:not(:defined)").length === 2; });
+customElements.define("late-el", LateEl);
+T("ce.define-upgrades", function () {
+  var a = document.getElementById("l1"), b = document.getElementById("l2");
+  return a instanceof LateEl && b instanceof LateEl && a instanceof HTMLElement && a.constructor === LateEl || order.join();
+});
+T("ce.upgrade-order", function () { return order.join() === "ctor:l1,attr:l1:data-x:null:1,connected:l1,ctor:l2,connected:l2" || order.join(); });
+T("ce.defined-selector", function () { return document.querySelectorAll("late-el:defined").length === 2 && document.getElementById("l1").matches(":defined"); });
+T("ce.get", function () { return customElements.get("late-el") === LateEl && customElements.get("no-such") === undefined && customElements.getName(LateEl) === "late-el"; });
+T("ce.attributes-observed", function () {
+  var a = document.getElementById("l1");
+  a.calls = [];
+  a.setAttribute("data-x", "2");
+  a.setAttribute("data-z", "3");
+  a.removeAttribute("data-x");
+  a.setAttribute("data-y", "4");
+  return a.calls.join() === "attr data-x 1 2,attr data-x 2 null,attr data-y null 4" || a.calls.join();
+});
+T("ce.disconnected", function () {
+  var a = document.getElementById("l2");
+  a.calls = [];
+  a.parentNode.removeChild(a);
+  var after = a.calls.join();
+  document.body.appendChild(a);
+  return after === "disconnected" && a.calls.join() === "disconnected,connected" || a.calls.join();
+});
+T("ce.move", function () {
+  var a = document.getElementById("l2");
+  a.calls = [];
+  document.getElementById("holder").appendChild(a);
+  return a.calls.join() === "disconnected,connected" || a.calls.join();
+});
+T("ce.createElement", function () {
+  var e = document.createElement("late-el");
+  var custom = e instanceof LateEl && e.calls.length === 0;
+  document.getElementById("holder").appendChild(e);
+  var c1 = e.calls.join();
+  e.remove();
+  return custom && c1 === "connected" && e.calls.join() === "connected,disconnected" || [custom, c1, e.calls.join()].join("|");
+});
+T("ce.new", function () {
+  var e = new LateEl();
+  return e instanceof LateEl && e.localName === "late-el" && e.tagName === "LATE-EL" && !e.isConnected;
+});
+T("ce.innerHTML", function () {
+  var h = document.getElementById("holder");
+  h.innerHTML = '<p><late-el id="l3" data-y="a"></late-el></p>';
+  var e = document.getElementById("l3");
+  return e instanceof LateEl && e.calls.join() === "attr data-y null a,connected" || (e && e.calls ? e.calls.join() : String(e));
+});
+T("ce.innerHTML-detached", function () {
+  // (Made by the parser of a detached element: not upgraded until it is in the document, or upgrade() is asked.)
+  var d = document.createElement("div");
+  d.innerHTML = "<late-el></late-el>";
+  var e = d.firstChild, before = e instanceof LateEl;
+  customElements.upgrade(d);
+  return !before && e instanceof LateEl && e.calls.length === 0;
+});
+T("ce.clone", function () {
+  var c = document.getElementById("l1").cloneNode(true);
+  return c instanceof LateEl && c !== document.getElementById("l1") && c.getAttribute("data-y") === "4";
+});
+T("ce.illegal-constructor", function () {
+  try { new HTMLElement(); return "made"; } catch (e) { return e instanceof TypeError; }
+});
+T("ce.define-errors", function () {
+  var bad = 0;
+  try { customElements.define("nohyphen", class extends HTMLElement {}); } catch (e) { if (e.name === "SyntaxError") bad++; }
+  try { customElements.define("late-el", class extends HTMLElement {}); } catch (e) { if (e.name === "NotSupportedError") bad++; }
+  try { customElements.define("other-el", LateEl); } catch (e) { if (e.name === "NotSupportedError") bad++; }
+  try { customElements.define("font-face", class extends HTMLElement {}); } catch (e) { if (e.name === "SyntaxError") bad++; }
+  return bad === 4 || bad;
+});
+T("ce.subclass-chain", function () {
+  return Object.getPrototypeOf(HTMLDivElement.prototype) === HTMLElement.prototype && Object.getPrototypeOf(HTMLElement.prototype) === Element.prototype &&
+    document.createElement("div") instanceof HTMLDivElement && typeof HTMLElement === "function";
+});
+// A customized built-in.
+class XBtn extends HTMLButtonElement { constructor() { super(); this.fancy = true; } }
+customElements.define("x-btn", XBtn, { extends: "button" });
+T("ce.customized-builtin", function () {
+  var b = document.getElementById("b1"), c = document.createElement("button", { is: "x-btn" });
+  return b instanceof XBtn && b.fancy === true && b instanceof HTMLButtonElement && c instanceof XBtn && c.localName === "button";
+});
+
+// Shadow trees.
+class XCard extends HTMLElement {
+  constructor() {
+    super();
+    var r = this.attachShadow({ mode: "open" });
+    r.innerHTML = '<style>:host { display: block; background: #20c0a0; padding: 10px; width: 300px; } .box { background: #3050d0; width: 200px; height: 60px; } p { color: #000000; }</style>' +
+      '<div class="box" id="inner"><slot name="title"></slot></div><p><slot>fallback</slot></p>';
+  }
+}
+customElements.define("x-card", XCard);
+T("shadow.open", function () {
+  var h = document.getElementById("card"), r = h.shadowRoot;
+  return r instanceof ShadowRoot && r.host === h && r.mode === "open" && r.nodeType === 11 && r.getElementById("inner") !== null && r.querySelector(".box").id === "inner";
+});
+T("shadow.not-in-document", function () { return document.getElementById("inner") === null && document.querySelector(".box") === null && document.getElementById("card").shadowRoot.querySelector("#inner").isConnected; });
+T("shadow.slots", function () {
+  var r = document.getElementById("card").shadowRoot, s = r.querySelector("slot[name=title]"), d = r.querySelectorAll("slot")[1];
+  var t = document.getElementById("title");
+  return s.assignedNodes().length === 1 && s.assignedNodes()[0] === t && t.assignedSlot === s && d.assignedElements()[0] === document.getElementById("stray") && d.assignedNodes({ flatten: true }).length === 1;
+});
+T("shadow.events", function () {
+  var h = document.getElementById("card"), inner = h.shadowRoot.getElementById("inner"), heard = [];
+  h.addEventListener("ping", function (e) { heard.push("host"); });
+  document.addEventListener("ping", function (e) { heard.push("document"); });
+  inner.dispatchEvent(new CustomEvent("ping", { bubbles: true, composed: true }));
+  return heard.join() === "host,document" || heard.join();
+});
+T("shadow.closed", function () {
+  var h = document.getElementById("closed"), r = h.attachShadow({ mode: "closed" });
+  r.innerHTML = "<i>hidden</i>";
+  var again = false;
+  try { h.attachShadow({ mode: "open" }); } catch (e) { again = e.name === "NotSupportedError"; }
+  return h.shadowRoot === null && r.host === h && again;
+});
+T("shadow.root-node", function () {
+  var r = document.getElementById("card").shadowRoot, inner = r.getElementById("inner");
+  return inner.getRootNode() === r && inner.getRootNode({ composed: true }) === document;
+});
+// What libraries such as Lit stand on: prototypes reaching Object.prototype, attributes, comments,
+// templates, importNode, tree walkers.
+T("dom.object-prototype", function () {
+  var b = document.body;
+  return typeof b.hasOwnProperty === "function" && b.hasOwnProperty("nosuch") === false && Object.prototype.isPrototypeOf(b) && typeof window.hasOwnProperty === "function" && typeof HTMLElement.prototype.hasOwnProperty === "function";
+});
+T("dom.attr", function () {
+  var d = document.getElementById("attrs"), a = d.attributes.item(0), names = [];
+  for (var it of d.attributes) names.push(it.name + "=" + it.value);
+  return a instanceof Attr && a.name === "id" && a.value === "attrs" && d.getAttributeNames().join() === "id,title,data-k" && names.join() === "id=attrs,title=t,data-k=v" && d.getAttributeNode("title").value === "t" || names.join();
+});
+T("dom.comment", function () {
+  var c = document.createComment("hi"), d = document.getElementById("attrs");
+  return c.nodeType === 8 && c.nodeValue === "hi" && d.firstChild.nodeType === 8 && d.innerHTML === "<!--note-->";
+});
+T("dom.template-content", function () {
+  var t = document.getElementById("tpl"), c = t.content;
+  var made = document.createElement("template");
+  made.innerHTML = "<b>x</b><!--m-->";
+  return c.nodeType === 11 && c.firstChild.nodeName === "DIV" && t.childNodes.length === 0 && t.content === c && made.content.childNodes.length === 2 && made.innerHTML === "<b>x</b><!--m-->" && made instanceof HTMLTemplateElement ||
+    [c.nodeType, c.firstChild && c.firstChild.nodeName, t.childNodes.length, t.content === c, made.content.childNodes.length, made.innerHTML, made instanceof HTMLTemplateElement].join("|");
+});
+T("dom.importNode", function () {
+  var made = document.createElement("template");
+  made.innerHTML = "<i>a</i><i>b</i>";
+  var f = document.importNode(made.content, true);
+  return f.nodeType === 11 && f.childNodes.length === 2 && made.content.childNodes.length === 2;
+});
+T("dom.treewalker", function () {
+  var d = document.createElement("div");
+  d.innerHTML = "<p>a<!--c1--><b>b</b></p><!--c2--><i></i>";
+  var w = document.createTreeWalker(d, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT), seen = [], n;
+  while ((n = w.nextNode())) seen.push(n.nodeType === 8 ? "#" + n.nodeValue : n.nodeName);
+  var t = document.createTreeWalker(d, NodeFilter.SHOW_TEXT), texts = [];
+  while ((n = t.nextNode())) texts.push(n.nodeValue);
+  var r = document.createTreeWalker(d, NodeFilter.SHOW_ELEMENT, { acceptNode: function (x) { return x.nodeName === "P" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT; } }), rs = [];
+  while ((n = r.nextNode())) rs.push(n.nodeName);
+  return seen.join() === "P,#c1,B,#c2,I" && texts.join() === "a,b" && rs.join() === "I" || [seen.join(), texts.join(), rs.join()].join("|");
+});
+// (As Lit renders: a template with comment markers cloned into a shadow root, the markers found by a
+// tree walker and values put in their place.)
+class XLit extends HTMLElement {
+  connectedCallback() {
+    var t = document.createElement("template");
+    t.innerHTML = '<style>p { color: #000000; }</style><p>Hello, <!--?lit$1$-->!</p>';
+    var f = document.importNode(t.content, true), w = document.createTreeWalker(f, 129), n;
+    while ((n = w.nextNode())) if (n.nodeType === 8 && n.nodeValue === "?lit$1$") n.parentNode.insertBefore(document.createTextNode("world"), n);
+    (this.shadowRoot || this.attachShadow({ mode: "open" })).appendChild(f);
+  }
+}
+customElements.define("x-lit", XLit);
+T("ce.lit-like", function () {
+  var r = document.getElementById("lit").shadowRoot;
+  return r !== null && r.querySelector("p").textContent === "Hello, world!" || (r && r.innerHTML);
+});
+T("dom.constructors", function () {
+  class Frag extends DocumentFragment { hello() { return "hi"; } }
+  var f = new Frag(), t = new Text("x"), c = new Comment("y");
+  f.appendChild(t);
+  return f instanceof Frag && f instanceof DocumentFragment && f.nodeType === 11 && f.hello() === "hi" && f.firstChild === t && t.data === "x" && c.nodeType === 8 && c.data === "y";
+});
+T("dom.return-values", function () {
+  var d = document.createElement("div"), a = document.createElement("i"), b = document.createElement("b"), c = document.createComment("m");
+  var e = document.createElement("u");
+  return d.appendChild(a) === a && d.insertBefore(c, a) === c && d.replaceChild(b, a) === a && d.removeChild(b) === b && d.insertBefore(e, null) === e && d.lastChild === e;
+});
+T("dom.fragment-methods", function () {
+  var f = document.createDocumentFragment();
+  f.append(document.createElement("p"), "t");
+  var g = f.cloneNode(true);
+  return f.querySelector("p") !== null && f.children.length === 1 && f.childElementCount === 1 && g.querySelector("p") !== null && f instanceof DocumentFragment && !(document.body instanceof DocumentFragment) && document.domain === location.hostname;
+});
+T("dom.node-methods", function () {
+  var d = document.getElementById("attrs"), c = d.firstChild, b = document.body, x = document.createElement("i");
+  d.setAttributeNS(null, "data-n", "1");
+  return d.hasAttributes() === true && document.createElement("i").hasAttributes() === false && b.contains(d) && d.contains(c) && !d.contains(b) && d.contains(d) &&
+    b.compareDocumentPosition(d) === 20 && d.compareDocumentPosition(b) === 10 && (document.getElementById("lit").compareDocumentPosition(d) & 2) === 2 && (d.compareDocumentPosition(x) & 1) === 1 &&
+    d.isSameNode(d) && d.getAttributeNS(null, "data-n") === "1" && d.hasAttributeNS(null, "title") && b.getElementsByTagNameNS("*", "x-card").length === 1;
+});
+T("dom.parsed-attribute-names", function () {
+  // (Names HTML's parser makes that are not XML names, as Lit's templates have them.)
+  var t = document.createElement("template");
+  t.innerHTML = '<div @click$lit$="x" ?b$lit$="y" .p$lit$="z" title="t"></div>';
+  return JSON.stringify(t.content.firstChild.getAttributeNames()) === '["@click$lit$","?b$lit$",".p$lit$","title"]' && t.content.firstChild.getAttribute("?b$lit$") === "y" || JSON.stringify(t.content.firstChild.getAttributeNames());
+});
+T("dom.lists-iterable", function () {
+  var d = document.getElementById("attrs"), n = 0;
+  d.childNodes.forEach(function () { n++; });
+  return [...d.childNodes].length === 1 && n === 1 && Array.from(document.getElementsByTagName("x-card")).length === 1 && [...document.body.children].length > 3;
+});
+T("dom.css-escape", function () { return CSS.escape("a b") === "a\\ b" && CSS.escape("1x") === "\\31 x" && CSS.escape("x-y_z") === "x-y_z"; });
+T("dom.anchor-parts", function () {
+  var a = document.createElement("a");
+  a.href = "/p/q?x=1#h";
+  return a.pathname === "/p/q" && a.search === "?x=1" && a.hash === "#h" && a.hostname === location.hostname && a.protocol === "http:";
+});
+T("css.constructable", function () {
+  var sh = new CSSStyleSheet();
+  sh.replaceSync(".a { color: red } .b { color: blue }");
+  sh.insertRule(".c { color: green }", 2);
+  sh.deleteRule(0);
+  return sh.cssRules.length === 2 && sh.cssRules[1].cssText === ".c { color: green }" && "adoptedStyleSheets" in Document.prototype;
+});
+// (A shadow tree styled by an adopted sheet, as Lit does where it can.)
+var adopted = new CSSStyleSheet();
+adopted.replaceSync(".a { background: #d06030; width: 200px; height: 60px; }");
+customElements.define("x-adopt", class extends HTMLElement {
+  constructor() { super(); var r = this.attachShadow({ mode: "open" }); r.adoptedStyleSheets = [adopted]; r.innerHTML = '<div class="a"></div>'; }
+});
+T("shadow.adoptedStyleSheets", function () { var r = document.getElementById("adopt").shadowRoot; return r.adoptedStyleSheets.length === 1 && r.adoptedStyleSheets[0] === adopted; });
+// What is shown: a custom element that draws itself when connected, and the card's shadow tree.
+class XSwatch extends HTMLElement {
+  connectedCallback() { this.innerHTML = '<div style="background: #e0a020; width: 200px; height: 60px"></div>'; }
+}
+customElements.define("x-swatch", XSwatch);
+document.body.appendChild(document.createElement("x-swatch"));
+customElements.define("shown-el", class extends HTMLElement {});
+// (A slot with nothing assigned shows its own children; a child assigned to no slot is not shown.)
+customElements.define("x-fallback", class extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = '<slot><div id="fb" style="background: #a040e0; width: 200px; height: 60px"></div></slot>'; }
+});
+// (What a shadow tree's scripts change after load is shown.)
+window.addEventListener("load", function () {
+  setTimeout(function () { document.getElementById("card").shadowRoot.getElementById("inner").style.background = "#c0c040"; }, 100);
+});
+</script>
+</body></html>

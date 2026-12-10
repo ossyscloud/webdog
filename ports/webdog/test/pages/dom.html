@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html><head><title>DOM</title><script src="check.js"></script></head>
+<body>
+<div id="box" class="one two" data-user-id="42" data-kind="test"><p class="item">first</p><p class="item x">second</p><span>third</span></div>
+<p id="utf" title="café ✓">héllo wörld ✓ 日本</p><script id="json" type="application/json">{"name":"Zoë","n":1}</script>
+<ul id="list"><li>a</li><li class="sel">b</li><li>c</li></ul>
+<script>
+T("dom.getElementById", function () { return document.getElementById("box").id === "box"; });
+T("dom.getElementsByTagName", function () { return document.getElementsByTagName("li").length === 3; });
+T("dom.getElementsByClassName", function () { return document.getElementsByClassName("item").length === 2; });
+T("dom.querySelector", function () { var e = document.querySelector("#box > p.x"); return e !== null && e.textContent === "second"; });
+T("dom.querySelectorAll", function () { return document.querySelectorAll("ul li").length === 3 && document.querySelectorAll(".item, span").length === 3; });
+T("dom.querySelector-attr", function () { var e = document.querySelector("[data-kind=test]"); return e !== null && e.id === "box"; });
+T("dom.element-querySelector", function () { var e = document.getElementById("list").querySelector("li.sel"); return e !== null && e.textContent === "b"; });
+T("dom.matches-closest", function () { var p = document.querySelector("p.x"); return p.matches(".item") && p.closest("#box").id === "box"; });
+T("dom.classList", function () {
+  var c = document.getElementById("box").classList;
+  c.add("three"); c.remove("one"); var t = c.toggle("four");
+  return c.contains("two") && c.contains("three") && !c.contains("one") && t === true && document.getElementById("box").className === "two three four";
+});
+T("dom.dataset", function () { var d = document.getElementById("box").dataset; d.newThing = "y"; return d.userId === "42" && document.getElementById("box").getAttribute("data-new-thing") === "y"; });
+T("dom.createElement-appendChild", function () {
+  var e = document.createElement("div"); e.id = "made"; e.appendChild(document.createTextNode("hello"));
+  document.body.appendChild(e);
+  return document.getElementById("made").textContent === "hello";
+});
+T("dom.append-prepend", function () {
+  var l = document.getElementById("list"); var z = document.createElement("li"); z.textContent = "z";
+  l.append(z, "text"); var y = document.createElement("li"); y.textContent = "y"; l.prepend(y);
+  return l.firstChild.textContent === "y" && l.lastChild.nodeValue === "text";
+});
+T("dom.remove", function () { var e = document.getElementById("made"); e.remove(); return document.getElementById("made") === null; });
+T("dom.innerHTML-get", function () { return document.getElementById("list").children[2].innerHTML === "b"; });
+T("dom.innerHTML-set", function () {
+  var e = document.createElement("div"); e.innerHTML = "<b>bold</b> and <i>it</i>";
+  return e.childNodes.length === 3 && e.firstChild.nodeName === "B" && e.textContent === "bold and it";
+});
+T("dom.textContent", function () { var e = document.createElement("p"); e.textContent = "<x>"; return e.firstChild.nodeValue === "<x>" && e.childNodes.length === 1; });
+T("dom.attributes", function () {
+  var e = document.createElement("a"); e.setAttribute("href", "/x"); e.setAttribute("title", "t");
+  var ok = e.getAttribute("href") === "/x" && e.hasAttribute("title"); e.removeAttribute("title");
+  return ok && !e.hasAttribute("title") && e.attributes.length === 1;
+});
+T("dom.children", function () { var b = document.getElementById("box"); return b.children.length === 3 && b.firstElementChild.className === "item"; });
+T("dom.insertBefore-replaceChild", function () {
+  var l = document.getElementById("list"); var n = document.createElement("li"); n.textContent = "n";
+  l.insertBefore(n, l.children[1]); var m = document.createElement("li"); m.textContent = "m"; l.replaceChild(m, n);
+  return l.children[1].textContent === "m";
+});
+T("dom.cloneNode", function () { var c = document.getElementById("box").cloneNode(true); return c.children.length === 3 && c !== document.getElementById("box"); });
+T("dom.document-title", function () { document.title = "Changed"; return document.title === "Changed"; });
+T("dom.style", function () { var b = document.getElementById("box"); b.style.color = "red"; return b.style.color === "red" && /color: *red/.test(b.getAttribute("style")); });
+T("dom.outerHTML", function () { var e = document.createElement("i"); e.textContent = "q"; return e.outerHTML === "<i>q</i>"; });
+T("dom.insertAdjacentHTML", function () { var e = document.createElement("div"); e.insertAdjacentHTML("beforeend", "<em>x</em>"); return e.firstChild.nodeName === "EM"; });
+T("dom.documentElement-head", function () { return document.documentElement.nodeName === "HTML" && document.head.nodeName === "HEAD" && document.readyState !== undefined; });
+// (Text that is not ASCII comes whole: the bindings once cut it short by the bytes past its characters.)
+T("dom.text-non-ascii", function () { var t = document.getElementById("utf").textContent; return t === "héllo wörld ✓ 日本" || t; });
+T("dom.attr-non-ascii", function () { var e = document.getElementById("utf"); return (e.getAttribute("title") === "café ✓" && e.title === "café ✓") || e.getAttribute("title"); });
+T("dom.json-non-ascii", function () { return JSON.parse(document.getElementById("json").textContent).name === "Zoë"; });
+T("dom.location-parts", function () {
+  var l = location, u = new URL(l.href);
+  return (l.protocol === "http:" && l.host === u.host && /:\d+$/.test(l.host) && l.hostname === u.hostname && l.port === u.port && l.pathname === "/dom.html"
+    && l.origin === u.origin && l.protocol + "//" + l.host + l.pathname === l.href.replace(/[?#].*$/, "")) || [l.protocol, l.host, l.port, l.pathname, l.origin].join(" ");
+});
+T("dom.input-type-reflects", function () { var i = document.createElement("input"); i.type = "hidden"; i.value = "v"; return (i.getAttribute("type") === "hidden" && i.type === "hidden") || i.getAttribute("type") + " " + i.type; });
+T("dom.link-relList", function () { var l = document.createElement("link"); l.rel = "stylesheet preload"; return (l.relList.contains("preload") && l.relList.length === 2 && l.relList.supports("stylesheet") && !l.relList.supports("modulepreload")) || l.relList.value; });
+T("dom.DOMParser", function () { var d = new DOMParser().parseFromString("<p id=q>z</p>", "text/html"); return d.getElementById("q").textContent === "z"; });
+</script>
+</body></html>

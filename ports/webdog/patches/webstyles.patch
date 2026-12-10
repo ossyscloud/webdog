@@ -1,0 +1,177 @@
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -87,6 +87,39 @@
+ }
+ 
+ 
++/** (OSSys) Whether a sheet is one of the document's (a shadow tree's style
++ * elements are its own, read by html/shadow.c, never in the document's
++ * selection context). */
++static bool html_css_of_document(const struct html_stylesheet *s)
++{
++	return s->node == NULL || !shadow_in_tree(s->node);
++}
++
++/**
++ * (OSSys) Once the page has its selection context, a style sheet that changes
++ * or comes later goes into a new one: the old context is let go before any
++ * sheet it holds is (selecting through a sheet already freed read memory
++ * used again since, and the program stopped: www.bbc.co.uk/news, whose
++ * scripts rewrite style elements), and the box tree is built again with
++ * the new one. False if no new context could be made: the old is kept.
++ */
++static bool html_css_refresh_selection(html_content *c)
++{
++	css_select_ctx *ctx = NULL;
++
++	if (c->select_ctx == NULL)
++		return true;
++	if (html_css_new_selection_context(c, &ctx) != NSERROR_OK)
++		return false;
++	/* (shadow trees' contexts hold the document's sheets too) */
++	shadow_forget(c);
++	shadow_build++;
++	css_select_ctx_destroy(c->select_ctx);
++	c->select_ctx = ctx;
++	html_dom_changed(c);
++	return true;
++}
++
+ /**
+  * Callback for fetchcache() for stylesheets.
+  */
+@@ -116,6 +149,9 @@
+ 		      nsurl_access(hlcache_handle_get_url(css)));
+ 		parent->base.active--;
+ 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
++		/* (OSSys) one that came after the page was laid out */
++		if (html_css_of_document(s))
++			html_css_refresh_selection(parent);
+ 		break;
+ 
+ 	case CONTENT_MSG_ERROR:
+@@ -273,22 +309,27 @@
+ 	}
+ 
+ 	if (sheet != NULL) {
++		hlcache_handle *old = s->sheet;
+ 		NSLOG(netsurf, INFO, "Updating sheet %p with %p", s->sheet,
+ 		      sheet);
+ 
+-		if (s->sheet != NULL) {
+-			switch (content_get_status(s->sheet)) {
++		if (old != NULL) {
++			switch (content_get_status(old)) {
+ 			case CONTENT_STATUS_DONE:
+ 				break;
+ 			default:
+-				hlcache_handle_abort(s->sheet);
++				hlcache_handle_abort(old);
+ 				c->base.active--;
+ 				NSLOG(netsurf, INFO, "%d fetches active",
+ 				      c->base.active);
+ 			}
+-			hlcache_handle_release(s->sheet);
+ 		}
+ 		s->sheet = sheet;
++		/* (OSSys) the old sheet is let go only once no selection
++		 * context holds it */
++		if (old != NULL && (!html_css_of_document(s) ||
++				html_css_refresh_selection(c)))
++			hlcache_handle_release(old);
+ 	}
+ 
+ 	s->modified = false;
+@@ -321,6 +362,29 @@
+ 
+ 
+ /* exported function documented in html/css.h */
++void html_css_node_removed(html_content *c, dom_node *node)
++{
++	bool changed = false;
++
++	for (unsigned int i = STYLESHEET_START; i < c->stylesheet_count; i++) {
++		struct html_stylesheet *s = &c->stylesheets[i];
++		bool inside = false;
++		if (s->unused || s->node == NULL || !html_css_of_document(s))
++			continue;
++		/* (the sheet's element, or one inside the node; looked for
++		 * without taking references, which could free a node the
++		 * parser holds no reference to) */
++		if (dom_node_contains(node, s->node, &inside) == DOM_NO_ERR &&
++				inside) {
++			s->unused = true;
++			changed = true;
++		}
++	}
++	if (changed)
++		html_css_refresh_selection(c);
++}
++
++/* exported function documented in html/css.h */
+ bool html_css_update_style(html_content *c, dom_node *style)
+ {
+ 	unsigned int i;
+@@ -368,6 +432,10 @@
+ 		return false;
+ 	}
+ 
++	/* (OSSys) an element taken out and put back (moved) applies again */
++	bool was_unused = s->unused;
++	s->unused = false;
++
+ 	exc = dom_element_get_attribute(node, corestring_dom_media, &val);
+ 	if (exc == DOM_NO_ERR && val != NULL) {
+ 		if (strcasestr(dom_string_data(val), "screen") == NULL &&
+@@ -377,6 +445,8 @@
+ 		}
+ 		dom_string_unref(val);
+ 	}
++	if (was_unused != s->unused && html_css_of_document(s))
++		html_css_refresh_selection(c);
+ 
+ 	return true;
+ }
+@@ -694,7 +764,10 @@
+ 			origin = CSS_ORIGIN_USER;
+ 		}
+ 
+-		if (hsheet->sheet != NULL) {
++		/* (OSSys: only a sheet that has come; one still coming is
++		 * added when it has) */
++		if (hsheet->sheet != NULL && content_get_status(hsheet->sheet) ==
++				CONTENT_STATUS_DONE) {
+ 			sheet = nscss_get_stylesheet(hsheet->sheet);
+ 		}
+ 
+--- a/content/handlers/html/css.h
++++ b/content/handlers/html/css.h
+@@ -104,6 +104,12 @@
+  */
+ bool html_css_update_style(struct html_content *htmlc, dom_node *node);
+ 
++/**
++ * (OSSys) A node is about to be taken out of the document: the style sheets
++ * of the style and link elements in it no longer apply.
++ */
++void html_css_node_removed(struct html_content *htmlc, dom_node *node);
++
+ 
+ 
+ #endif
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -789,8 +789,11 @@
+ {
+ 	html_content *htmlc = pw;
+ 	dom_event_target *node = NULL;
+-	if (htmlc->jsthread != NULL && dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL) {
+-		ossys_native_elements_changed(htmlc, (dom_node *)node, 1, evt);
++	if (dom_event_get_target(evt, &node) == DOM_NO_ERR && node != NULL) {
++		/* (and its style sheets no longer apply) */
++		html_css_node_removed(htmlc, (dom_node *)node);
++		if (htmlc->jsthread != NULL)
++			ossys_native_elements_changed(htmlc, (dom_node *)node, 1, evt);
+ 		dom_node_unref(node);
+ 	}
+ }

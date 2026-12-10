@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html><head><title>Network</title><script src="check.js"></script></head>
+<body><h1>XMLHttpRequest and fetch</h1>
+<script>
+T("xhr.exists", function () { return typeof XMLHttpRequest === "function"; });
+try {
+  var x = new XMLHttpRequest();
+  x.open("GET", "data.json");
+  x.onreadystatechange = function () {
+    if (x.readyState === 4) R("xhr.get", x.status === 200 && JSON.parse(x.responseText).hello === "world", "status " + x.status);
+  };
+  x.send();
+} catch (e) { R("xhr.get", false, "threw " + e); }
+try {
+  var p = new XMLHttpRequest();
+  p.open("POST", "/echo");
+  p.setRequestHeader("Content-Type", "text/plain");
+  p.onload = function () { R("xhr.post", p.status === 200 && p.responseText === "posted body" && p.getResponseHeader("X-Echo") === "ok", p.status + " " + p.responseText); };
+  p.onerror = function () { R("xhr.post", false, "error"); };
+  p.send("posted body");
+} catch (e) { R("xhr.post", false, "threw " + e); }
+try {
+  var j = new XMLHttpRequest();
+  j.open("GET", "data.json");
+  j.responseType = "json";
+  j.onload = function () { R("xhr.responseType-json", j.response && j.response.n === 3); };
+  j.send();
+} catch (e) { R("xhr.responseType-json", false, "threw " + e); }
+T("fetch.exists", function () { return typeof fetch === "function"; });
+if (typeof fetch === "function") {
+  fetch("data.json").then(function (r) { return r.json().then(function (v) { R("fetch.get-json", r.ok && r.status === 200 && v.n === 3); }); })
+    .catch(function (e) { R("fetch.get-json", false, "threw " + e); });
+  fetch("/echo", { method: "POST", body: "hello post", headers: { "Content-Type": "text/plain" } })
+    .then(function (r) { return r.text().then(function (t) { R("fetch.post", t === "hello post" && r.headers.get("x-echo") === "ok", t); }); })
+    .catch(function (e) { R("fetch.post", false, "threw " + e); });
+  fetch("/missing").then(function (r) { R("fetch.404", r.status === 404 && r.ok === false, "status " + r.status); })
+    .catch(function (e) { R("fetch.404", false, "threw " + e); });
+}
+// Streams, as React's server component payloads use them: a stream made by a page, read through a
+// decoder that keeps a character cut between two pieces; a response's body as a stream.
+if (typeof ReadableStream === "function") {
+  var enc = new TextEncoder().encode("Zoë ✓ end"), cut = 3;
+  var made = new ReadableStream({ start: function (c) { c.enqueue(enc.subarray(0, cut)); c.enqueue(enc.subarray(cut)); c.close(); } });
+  var dec = new TextDecoder(), got = "", reader = made.getReader();
+  (function next() {
+    reader.read().then(function (r) {
+      if (r.done) { got += dec.decode(); R("stream.read-decode", got === "Zoë ✓ end", got); return; }
+      got += dec.decode(r.value, { stream: true }); next();
+    }, function (e) { R("stream.read-decode", false, "threw " + e); });
+  })();
+  var pulls = 0;
+  new ReadableStream({ pull: function (c) { if (++pulls > 3) c.close(); else c.enqueue(pulls); } })
+    .pipeThrough(new TransformStream({ transform: function (n, c) { c.enqueue(n * 10); } }))
+    .pipeTo(new WritableStream({ write: function (n) { (window.sums = window.sums || []).push(n); },
+      close: function () { R("stream.pipe", window.sums.join() === "10,20,30", window.sums.join()); } }))
+    .catch(function (e) { R("stream.pipe", false, "threw " + e); });
+  if (typeof fetch === "function") fetch("data.json").then(function (r) {
+    return new Response(r.body).json();
+  }).then(function (v) { R("stream.response-body", v.n === 3, JSON.stringify(v)); }, function (e) { R("stream.response-body", false, "threw " + e); });
+} else R("stream.read-decode", false, "no ReadableStream");
+</script>
+</body></html>

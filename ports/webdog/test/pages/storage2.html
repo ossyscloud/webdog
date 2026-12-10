@@ -1,0 +1,5 @@
+<!DOCTYPE html>
+<html><head><title>Storage, the next page</title><script src="check.js"></script></head>
+<body><script>
+T("storage.kept-across-pages", function () { return typeof localStorage === "object" && localStorage.getItem("across") === "kept"; });
+</script></body></html>

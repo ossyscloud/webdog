@@ -1,0 +1,69 @@
+{
+  "localeFilter": {
+    "filterType": "language",
+    "includeChildren": true,
+    "includelist": [
+      "en",
+      "de",
+      "fr",
+      "es",
+      "it",
+      "nl",
+      "pt",
+      "pl",
+      "ru",
+      "sv",
+      "ja",
+      "zh",
+      "ko",
+      "tr",
+      "ar"
+    ]
+  },
+  "collationUCAData": "implicithan",
+  "featureFilters": {
+    "brkitr_dictionaries": "exclude",
+    "conversion_mappings": "exclude",
+    "translit": "exclude",
+    "unames": "exclude",
+    "rbnf_tree": "exclude",
+    "lang_tree": "exclude",
+    "region_tree": "exclude",
+    "brkitr_rules": {
+      "filterType": "file-stem",
+      "includelist": [
+        "char",
+        "word",
+        "sent",
+        "word_POSIX"
+      ]
+    },
+    "stringprep": "exclude",
+    "confusables": "exclude",
+    "cnvalias": "exclude",
+    "uts46": "exclude",
+    "normalization": {
+      "filterType": "file-stem",
+      "includelist": [
+        "nfkc"
+      ]
+    },
+    "coll_tree": {
+      "filterType": "language",
+      "includelist": [
+        "en",
+        "de",
+        "fr",
+        "es",
+        "it",
+        "nl",
+        "pt",
+        "pl",
+        "ru",
+        "sv",
+        "tr",
+        "ar"
+      ]
+    }
+  }
+}

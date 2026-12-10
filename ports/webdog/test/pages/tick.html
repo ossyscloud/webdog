@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html><head><title>Tick</title>
+<style>
+body { margin: 0; background: #ffffff; font: 14px sans-serif; }
+#top { display: flex; gap: 8px; padding: 6px; background: #203040; color: #ffffff; }
+#top a { color: #ffffff; }
+#clock { width: 200px; height: 40px; font: 24px monospace; background: #f0f0e0; color: #000000; }
+#flag { width: 120px; height: 60px; }
+#flag.a { background: #1060c0; }
+#flag.b { background: #c00000; }
+.slides { position: relative; width: 300px; height: 80px; }
+.slide { display: none; width: 300px; height: 80px; color: #ffffff; }
+.slide.active { display: block; }
+.slide:nth-child(1) { background: #308030; } .slide:nth-child(2) { background: #803080; } .slide:nth-child(3) { background: #806030; }
+.dots span { display: inline-block; width: 10px; height: 10px; margin: 2px; background: #c0c0c0; }
+.dots span.on { background: #404040; }
+section { margin: 8px; padding: 4px; border-bottom: 1px solid #d0d0d0; }
+section ul { margin: 2px 20px; }
+table { border-collapse: collapse; } td { border: 1px solid #c0c0c0; padding: 2px 6px; }
+</style></head>
+<body>
+<!-- A page that goes on changing, for measuring what a change costs (run.ts --busy): ?mode=clock (text
+     rewritten every 100 ms), carousel (a class moved from slide to slide every 250 ms), flag (a class
+     changed every 500 ms, each change's time written to the console, for the time to its paint); ?n=
+     sections of ordinary content around it (default 60). -->
+<div id="top"><a href="#">Home</a><a href="#">News</a><a href="#">About</a><span id="where">Tick</span></div>
+<div id="clock">00:00:00.0</div>
+<div id="flag" class="a"></div>
+<div class="slides"><div class="slide active">One</div><div class="slide">Two</div><div class="slide">Three</div></div>
+<div class="dots"><span class="on"></span><span></span><span></span></div>
+<div id="content"></div>
+<script>
+var q = new URLSearchParams(location.search), mode = q.get("mode") || "clock", n = Number(q.get("n") || 60);
+var words = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua";
+var html = "";
+for (var i = 0; i < n; i++) {
+  html += "<section><h2>Section " + i + "</h2><p>" + words + " <b>" + i + "</b> " + words + "</p><p>" + words + " <a href='#'>link " + i + "</a></p>" +
+    "<ul><li>one " + i + "</li><li>two</li><li>three</li><li>four</li></ul>" +
+    "<table><tr><td>a" + i + "</td><td>b</td><td>c</td></tr><tr><td>d</td><td>e</td><td>f</td></tr></table></section>";
+}
+document.getElementById("content").innerHTML = html;
+var clock = document.getElementById("clock"), flag = document.getElementById("flag");
+var slides = document.querySelectorAll(".slide"), dots = document.querySelectorAll(".dots span"), at = 0, ticks = 0;
+function pad(v, w) { v = String(v); while (v.length < w) v = "0" + v; return v; }
+setTimeout(function () {
+  if (mode === "clock") setInterval(function () {
+    var d = new Date();
+    clock.textContent = pad(d.getHours(), 2) + ":" + pad(d.getMinutes(), 2) + ":" + pad(d.getSeconds(), 2) + "." + Math.floor(d.getMilliseconds() / 100);
+  }, 100);
+  if (mode === "carousel") setInterval(function () {
+    slides[at].classList.remove("active"); dots[at].classList.remove("on");
+    at = (at + 1) % slides.length;
+    slides[at].classList.add("active"); dots[at].classList.add("on");
+  }, 250);
+  if (mode === "flag") setInterval(function () {
+    ticks++;
+    flag.className = ticks % 2 ? "b" : "a";
+    console.log("FLAG " + flag.className + " " + Date.now());
+  }, 500);
+}, 1000);
+</script>
+</body></html>

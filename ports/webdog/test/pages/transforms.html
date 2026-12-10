@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html><head><title>Transforms</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+.row { position: relative; height: 100px; }
+.b { position: absolute; left: 20px; top: 20px; }
+#tr { width: 100px; height: 40px; background: #2050e0; transform: translate(150px, 20px); }
+#pct { width: 100px; height: 40px; background: #a0a0a0; transform: translateX(50%) translateY(-25%); }
+#sc { left: 100px; width: 50px; height: 20px; background: #f08020; transform: scale(2); }
+#rot { left: 100px; width: 60px; height: 60px; background: #20b040; transform: rotate(45deg); }
+#outer { transform: translate(10px, 0); }
+#inner { width: 50px; height: 20px; background: #b0b0f0; transform: translate(0, 10px); }
+#flat { width: 50px; height: 20px; background: #c0c0c0; transform: translateZ(0) rotateX(0deg); }
+#mat { width: 50px; height: 20px; background: #808080; transform: matrix(1, 0, 0, 1, 30, 5); }
+#turn { left: 300px; width: 40px; height: 20px; background: #d02090; transform: rotate(0.25turn); }
+#orig { left: 300px; width: 40px; height: 20px; background: #c0c0c0; transform-origin: top left; transform: rotate(90deg); }
+#orig2 { left: 400px; width: 30px; height: 10px; background: #c0c0c0; transform-origin: 0 0; transform: scale(2); }
+#orig3 { left: 500px; width: 40px; height: 20px; background: #c0c0c0; transform-origin: right 10px; transform: rotate(180deg); }
+#bad { width: 50px; height: 20px; background: #c0c0c0; transform: translate(10px) wobble(3); }
+</style></head>
+<body>
+<div class="row"><div id="tr" class="b"></div></div>
+<div class="row"><div id="pct" class="b"></div></div>
+<div class="row"><div id="sc" class="b"></div></div>
+<div class="row" style="height: 120px"><div id="rot" class="b"></div><div id="turn" class="b"></div></div>
+<div class="row"><div id="outer" class="b"><div id="inner"></div></div></div>
+<div class="row"><div id="flat" class="b"></div><div id="orig" class="b"></div><div id="orig2" class="b"></div><div id="orig3" class="b"></div></div>
+<div class="row"><div id="mat" class="b"></div></div>
+<div class="row"><div id="bad" class="b"></div></div>
+<script>
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+function row(id) { return document.getElementById(id).parentNode.getBoundingClientRect(); }
+function at(id, x, y, w, h) {
+  var b = r(id), p = row(id), gx = b.left - p.left, gy = b.top - p.top, ok = Math.abs(gx - x) <= 1 && Math.abs(gy - y) <= 1 && Math.abs(b.width - w) <= 1 && Math.abs(b.height - h) <= 1;
+  return ok || [gx, gy, b.width, b.height].join(" ");
+}
+function hit(x, y) { var e = document.elementFromPoint(x, y); return e && e.id; }
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    T("transform.translate", function () { return at("tr", 170, 40, 100, 40); });
+    T("transform.percent", function () { return at("pct", 70, 10, 100, 40); });
+    T("transform.scale", function () { return at("sc", 75, 10, 100, 40); });
+    T("transform.rotate", function () { return at("rot", 100 - 12.4, 20 - 12.4, 84.9, 84.9) === true || at("rot", 88, 8, 85, 85); });
+    T("transform.turn", function () { return at("turn", 310, 10, 20, 40); });
+    T("transform.nested", function () { var b = r("inner"), p = row("outer"); return (b.left - p.left === 30 && b.top - p.top === 30) || (b.left - p.left) + " " + (b.top - p.top); });
+    T("transform.flat-dropped", function () { return at("flat", 20, 20, 50, 20); });
+    T("transform.matrix", function () { return at("mat", 50, 25, 50, 20); });
+    T("transform.origin-keywords", function () { return at("orig", 280, 20, 20, 40); });
+    T("transform.origin-lengths", function () { return at("orig2", 400, 20, 60, 20); });
+    T("transform.origin-mixed", function () { return at("orig3", 540, 20, 40, 20); });
+    T("transform.origin-computed", function () { var t = getComputedStyle(document.getElementById("orig")).transform; return t === "matrix(0, 1, -1, 0, 0, 0)" || t; });
+    T("transform.invalid-dropped", function () { return at("bad", 20, 20, 50, 20); });
+    T("transform.computed", function () { var t = getComputedStyle(document.getElementById("tr")).transform; return t === "matrix(1, 0, 0, 1, 150, 20)" || t; });
+    T("transform.computed-none", function () { var t = getComputedStyle(document.getElementById("flat")).transform; return t === "none" || t; });
+    var p = row("tr");
+    T("transform.hit-moved", function () { return hit(p.left + 200, p.top + 60) === "tr" || hit(p.left + 200, p.top + 60); });
+    T("transform.hit-left", function () { return hit(p.left + 30, p.top + 25) !== "tr" || "still there"; });
+    var q = row("rot"), cx = q.left + 130, cy = q.top + 50;
+    T("transform.hit-rotated", function () { return hit(cx, cy - 38) === "rot" || hit(cx, cy - 38); });
+    T("transform.hit-rotated-corner", function () { return hit(cx - 28, cy - 28) !== "rot" || "still there"; });
+    T("transform.hit-scaled", function () { var s = row("sc"); return hit(s.left + 80, s.top + 15) === "sc" || hit(s.left + 80, s.top + 15); });
+  }, 300);
+});
+</script>
+</body></html>

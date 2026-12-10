@@ -1,0 +1,101 @@
+/*
+ * Copyright 2026 The OSSys authors
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ *
+ * NetSurf is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/**
+ * \file
+ * Building again only the part of the box tree a DOM change touches (OSSys).
+ *
+ * When a script changes the DOM after the page was laid out, the box tree
+ * used to be built again whole (html_dom_changed). Now each change is noted
+ * where it happened (html_dom_changed_at): an element's attribute, or an
+ * element's children or their text. When the tree is brought up to date,
+ * each change is followed to the nearest element whose boxes can be built
+ * again on their own (a block, flex or grid container, an inline block:
+ * not the root, a table's part or an inline), the boxes of that element and
+ * what is under it are built anew beside the old ones and put in their
+ * place, and the page is laid out again and redrawn. A change inside
+ * something that is not shown (display: none, the head) changes nothing.
+ *
+ * Whatever cannot be told apart from the rest of the page is still done by
+ * building the whole tree again: a change to the style sheets, a style
+ * sheet with :has() (an element's style may depend on what follows and is
+ * under it), the root element, frames, iframes, objects and form controls
+ * in the part, shadow trees, a selection or a drag in progress, a part that
+ * is most of the page, and a part whose element's boxes come out of another
+ * kind than they were.
+ *
+ * Selectors with a sibling combinator ("+", "~") make the style of an
+ * element's following siblings depend on it: when the classes, id or
+ * attributes such a selector tests before its combinator change, the
+ * element's parent is built again (libcss's
+ * css_stylesheet_sibling_dependencies says what they test).
+ */
+
+#ifndef NETSURF_HTML_RESTYLE_H
+#define NETSURF_HTML_RESTYLE_H
+
+#include <stdbool.h>
+
+struct html_content;
+struct dom_node;
+struct dom_event;
+
+/**
+ * Notes a change at an element (see html_dom_changed_at). False if it can
+ * only be shown by building the whole tree again.
+ */
+bool html_restyle_note(struct html_content *c, struct dom_node *node,
+		struct dom_event *evt);
+
+/**
+ * An element was put in the document, or is about to be taken out: if it,
+ * or an element under it, has something :has()'s selectors test, the whole
+ * tree is to be built again (what :has() matches may change).
+ */
+void html_restyle_subtree(struct html_content *c, struct dom_node *top);
+
+/** Something changed that only building the whole tree again shows. */
+void html_restyle_whole(struct html_content *c);
+
+/** Whether anything was noted, to be built again. */
+bool html_restyle_waiting(struct html_content *c);
+
+/** Whether what was noted can only be shown by building the whole tree. */
+bool html_restyle_is_whole(struct html_content *c);
+
+/**
+ * Brings the box tree up to date with the changes noted, part by part, and
+ * lays the page out again. True if that was done (or nothing needed doing);
+ * false if the whole tree is to be built again (nothing was changed, and
+ * what was noted is forgotten).
+ */
+bool html_restyle_parts(struct html_content *c);
+
+/** Forgets what was noted (the whole tree is being built again). */
+void html_restyle_forget(struct html_content *c);
+
+/** The document's style sheets changed (a new selection context). */
+void html_restyle_sheets_changed(struct html_content *c);
+
+/** What the last part took (ms), for pacing. */
+unsigned html_restyle_took(struct html_content *c);
+
+/** The document is going. */
+void html_restyle_destroy(struct html_content *c);
+
+#endif

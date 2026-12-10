@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html><head><title>Windows</title><script src="check.js"></script></head>
+<body><h1>The windows of frames</h1>
+<script>
+// Served with ?other=<port>: an iframe of this origin ("same") and one of another ("cross"), both
+// winframe.html, which says hello to its parent when it has loaded and answers what it is sent.
+var other = "http://127.0.0.1:" + /other=(\d+)/.exec(location.search)[1];
+document.write('<iframe id="same" src="winframe.html?name=same" width="200" height="60"></iframe>');
+document.write('<iframe id="cross" name="far" src="' + other + '/winframe.html?name=cross" width="200" height="60"></iframe>');
+var same, cross, got = {};
+window.addEventListener("message", function (e) {
+  same = document.getElementById("same"); cross = document.getElementById("cross");
+  var d = e.data || {};
+  if (d.hello === "same" && !got.same) {
+    got.same = true;
+    R("windows.message-from-same", e.source === same.contentWindow && e.origin === location.origin, e.origin);
+    T("windows.content-window-same", function () { return same.contentWindow.childValue === "from same" || same.contentWindow.childValue; });
+    T("windows.content-document-same", function () {
+      var doc = same.contentDocument, p = doc.createElement("p");
+      p.textContent = "added by the parent";
+      doc.body.appendChild(p);
+      return (doc.body.textContent.indexOf("child page") >= 0 && doc.body.lastChild === p && doc === same.contentWindow.document && doc.title === "Frame" && doc.getElementsByTagName("p").length === 2) || doc.body.textContent;
+    });
+    T("windows.identity", function () { var w = same.contentWindow; return (w === frames[0] && w.parent === window && w.top === window && w.frameElement === same) || [w === frames[0], w.parent === window, w.top === window, w.frameElement === same].join(); });
+    T("windows.same-calls", function () { return same.contentWindow.childAdd(2, 3) === 5; });
+  }
+  if (d.hello === "cross" && !got.cross) {
+    got.cross = true;
+    R("windows.message-from-cross", e.source === cross.contentWindow && e.origin === other, e.origin + " " + (e.source === cross.contentWindow));
+    T("windows.cross-restricted", function () {
+      var w = cross.contentWindow, threw = false;
+      try { w.document; } catch (x) { threw = x.name === "SecurityError"; }
+      return (cross.contentDocument === null && w !== null && threw && w.closed === false && w.parent === window && w.top === window && w.window === w) || [cross.contentDocument, threw, w.closed].join();
+    });
+    T("windows.frames", function () { return (frames.length === 2 && window.length === 2 && frames[1] === cross.contentWindow && frames.far === cross.contentWindow) || frames.length; });
+    // (A message to the other origin, with the wrong target origin first: that one never arrives.)
+    cross.contentWindow.postMessage({ ping: "wrong" }, location.origin);
+    cross.contentWindow.postMessage({ ping: 1 }, other);
+  }
+  if (d.echo && d.echo.ping === 1) R("windows.message-reply", e.origin === other && e.source === cross.contentWindow, e.origin);
+  if (d.echo && d.echo.ping === "wrong") R("windows.target-origin", false, "a message for another origin arrived");
+  if (d === "self") R("windows.self-message", e.source === window && e.origin === location.origin, e.origin);
+  if (d.hello === "moved") R("windows.navigate-cross", e.origin === other, e.origin);
+  if (got.same && got.cross && !got.later) {
+    got.later = true;
+    setTimeout(function () {
+      R("windows.target-origin", true);
+      cross.contentWindow.location = other + "/winframe.html?name=moved";
+    }, 800);
+  }
+});
+T("windows.top-self", function () { return (top === window && parent === window && window.frameElement === null && self === window) || "no"; });
+window.postMessage("self", "*");
+</script>
+</body></html>

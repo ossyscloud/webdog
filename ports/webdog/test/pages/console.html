@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><title>Console</title><script src="check.js"></script></head>
+<body><h1>The console, formatted</h1>
+<div id="x" class="c">an element</div>
+<script>
+// Each line is "CONSOLE <n>: ..." and the runner (../run.ts) compares what follows with what browsers show.
+console.log("CONSOLE 1:", "a", 1, true, null, undefined);
+console.log("CONSOLE 2: %s has %d items costing %f", "cart", 3.7, "2.50");
+console.log("CONSOLE 3:", { a: 1, b: "x", c: [1, 2, { d: null }] });
+console.log("CONSOLE 4: %o and %O", [1, "two"], { k: "v" });
+console.log("CONSOLE 5: %cstyled", "color: red");
+console.log("CONSOLE 6:", new Map([["k", 1]]), new Set([1, 2]));
+console.log("CONSOLE 7:", document.getElementById("x"));
+console.log("CONSOLE 8: 100%%", "done");
+console.log("CONSOLE 9:", new Error("boom"));
+class Point { constructor() { this.x = 1; this.y = 2; } }
+console.log("CONSOLE 10:", new Point());
+console.assert(false, "CONSOLE 11: %s", "broken");
+console.log("CONSOLE 12:", [1, , 3], -0, 12n, Symbol("s"), function named() { });
+console.info("CONSOLE 13: info", { nested: { deeper: { deepest: 1 } } });
+console.warn("CONSOLE 14: %s and more", "extra", "args", 5);
+console.log("CONSOLE 15:", "%s is left as it is");
+R("console.done", true);
+</script>
+</body></html>

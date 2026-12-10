@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html><head><title>Frames kept</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+iframe { display: block; border: 0; width: 200px; height: 60px; }
+iframe.big { width: 300px; height: 100px; }
+.box { width: 200px; height: 60px; }
+#later { background: #808080; }
+#later.done { background: #f08000; }
+</style></head>
+<body>
+<iframe id="keep" src="frame.html?keep" frameborder="0"></iframe>
+<iframe id="gone" src="frame.html?gone" frameborder="0"></iframe>
+<div id="later" class="box"></div>
+<div id="holder"></div>
+<script>
+// The page changes itself once both frames have loaded (frame.html counts its loads in localStorage): it hides the
+// frame it keeps, and a second later shows it again, larger. The runner looks at the window: orange (restyled),
+// cyan (added), the kept frame's blue at its new size, none of the removed frame's red, the added frame's green. frame.html reports whether the kept frame was loaded again, and whether
+// the removed one's script still runs; the added one says it loaded.
+var waited = setInterval(function () {
+  if (!localStorage.getItem("loads.keep") || !localStorage.getItem("loads.gone")) return;
+  clearInterval(waited);
+  try {
+    document.getElementById("later").className = "box done";
+    var d = document.createElement("div");
+    d.className = "box"; d.style.background = "#00c0c0";
+    document.getElementById("holder").appendChild(d);
+    document.getElementById("keep").style.display = "none";
+    setTimeout(function () {
+      document.getElementById("keep").style.display = "";
+      document.getElementById("keep").className = "big";
+    }, 1000);
+    var g = document.getElementById("gone");
+    g.parentNode.removeChild(g);
+    var f = document.createElement("iframe");
+    f.setAttribute("frameborder", "0");
+    f.src = "frame.html?added";
+    document.body.appendChild(f);
+    R("frames.script-ran", true);
+    // (By now the removed frame's script, had it gone on running, has said so: see frame.html.)
+    setTimeout(function () { R("frames.removed-closed", true); }, 4000);
+  } catch (e) { R("frames.script-ran", false, "threw " + e); }
+}, 50);
+</script>
+</body></html>

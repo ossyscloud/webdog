@@ -1,0 +1,1625 @@
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -1729,6 +1729,39 @@ css_error ua_default_for_property(void *pw, uint32_t property, css_hint *hint)
+ 	return CSS_OK;
+ }
+ 
++/* exported interface documented in css/select.h */
++void nscss_forget_node_data(dom_node *root)
++{
++	/* (Depth first, over the tree as it is now: what libcss kept for each node goes, as when
++	 * the node is deleted, so that a new selection starts afresh.) */
++	dom_node *n = dom_node_ref(root), *next;
++	while (n != NULL) {
++		void *old = NULL;
++		if (dom_node_set_user_data(n, corestring_dom___ns_key_libcss_node_data,
++				NULL, NULL, &old) == DOM_NO_ERR && old != NULL)
++			css_libcss_node_data_handler(&selection_handler, CSS_NODE_DELETED, NULL, n, NULL, old);
++		next = NULL;
++		if (dom_node_get_first_child(n, &next) == DOM_NO_ERR && next != NULL) {
++			dom_node_unref(n);
++			n = next;
++			continue;
++		}
++		while (n != NULL) {
++			if (n == root) { dom_node_unref(n); n = NULL; break; }
++			next = NULL;
++			if (dom_node_get_next_sibling(n, &next) == DOM_NO_ERR && next != NULL) {
++				dom_node_unref(n);
++				n = next;
++				break;
++			}
++			next = NULL;
++			dom_node_get_parent_node(n, &next);
++			dom_node_unref(n);
++			n = next;
++		}
++	}
++}
++
+ css_error set_libcss_node_data(void *pw, void *node, void *libcss_node_data)
+ {
+ 	dom_node *n = node;
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -59,4 +59,10 @@ css_error named_ancestor_node(void *pw, void *node,
+ 
+ css_error node_is_visited(void *pw, void *node, bool *match);
+ 
++/**
++ * OSSys: forgets what libcss kept for the nodes under root (styles are
++ * selected again when the box tree is built again).
++ */
++void nscss_forget_node_data(struct dom_node *root);
++
+ #endif
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -291,6 +291,7 @@ box_create_frameset(struct content_html_frames *f,
+ 			frame->border = default_border;
+ 			frame->border_colour = default_border_colour;
+ 			frame->children = NULL;
++			frame->node = NULL;
+ 		}
+ 	}
+ 	free(col_width);
+@@ -351,6 +352,8 @@ box_create_frameset(struct content_html_frames *f,
+ 			/* get current frame */
+ 			index = (row * cols) + col;
+ 			frame = &f->children[index];
++			/* (OSSys: its element) */
++			frame->node = c;
+ 
+ 			/* nest framesets */
+ 			err = dom_node_get_node_name(c, &s);
+@@ -1008,6 +1011,7 @@ box_frameset(dom_node *n,
+ 		return false;
+ 	}
+ 
++	content->frameset->node = n;
+ 	ok = box_create_frameset(content->frameset, n, content);
+ 	if (ok) {
+ 		box->type = BOX_NONE;
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -661,6 +661,8 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
+ 		}
+ 	}
+ 	dom_node_unref(node);
++	/* OSSys: what was added is to be shown. */
++	html_dom_changed(htmlc);
+ }
+ 
+ 
+@@ -740,14 +742,27 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
+ 			case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
+ 			case DOM_HTML_ELEMENT_TYPE_INPUT:
+ 				html_texty_element_update(htmlc, (dom_node *)node);
++				dom_node_unref(node);
++				return;
+ 			default:
+ 				break;
+ 			}
+ 		}
+ 		dom_node_unref(node);
++		/* OSSys: what changed (children removed, attributes, text) is to be shown. */
++		html_dom_changed(htmlc);
+ 	}
+ }
+ 
++/**
++ * OSSys: callback for DOMAttrModified end type (a class, a style...)
++ */
++static void
++dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
++{
++	html_dom_changed(pw);
++}
++
+ 
+ /**
+  * callback for default action finished
+@@ -778,6 +793,8 @@ html_dom_event_fetcher(dom_string *type,
+ 			return dom_default_action_DOMNodeInsertedIntoDocument_cb;
+ 		} else if (dom_string_isequal(type, corestring_dom_DOMSubtreeModified)) {
+ 			return dom_default_action_DOMSubtreeModified_cb;
++		} else if (dom_string_isequal(type, corestring_dom_DOMAttrModified)) {
++			return dom_default_action_DOMAttrModified_cb;
+ 		}
+ 	} else if (phase == DOM_DEFAULT_ACTION_FINISHED) {
+ 		return dom_default_action_finished_cb;
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -56,6 +56,7 @@
+ #include "netsurf/bitmap.h"
+ #include "javascript/js.h"
+ #include "desktop/gui_internal.h"
++#include "desktop/frames.h"
+ 
+ #include "html/html.h"
+ #include "html/private.h"
+@@ -71,6 +72,7 @@
+ #include "html/imagemap.h"
+ #include "html/layout.h"
+ #include "html/textselection.h"
++#include "css/select.h"
+ 
+ #define CHUNK 4096
+ 
+@@ -897,6 +899,14 @@ html_begin_conversion(html_content *htmlc)
+ 	/* fire a simple event that bubbles named DOMContentLoaded at
+ 	 * the Document.
+ 	 */
++	/* OSSys: it is fired (it was only noted here). */
++	if (htmlc->jsthread != NULL) {
++		dom_string *dcl = NULL;
++		if (dom_string_create((const uint8_t *)"DOMContentLoaded", 16, &dcl) == DOM_NO_ERR) {
++			fire_generic_dom_event(dcl, (dom_node *)htmlc->document, true, false);
++			dom_string_unref(dcl);
++		}
++	}
+ 
+ 	/* get encoding */
+ 	if (htmlc->encoding == NULL) {
+@@ -1112,6 +1122,10 @@ void html_redraw_a_box(hlcache_handle *h, struct box *box)
+ {
+ 	int x, y;
+ 
++	/* (OSSys: an iframe whose element is not shown has no box.) */
++	if (box == NULL)
++		return;
++
+ 	box_coords(box, &x, &y);
+ 
+ 	content_request_redraw(h, x, y,
+@@ -1185,6 +1199,183 @@ static void html_destroy_iframe(struct content_html_iframe *iframe)
+ }
+ 
+ 
++/* OSSys: rebuilding the box tree after the DOM changed. The old tree stays
++ * shown (and laid out, and redrawn) until the new one is complete; then what
++ * referred to it is let go, and it is freed. Iframes are carried over to the
++ * new tree by their elements (browser_window_rebuild_iframes), never loaded
++ * again because the page around them changed. */
++
++#define HTML_REBUILD_DELAY_MS 30
++
++/* What refers to the old tree's boxes from outside it: the DOM's nodes (where
++ * the new tree has not put its own) and form controls. */
++static void html_rebuild_detach(struct box *box)
++{
++	for (; box != NULL; box = box->next) {
++		if (box->node != NULL) {
++			void *old = NULL;
++			struct box *now = NULL;
++			if (dom_node_get_user_data(box->node,
++					corestring_dom___ns_key_box_node_data,
++					(void *)&now) == DOM_NO_ERR && now == box)
++				dom_node_set_user_data(box->node,
++					corestring_dom___ns_key_box_node_data,
++					NULL, NULL, &old);
++		}
++		if (box->gadget != NULL && box->gadget->box == box)
++			box->gadget->box = NULL;
++		html_rebuild_detach(box->children);
++	}
++}
++
++/* Lets go of the old tree and its objects. */
++static void html_rebuild_free_old(html_content *c)
++{
++	struct content_html_object *now = c->object_list;
++	if (c->rebuild_old_layout != NULL)
++		html_rebuild_detach(c->rebuild_old_layout);
++	c->object_list = c->rebuild_old_objects;
++	html_object_free_objects(c);
++	c->object_list = now;
++	c->rebuild_old_objects = NULL;
++	c->rebuild_old_layout = NULL;
++	/* (The old iframe list is in the old tree's context, and so is the
++	 * old frameset, whose addresses are let go first.) */
++	c->rebuild_old_iframe = NULL;
++	if (c->rebuild_old_frameset != NULL) {
++		html_destroy_frameset(c->rebuild_old_frameset);
++		talloc_free(c->rebuild_old_frameset);
++		c->rebuild_old_frameset = NULL;
++	}
++	if (c->rebuild_old_bctx != NULL)
++		talloc_free(c->rebuild_old_bctx);
++	c->rebuild_old_bctx = NULL;
++}
++
++static void html_rebuild_done(html_content *c, bool success)
++{
++	uint64_t now;
++	c->box_conversion_context = NULL;
++	nsu_getmonotonic_ms(&now);
++	c->rebuild_took = now - c->rebuild_started;
++	if (!success || c->layout == NULL) {
++		/* (The old tree goes on being shown.) */
++		NSLOG(netsurf, WARNING, "rebuilding the box tree failed");
++		if (c->frameset != NULL && c->frameset != c->rebuild_old_frameset)
++			html_destroy_frameset(c->frameset);
++		if (c->bctx != NULL && c->bctx != c->rebuild_old_bctx)
++			talloc_free(c->bctx);
++		c->bctx = c->rebuild_old_bctx;
++		c->layout = c->rebuild_old_layout;
++		c->object_list = c->rebuild_old_objects;
++		c->iframe = c->rebuild_old_iframe;
++		c->frameset = c->rebuild_old_frameset;
++		c->rebuild_old_bctx = NULL;
++		c->rebuild_old_layout = NULL;
++		c->rebuild_old_objects = NULL;
++		c->rebuild_old_iframe = NULL;
++		c->rebuild_old_frameset = NULL;
++		return;
++	}
++	selection_clear(c->sel, false);
++	c->drag_type = HTML_DRAG_NONE;
++	c->drag_owner.no_owner = true;
++	c->selection_type = HTML_SELECTION_NONE;
++	c->selection_owner.none = true;
++	c->focus_type = HTML_FOCUS_SELF;
++	c->focus_owner.self = true;
++	c->visible_select_menu = NULL;
++	/* The iframes' windows go over to the new tree (while the old one
++	 * still exists): those of the page this content is in a window as. */
++	if (c->bw != NULL && c->page == NULL &&
++	    browser_window_get_content(c->bw) != NULL &&
++	    hlcache_handle_get_content(browser_window_get_content(c->bw)) ==
++	    &c->base) {
++		browser_window_rebuild_iframes(c->bw);
++		/* and its frames, if it is (or was) a frameset document */
++		if (c->frameset != NULL || c->rebuild_old_frameset != NULL)
++			browser_window_rebuild_frameset(c->bw);
++	}
++	html_rebuild_free_old(c);
++	if (c->base.status == CONTENT_STATUS_READY ||
++	    c->base.status == CONTENT_STATUS_DONE) {
++		content__reformat(&c->base, false, c->base.available_width,
++				  c->base.available_height);
++	}
++	if (c->rebuild_again) {
++		c->rebuild_again = false;
++		html_dom_changed(c);
++	}
++}
++
++static void html_rebuild(void *p)
++{
++	html_content *c = p;
++	dom_node *html = NULL;
++
++	c->rebuild_pending = false;
++	if (c->box_conversion_context != NULL || c->base.locked || c->reflowing) {
++		html_dom_changed(c);
++		return;
++	}
++	if (c->layout == NULL || c->bctx == NULL)
++		return;
++	if (dom_document_get_document_element(c->document, (void *)&html) != DOM_NO_ERR || html == NULL)
++		return;
++
++	/* The new tree is built beside the old one, which stays shown. */
++	nsu_getmonotonic_ms(&c->rebuild_started);
++	nscss_forget_node_data(html);
++	c->rebuild_old_bctx = c->bctx;
++	c->rebuild_old_layout = c->layout;
++	c->rebuild_old_objects = c->object_list;
++	c->rebuild_old_iframe = c->iframe;
++	c->rebuild_old_frameset = c->frameset;
++	c->object_list = NULL;
++	c->iframe = NULL;
++	c->frameset = NULL;
++	c->bctx = NULL;
++
++	if (dom_to_box(html, c, html_rebuild_done, &c->box_conversion_context) != NSERROR_OK) {
++		NSLOG(netsurf, WARNING, "could not rebuild the box tree");
++		c->bctx = c->rebuild_old_bctx;
++		c->object_list = c->rebuild_old_objects;
++		c->iframe = c->rebuild_old_iframe;
++		c->frameset = c->rebuild_old_frameset;
++		c->rebuild_old_bctx = NULL;
++		c->rebuild_old_layout = NULL;
++		c->rebuild_old_objects = NULL;
++		c->rebuild_old_iframe = NULL;
++		c->rebuild_old_frameset = NULL;
++	}
++	dom_node_unref(html);
++}
++
++/* exported interface documented in html/private.h */
++void html_dom_changed(html_content *c)
++{
++	int delay;
++	/* (Before the first layout, the first conversion sees the change. A
++	 * frameset document is rebuilt too: its frameset is made anew from the
++	 * DOM, and its frames' windows carried over to it by their elements,
++	 * browser_window_rebuild_frameset.) */
++	if (c->had_initial_layout == false)
++		return;
++	if (c->box_conversion_context != NULL) {
++		c->rebuild_again = true;
++		return;
++	}
++	if (c->rebuild_pending)
++		return;
++	c->rebuild_pending = true;
++	/* (A page that changes all the time is rebuilt at most every other
++	 * spell of the time a rebuild takes.) */
++	delay = HTML_REBUILD_DELAY_MS;
++	if (c->rebuild_took * 2 > (uint64_t)delay)
++		delay = c->rebuild_took * 2 > 2000 ? 2000 : (int)(c->rebuild_took * 2);
++	guit->misc->schedule(delay, html_rebuild, c);
++}
++
+ static void html_free_layout(html_content *htmlc)
+ {
+ 	if (htmlc->bctx != NULL) {
+@@ -1206,12 +1397,20 @@ static void html_destroy(struct content *c)
+ 
+ 	NSLOG(netsurf, INFO, "content %p", c);
+ 
++	if (html->rebuild_pending) {
++		guit->misc->schedule(-1, html_rebuild, html);
++		html->rebuild_pending = false;
++	}
++
+ 	/* If we're still converting a layout, cancel it */
+ 	if (html->box_conversion_context != NULL) {
+ 		if (cancel_dom_to_box(html->box_conversion_context) != NSERROR_OK) {
+ 			NSLOG(netsurf, CRITICAL, "WARNING, Unable to cancel conversion context, browser may crash");
+ 		}
+ 	}
++	/* OSSys: a tree being replaced, and its objects. */
++	if (html->rebuild_old_bctx != NULL)
++		html_rebuild_free_old(html);
+ 
+ 	selection_destroy(html->sel);
+ 
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -123,6 +123,11 @@ struct content_html_frames {
+ 	colour border_colour;	/** frame border colour */
+ 
+ 	struct content_html_frames *children; /** [cols * rows] children */
++
++	/** OSSys: the frame's (or nested frameset's) element, by which its
++	 * window is found again when the frameset is built anew (not a
++	 * reference: only compared with the windows' own references) */
++	struct dom_node *node;
+ };
+ 
+ /**
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -210,6 +210,19 @@ typedef struct html_content {
+ 	 */
+ 	struct form_control *visible_select_menu;
+ 
++	/** OSSys: a rebuild of the box tree is waiting (html_dom_changed) */
++	bool rebuild_pending;
++	/** OSSys: the DOM changed while the box tree was being built */
++	bool rebuild_again;
++	/** OSSys: the tree shown while the new one is built, and its objects */
++	void *rebuild_old_bctx;
++	struct box *rebuild_old_layout;
++	struct content_html_object *rebuild_old_objects;
++	struct content_html_iframe *rebuild_old_iframe;
++	struct content_html_frames *rebuild_old_frameset;
++	/** OSSys: when the last rebuild began and how long it took (ms) */
++	uint64_t rebuild_started, rebuild_took;
++
+ } html_content;
+ 
+ /**
+@@ -293,6 +306,13 @@ bool html_saw_insecure_scripts(html_content *htmlc);
+  */
+ nserror html_proceed_to_done(html_content *html);
+ 
++/**
++ * OSSys: the DOM changed after the page was laid out (a script's doing): its
++ * box tree is built again from the DOM, and the page laid out and redrawn, a
++ * moment later (changes close together are taken together).
++ */
++void html_dom_changed(html_content *html);
++
+ 
+ /* in html/redraw.c */
+ bool html_redraw(struct content *c, struct content_redraw_data *data,
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -29,6 +29,7 @@
+ #include "desktop/frame_types.h"
+ 
+ struct box;
++struct dom_node;
+ struct hlcache_handle;
+ struct gui_window;
+ struct selection;
+@@ -241,13 +242,21 @@ struct browser_window {
+ 	/** iframe parent box */
+ 	struct box *box;
+ 
+-	/** [cols * rows] children */
+-	struct browser_window *children;
++	/** [cols * rows] children (OSSys: each allocated on its own, so
++	 * that one can be kept when the frameset is built again) */
++	struct browser_window **children;
+ 	struct browser_window *parent;
+ 
+-	/** [iframe_count] iframes */
++	/** [iframe_count] iframes (OSSys: each allocated on its own, so that
++	 * one can be kept when the parent's box tree is built again) */
+ 	int iframe_count;
+-	struct browser_window *iframes;
++	struct browser_window **iframes;
++
++	/** OSSys: a frame's or an iframe's element (a reference), by which it
++	 * is found again in a box tree or frameset built anew, and the address
++	 * its src gave */
++	struct dom_node *iframe_node;
++	struct nsurl *iframe_src;
+ 
+ 	/** browser window child of root browser window which has input focus */
+ 	struct browser_window *focus;
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -95,17 +95,8 @@ static nserror browser_window__navigate_internal(
+  */
+ static void browser_window_destroy_children(struct browser_window *bw)
+ {
+-	int i;
+-
+-	if (bw->children) {
+-		for (i = 0; i < (bw->rows * bw->cols); i++) {
+-			browser_window_destroy_internal(&bw->children[i]);
+-		}
+-		free(bw->children);
+-		bw->children = NULL;
+-		bw->rows = 0;
+-		bw->cols = 0;
+-	}
++	/* (OSSys: each frame's window is allocated on its own) */
++	browser_window_destroy_frames(bw);
+ }
+ 
+ 
+@@ -286,7 +277,7 @@ browser_window__get_contextual_content(struct browser_window *bw,
+ 		/* Loop through all children of bw */
+ 		for (cur_child = 0; cur_child < children; cur_child++) {
+ 			/* Set current child */
+-			bwc = &bw->children[cur_child];
++			bwc = bw->children[cur_child];
+ 
+ 			/* Skip this frame if (x, y) coord lies outside */
+ 			if ((x < bwc->x) ||
+@@ -372,14 +363,14 @@ static bool browser_window_check_throbber(struct browser_window *bw)
+ 	if (bw->children) {
+ 		children = bw->rows * bw->cols;
+ 		for (index = 0; index < children; index++) {
+-			if (browser_window_check_throbber(&bw->children[index]))
++			if (browser_window_check_throbber(bw->children[index]))
+ 				return true;
+ 		}
+ 	}
+ 
+ 	if (bw->iframes) {
+ 		for (index = 0; index < bw->iframe_count; index++) {
+-			if (browser_window_check_throbber(&bw->iframes[index]))
++			if (browser_window_check_throbber(bw->iframes[index]))
+ 				return true;
+ 		}
+ 	}
+@@ -1957,12 +1948,12 @@ browser_window_set_scale_internal(struct browser_window *bw, float scale)
+ 
+ 	/* scale frames */
+ 	for (i = 0; i < (bw->cols * bw->rows); i++) {
+-		res = browser_window_set_scale_internal(&bw->children[i], scale);
++		res = browser_window_set_scale_internal(bw->children[i], scale);
+ 	}
+ 
+ 	/* scale iframes */
+ 	for (i = 0; i < bw->iframe_count; i++) {
+-		res = browser_window_set_scale_internal(&bw->iframes[i], scale);
++		res = browser_window_set_scale_internal(bw->iframes[i], scale);
+ 	}
+ 
+ 	return res;
+@@ -2003,18 +1994,18 @@ browser_window_find_target_internal(struct browser_window *bw,
+ 
+ 	if (bw->children != NULL) {
+ 		for (i = 0; i < (bw->cols * bw->rows); i++) {
+-			if ((bw->children[i].name) &&
+-			    (!strcasecmp(bw->children[i].name,
++			if ((bw->children[i]->name) &&
++			    (!strcasecmp(bw->children[i]->name,
+ 					 target))) {
+-				if ((page == &bw->children[i]) ||
++				if ((page == bw->children[i]) ||
+ 				    (depth > *rdepth)) {
+ 					*rdepth = depth;
+-					*bw_target = &bw->children[i];
++					*bw_target = bw->children[i];
+ 				}
+ 			}
+-			if (bw->children[i].children)
++			if (bw->children[i]->children)
+ 				browser_window_find_target_internal(
+-							    &bw->children[i],
++							    bw->children[i],
+ 							    target, depth, page,
+ 							    rdepth, bw_target);
+ 		}
+@@ -2022,7 +2013,7 @@ browser_window_find_target_internal(struct browser_window *bw,
+ 
+ 	if (bw->iframes != NULL) {
+ 		for (i = 0; i < bw->iframe_count; i++) {
+-			browser_window_find_target_internal(&bw->iframes[i],
++			browser_window_find_target_internal(bw->iframes[i],
+ 							    target,
+ 							    depth,
+ 							    page,
+@@ -2113,7 +2104,7 @@ browser_window_mouse_click_internal(struct browser_window *bw,
+ 
+ 		for (cur_child = 0; cur_child < children; cur_child++) {
+ 
+-			child = &bw->children[cur_child];
++			child = bw->children[cur_child];
+ 
+ 			if ((x < child->x) ||
+ 			    (y < child->y) ||
+@@ -2272,7 +2263,7 @@ browser_window_mouse_track_internal(struct browser_window *bw,
+ 
+ 		for (cur_child = 0; cur_child < children; cur_child++) {
+ 
+-			child = &bw->children[cur_child];
++			child = bw->children[cur_child];
+ 
+ 			if ((x < child->x) ||
+ 			    (y < child->y) ||
+@@ -2420,7 +2411,7 @@ browser_window_scroll_at_point_internal(struct browser_window *bw,
+ 		/* Loop through all children of bw */
+ 		for (cur_child = 0; cur_child < children; cur_child++) {
+ 			/* Set current child */
+-			bwc = &bw->children[cur_child];
++			bwc = bw->children[cur_child];
+ 
+ 			/* Skip this frame if (x, y) coord lies outside */
+ 			if (x < bwc->x || bwc->x + bwc->width < x ||
+@@ -2487,7 +2478,7 @@ browser_window_drop_file_at_point_internal(struct browser_window *bw,
+ 		/* Loop through all children of bw */
+ 		for (cur_child = 0; cur_child < children; cur_child++) {
+ 			/* Set current child */
+-			bwc = &bw->children[cur_child];
++			bwc = bw->children[cur_child];
+ 
+ 			/* Skip this frame if (x, y) coord lies outside */
+ 			if (x < bwc->x || bwc->x + bwc->width < x ||
+@@ -2644,7 +2635,7 @@ browser_window_redraw(struct browser_window *bw,
+ 		/* Loop through all children of bw */
+ 		for (cur_child = 0; cur_child < children; cur_child++) {
+ 			/* Set current child */
+-			child = &bw->children[cur_child];
++			child = bw->children[cur_child];
+ 
+ 			/* Get frame edge area in global coordinates */
+ 			content_clip.x0 = (x + child->x) * child->scale;
+@@ -4108,12 +4099,12 @@ void browser_window_stop(struct browser_window *bw)
+ 	if (bw->children) {
+ 		children = bw->rows * bw->cols;
+ 		for (index = 0; index < children; index++)
+-			browser_window_stop(&bw->children[index]);
++			browser_window_stop(bw->children[index]);
+ 	}
+ 	if (bw->iframes) {
+ 		children = bw->iframe_count;
+ 		for (index = 0; index < children; index++)
+-			browser_window_stop(&bw->iframes[index]);
++			browser_window_stop(bw->iframes[index]);
+ 	}
+ 
+ 	if (bw->current_content != NULL) {
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -29,8 +29,11 @@
+ #include <time.h>
+ #include <math.h>
+ 
++#include <dom/dom.h>
++
+ #include "utils/log.h"
+ #include "utils/utils.h"
++#include "utils/nsurl.h"
+ #include "netsurf/content.h"
+ #include "content/hlcache.h"
+ #include "html/html.h"
+@@ -184,10 +187,149 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
+ /* exported function documented in desktop/frames.h */
+ nserror browser_window_invalidate_iframe(struct browser_window *bw)
+ {
+-	html_redraw_a_box(bw->parent->current_content, bw->box);
++	/* (OSSys: an iframe whose element is not shown has no box.) */
++	if (bw->box != NULL)
++		html_redraw_a_box(bw->parent->current_content, bw->box);
+ 	return NSERROR_OK;
+ }
+ 
++/**
++ * OSSys: an iframe's characteristics, from its element (as found when the
++ * box tree was built).
++ */
++static void
++browser_window_iframe_characteristics(struct browser_window *window,
++		struct content_html_iframe *cur)
++{
++	window->scrolling = cur->scrolling;
++	window->border = cur->border;
++	window->border_colour = cur->border_colour;
++	window->no_resize = true;
++	window->margin_width = cur->margin_width;
++	window->margin_height = cur->margin_height;
++	if (window->name != NULL) {
++		free(window->name);
++		window->name = NULL;
++	}
++	if (cur->name != NULL) {
++		window->name = strdup(cur->name);
++	}
++}
++
++/**
++ * OSSys: links an iframe's window to its box (and the box to the window).
++ */
++static void
++browser_window_iframe_link(struct browser_window *window,
++		struct content_html_iframe *cur)
++{
++	if (window->box != NULL && window->box->iframe == window) {
++		window->box->iframe = NULL;
++	}
++	window->box = cur->box;
++	cur->box->iframe = window;
++	if (window->iframe_node != cur->box->node) {
++		if (window->iframe_node != NULL) {
++			dom_node_unref(window->iframe_node);
++		}
++		window->iframe_node = cur->box->node;
++		if (window->iframe_node != NULL) {
++			dom_node_ref(window->iframe_node);
++		}
++	}
++}
++
++/**
++ * OSSys: a new window for an iframe, linked to its box; not yet navigated.
++ */
++static struct browser_window *
++browser_window_new_iframe(struct browser_window *bw,
++		struct content_html_iframe *cur)
++{
++	struct browser_window *window = calloc(1, sizeof(*window));
++	if (window == NULL) {
++		return NULL;
++	}
++
++	/* Initialise common parts */
++	browser_window_initialise_common(BW_CREATE_NONE, window, NULL);
++
++	/* window characteristics */
++	window->browser_window_type = BROWSER_WINDOW_IFRAME;
++	browser_window_iframe_characteristics(window, cur);
++	window->scale = bw->scale;
++
++	/* linking */
++	window->parent = bw;
++	browser_window_iframe_link(window, cur);
++
++	return window;
++}
++
++/**
++ * OSSys: fetches what an iframe's src names into its window.
++ */
++static nserror
++browser_window_iframe_navigate(struct browser_window *bw,
++		struct browser_window *window, struct nsurl *url)
++{
++	if (window->iframe_src != NULL) {
++		nsurl_unref(window->iframe_src);
++	}
++	window->iframe_src = nsurl_ref(url);
++	return browser_window_navigate(window,
++			url,
++			hlcache_handle_get_url(bw->current_content),
++			BW_NAVIGATE_UNVERIFIABLE,
++			NULL,
++			NULL,
++			bw->current_content);
++}
++
++/**
++ * OSSys: closes a frame's or an iframe's window and frees it.
++ */
++static void browser_window_free_child(struct browser_window *window)
++{
++	if (window->box != NULL) {
++		if (window->box->iframe == window) {
++			window->box->iframe = NULL;
++		}
++		window->box = NULL;
++	}
++	browser_window_destroy_internal(window);
++	if (window->iframe_node != NULL) {
++		dom_node_unref(window->iframe_node);
++	}
++	if (window->iframe_src != NULL) {
++		nsurl_unref(window->iframe_src);
++	}
++	free(window);
++}
++
++/**
++ * OSSys: whether a node is (still) in its document.
++ */
++static bool browser_window_node_in_document(struct dom_node *node)
++{
++	struct dom_node *n = dom_node_ref(node), *up;
++	dom_node_type type = DOM_ELEMENT_NODE;
++	while (n != NULL) {
++		up = NULL;
++		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR) {
++			up = NULL;
++		}
++		if (up == NULL) {
++			if (dom_node_get_node_type(n, &type) != DOM_NO_ERR) {
++				type = DOM_ELEMENT_NODE;
++			}
++		}
++		dom_node_unref(n);
++		n = up;
++	}
++	return type == DOM_DOCUMENT_NODE;
++}
++
+ /* exported function documented in desktop/frames.h */
+ nserror browser_window_create_iframes(struct browser_window *bw)
+ {
+@@ -218,43 +360,20 @@ nserror browser_window_create_iframes(struct browser_window *bw)
+ 	for (cur = iframe; cur; cur = cur->next) {
+ 		iframes++;
+ 	}
+-	bw->iframes = calloc(iframes, sizeof(*bw));
++	bw->iframes = calloc(iframes, sizeof(*bw->iframes));
+ 	if (!bw->iframes) {
+ 		return NSERROR_NOMEM;
+ 	}
+-	bw->iframe_count = iframes;
+ 
+ 	index = 0;
+ 	for (cur = iframe; cur; cur = cur->next) {
+-		window = &(bw->iframes[index++]);
+-
+-		/* Initialise common parts */
+-		browser_window_initialise_common(BW_CREATE_NONE,
+-				window, NULL);
+-
+-		/* window characteristics */
+-		window->browser_window_type = BROWSER_WINDOW_IFRAME;
+-		window->scrolling = cur->scrolling;
+-		window->border = cur->border;
+-		window->border_colour = cur->border_colour;
+-		window->no_resize = true;
+-		window->margin_width = cur->margin_width;
+-		window->margin_height = cur->margin_height;
+-		window->scale = bw->scale;
+-		if (cur->name != NULL) {
+-			window->name = strdup(cur->name);
+-			if (window->name == NULL) {
+-				free(bw->iframes) ;
+-				bw->iframes = 0;
+-				bw->iframe_count = 0;
+-				return NSERROR_NOMEM;
+-			}
++		window = browser_window_new_iframe(bw, cur);
++		if (window == NULL) {
++			browser_window_destroy_iframes(bw);
++			return NSERROR_NOMEM;
+ 		}
+-
+-		/* linking */
+-		window->box = cur->box;
+-		window->parent = bw;
+-		window->box->iframe = window;
++		bw->iframes[index++] = window;
++		bw->iframe_count = index;
+ 
+ 		/* iframe dimensions */
+ 		box_bounds(window->box, &rect);
+@@ -270,16 +389,11 @@ nserror browser_window_create_iframes(struct browser_window *bw)
+ 
+ 	index = 0;
+ 	for (cur = iframe; cur; cur = cur->next) {
+-		window = &(bw->iframes[index++]);
++		window = bw->iframes[index++];
+ 		if (cur->url) {
+ 			/* fetch iframe's content */
+-			ret = browser_window_navigate(window,
+-				cur->url,
+-				hlcache_handle_get_url(bw->current_content),
+-				BW_NAVIGATE_UNVERIFIABLE,
+-				NULL,
+-				NULL,
+-				bw->current_content);
++			ret = browser_window_iframe_navigate(bw, window,
++					cur->url);
+ 		}
+ 	}
+ 
+@@ -287,6 +401,101 @@ nserror browser_window_create_iframes(struct browser_window *bw)
+ }
+ 
+ 
++/* exported function documented in desktop/frames.h */
++nserror browser_window_rebuild_iframes(struct browser_window *bw)
++{
++	struct content_html_iframe *list = NULL, *cur;
++	struct browser_window **now, *window, *old;
++	int count = 0, n = 0, i;
++
++	if (bw->current_content != NULL &&
++	    content_get_type(bw->current_content) == CONTENT_HTML) {
++		list = html_get_iframe(bw->current_content);
++	}
++	for (cur = list; cur; cur = cur->next) {
++		count++;
++	}
++	if (count == 0 && bw->iframe_count == 0) {
++		return NSERROR_OK;
++	}
++
++	now = calloc(count + bw->iframe_count, sizeof(*now));
++	if (now == NULL) {
++		/* (Nothing may go on referring to the old tree.) */
++		browser_window_destroy_iframes(bw);
++		return NSERROR_NOMEM;
++	}
++
++	for (cur = list; cur; cur = cur->next) {
++		/* the window this element had, if any */
++		window = NULL;
++		for (i = 0; i < bw->iframe_count; i++) {
++			old = bw->iframes[i];
++			if (old != NULL && old->iframe_node != NULL &&
++			    old->iframe_node == cur->box->node) {
++				window = old;
++				bw->iframes[i] = NULL;
++				break;
++			}
++		}
++
++		if (window != NULL) {
++			/* kept, with its content and state; loaded
++			 * afresh only if its src now names another
++			 * address */
++			browser_window_iframe_characteristics(window, cur);
++			browser_window_iframe_link(window, cur);
++			now[n++] = window;
++			if (cur->url != NULL &&
++			    (window->iframe_src == NULL ||
++			     !nsurl_compare(window->iframe_src, cur->url,
++					    NSURL_COMPLETE))) {
++				browser_window_iframe_navigate(bw, window,
++						cur->url);
++			}
++		} else {
++			/* an iframe that is new (or newly shown) */
++			window = browser_window_new_iframe(bw, cur);
++			if (window == NULL) {
++				continue;
++			}
++			now[n++] = window;
++			if (cur->url != NULL) {
++				browser_window_iframe_navigate(bw, window,
++						cur->url);
++			}
++		}
++	}
++
++	/* What is left: an iframe whose element is still in the document
++	 * (hidden, or its src taken away) is kept as it is, unshown; one
++	 * whose element was removed is closed. */
++	for (i = 0; i < bw->iframe_count; i++) {
++		old = bw->iframes[i];
++		if (old == NULL) {
++			continue;
++		}
++		if (old->box != NULL) {
++			if (old->box->iframe == old) {
++				old->box->iframe = NULL;
++			}
++			old->box = NULL;
++		}
++		if (old->iframe_node != NULL &&
++		    browser_window_node_in_document(old->iframe_node)) {
++			now[n++] = old;
++		} else {
++			browser_window_free_child(old);
++		}
++	}
++
++	free(bw->iframes);
++	bw->iframes = now;
++	bw->iframe_count = n;
++	return NSERROR_OK;
++}
++
++
+ /* exported function documented in desktop/frames.h */
+ void browser_window_recalculate_iframes(struct browser_window *bw)
+ {
+@@ -294,7 +503,7 @@ void browser_window_recalculate_iframes(struct browser_window *bw)
+ 	int index;
+ 
+ 	for (index = 0; index < bw->iframe_count; index++) {
+-		window = &(bw->iframes[index]);
++		window = bw->iframes[index];
+ 
+ 		if (window != NULL) {
+ 			browser_window_handle_scrollbars(window);
+@@ -310,11 +519,9 @@ nserror browser_window_destroy_iframes(struct browser_window *bw)
+ 
+ 	if (bw->iframes != NULL) {
+ 		for (i = 0; i < bw->iframe_count; i++) {
+-			if (bw->iframes[i].box != NULL) {
+-				bw->iframes[i].box->iframe = NULL;
+-				bw->iframes[i].box = NULL;
++			if (bw->iframes[i] != NULL) {
++				browser_window_free_child(bw->iframes[i]);
+ 			}
+-			browser_window_destroy_internal(&bw->iframes[i]);
+ 		}
+ 		free(bw->iframes);
+ 		bw->iframes = NULL;
+@@ -366,7 +573,7 @@ static void browser_window_recalculate_frameset_internal(struct browser_window *
+ 		relative = 0;
+ 		for (col = 0; col < bw->cols; col++) {
+ 			index = (row * bw->cols) + col;
+-			window = &bw->children[index];
++			window = bw->children[index];
+ 
+ 			switch (window->frame_width.unit) {
+ 			case FRAME_DIMENSION_PIXELS:
+@@ -405,7 +612,7 @@ static void browser_window_recalculate_frameset_internal(struct browser_window *
+ 			/* Expand the relative sections to fill remainder */
+ 			for (col = 0; col < bw->cols; col++) {
+ 				index = (row * bw->cols) + col;
+-				window = &bw->children[index];
++				window = bw->children[index];
+ 
+ 				if (window->frame_width.unit ==
+ 						FRAME_DIMENSION_RELATIVE) {
+@@ -446,7 +653,7 @@ static void browser_window_recalculate_frameset_internal(struct browser_window *
+ 		relative = 0;
+ 		for (row = 0; row < bw->rows; row++) {
+ 			index = (row * bw->cols) + col;
+-			window = &bw->children[index];
++			window = bw->children[index];
+ 
+ 			switch (window->frame_height.unit) {
+ 			case FRAME_DIMENSION_PIXELS:
+@@ -488,7 +695,7 @@ static void browser_window_recalculate_frameset_internal(struct browser_window *
+ 			/* Expand the relative sections to fill remainder */
+ 			for (row = 0; row < bw->rows; row++) {
+ 				index = (row * bw->cols) + col;
+-				window = &bw->children[index];
++				window = bw->children[index];
+ 
+ 				if (window->frame_height.unit ==
+ 						FRAME_DIMENSION_RELATIVE) {
+@@ -528,7 +735,7 @@ static void browser_window_recalculate_frameset_internal(struct browser_window *
+ 		x = 0;
+ 		for (col = 0; col < bw->cols; col++) {
+ 			index = (row * bw->cols) + col;
+-			window = &bw->children[index];
++			window = bw->children[index];
+ 
+ 			y = 0;
+ 			for (row2 = 0; row2 < row; row2++)
+@@ -542,12 +749,14 @@ static void browser_window_recalculate_frameset_internal(struct browser_window *
+ 
+ 			if (window->width != new_width ||
+ 					window->height != new_height) {
+-				/* Change in frame size */
++				/* Change in frame size (OSSys: the frame's
++				 * size set first, as its content's reformat
++				 * decides its scroll bars by it) */
++				window->width = new_width;
++				window->height = new_height;
+ 				browser_window_reformat(window, false,
+ 						new_width * bw->scale,
+ 						new_height * bw->scale);
+-				window->width = new_width;
+-				window->height = new_height;
+ 
+ 				browser_window_handle_scrollbars(window);
+ 			}
+@@ -561,6 +770,130 @@ static void browser_window_recalculate_frameset_internal(struct browser_window *
+ }
+ 
+ 
++/**
++ * OSSys: a frame's (or nested frameset's) window characteristics, from its
++ * entry in the frameset, and its element.
++ */
++static void
++browser_window_frame_characteristics(struct browser_window *window,
++		struct content_html_frames *frame)
++{
++	if (frame->children)
++		window->browser_window_type = BROWSER_WINDOW_FRAMESET;
++	else
++		window->browser_window_type = BROWSER_WINDOW_FRAME;
++	window->scrolling = frame->scrolling;
++	window->border = frame->border;
++	window->border_colour = frame->border_colour;
++	window->no_resize = frame->no_resize;
++	window->frame_width = frame->width;
++	window->frame_height = frame->height;
++	window->margin_width = frame->margin_width;
++	window->margin_height = frame->margin_height;
++	if (window->name != NULL) {
++		free(window->name);
++		window->name = NULL;
++	}
++	if (frame->name) {
++		window->name = strdup(frame->name);
++	}
++	if (window->iframe_node != frame->node) {
++		if (window->iframe_node != NULL) {
++			dom_node_unref(window->iframe_node);
++		}
++		window->iframe_node = frame->node;
++		if (window->iframe_node != NULL) {
++			dom_node_ref(window->iframe_node);
++		}
++	}
++}
++
++
++/**
++ * OSSys: a new window for a frame (or nested frameset); not yet navigated.
++ */
++static struct browser_window *
++browser_window_new_frame(struct browser_window *bw,
++		struct content_html_frames *frame)
++{
++	struct browser_window *window = calloc(1, sizeof(*window));
++	if (window == NULL) {
++		return NULL;
++	}
++
++	/* Initialise common parts */
++	browser_window_initialise_common(BW_CREATE_NONE, window, NULL);
++
++	/* window characteristics */
++	browser_window_frame_characteristics(window, frame);
++	window->scale = bw->scale;
++
++	/* linking */
++	window->parent = bw;
++
++	if (window->name)
++		NSLOG(netsurf, INFO, "Created frame '%s'", window->name);
++	else
++		NSLOG(netsurf, INFO, "Created frame (unnamed)");
++
++	return window;
++}
++
++
++/**
++ * OSSys: fetches what a frame's src names into its window (the referer is
++ * the first ancestor window holding html).
++ */
++static void
++browser_window_frame_navigate(struct browser_window *bw,
++		struct browser_window *window, struct nsurl *url)
++{
++	struct browser_window *up;
++	hlcache_handle *parent;
++
++	for (up = bw; up->parent; up = up->parent) {
++		if (up->current_content &&
++				content_get_type(up->current_content) ==
++				CONTENT_HTML)
++			break;
++	}
++	parent = up->current_content;
++
++	if (window->iframe_src != NULL) {
++		nsurl_unref(window->iframe_src);
++	}
++	window->iframe_src = nsurl_ref(url);
++	browser_window_navigate(window,
++			url,
++			hlcache_handle_get_url(parent),
++			BW_NAVIGATE_HISTORY |
++			BW_NAVIGATE_UNVERIFIABLE,
++			NULL,
++			NULL,
++			parent);
++}
++
++
++/* exported function documented in desktop/frames.h */
++nserror browser_window_destroy_frames(struct browser_window *bw)
++{
++	int i;
++
++	if (bw->children != NULL) {
++		for (i = 0; i < (bw->rows * bw->cols); i++) {
++			if (bw->children[i] != NULL) {
++				browser_window_free_child(bw->children[i]);
++			}
++		}
++		free(bw->children);
++		bw->children = NULL;
++	}
++	bw->rows = 0;
++	bw->cols = 0;
++	return NSERROR_OK;
++}
++
++
+ /**
+  * Create and open a frameset for a browser window.
+  *
+@@ -575,7 +908,6 @@ browser_window_create_frameset_internal(struct browser_window *bw,
+ 	int row, col, index;
+ 	struct content_html_frames *frame;
+ 	struct browser_window *window;
+-	hlcache_handle *parent;
+ 
+ 	assert(bw && frameset);
+ 
+@@ -583,7 +915,10 @@ browser_window_create_frameset_internal(struct browser_window *bw,
+ 	assert(bw->children == NULL);
+ 	assert(frameset->cols + frameset->rows != 0);
+ 
+-	bw->children = calloc((frameset->cols * frameset->rows), sizeof(*bw));
++	/* (OSSys: each window allocated on its own, so that one can be kept
++	 * when the frameset is built anew) */
++	bw->children = calloc((frameset->cols * frameset->rows),
++			sizeof(*bw->children));
+ 	if (!bw->children) {
+ 		return NSERROR_NOMEM;
+ 	}
+@@ -594,47 +929,12 @@ browser_window_create_frameset_internal(struct browser_window *bw,
+ 		for (col = 0; col < bw->cols; col++) {
+ 			index = (row * bw->cols) + col;
+ 			frame = &frameset->children[index];
+-			window = &bw->children[index];
+-
+-			/* Initialise common parts */
+-			browser_window_initialise_common(BW_CREATE_NONE,
+-					window, NULL);
+-
+-			/* window characteristics */
+-			if (frame->children)
+-				window->browser_window_type =
+-						BROWSER_WINDOW_FRAMESET;
+-			else
+-				window->browser_window_type =
+-						BROWSER_WINDOW_FRAME;
+-			window->scrolling = frame->scrolling;
+-			window->border = frame->border;
+-			window->border_colour = frame->border_colour;
+-			window->no_resize = frame->no_resize;
+-			window->frame_width = frame->width;
+-			window->frame_height = frame->height;
+-			window->margin_width = frame->margin_width;
+-			window->margin_height = frame->margin_height;
+-			if (frame->name) {
+-				window->name = strdup(frame->name);
+-				if (!window->name) {
+-					free(bw->children);
+-					bw->children = NULL;
+-					return NSERROR_NOMEM;
+-				}
++			window = browser_window_new_frame(bw, frame);
++			if (window == NULL) {
++				browser_window_destroy_frames(bw);
++				return NSERROR_NOMEM;
+ 			}
+-
+-			window->scale = bw->scale;
+-
+-			/* linking */
+-			window->parent = bw;
+-
+-			if (window->name)
+-				NSLOG(netsurf, INFO, "Created frame '%s'",
+-				      window->name);
+-			else
+-				NSLOG(netsurf, INFO,
+-				      "Created frame (unnamed)");
++			bw->children[index] = window;
+ 		}
+ 	}
+ 
+@@ -647,40 +947,23 @@ browser_window_create_frameset_internal(struct browser_window *bw,
+ 		for (col = 0; col < bw->cols; col++) {
+ 			index = (row * bw->cols) + col;
+ 			frame = &frameset->children[index];
+-			window = &bw->children[index];
++			window = bw->children[index];
+ 
+ 			if (frame->children)
+ 				browser_window_create_frameset_internal(window, frame);
+ 		}
+ 	}
+ 
+-	/* Use the URL of the first ancestor window containing html content
+-	 * as the referer */
+-	for (window = bw; window->parent; window = window->parent) {
+-		if (window->current_content &&
+-				content_get_type(window->current_content) ==
+-				CONTENT_HTML)
+-			break;
+-	}
+-
+-	parent = window->current_content;
+-
+ 	/* 4. Launch content */
+ 	for (row = 0; row < bw->rows; row++) {
+ 		for (col = 0; col < bw->cols; col++) {
+ 			index = (row * bw->cols) + col;
+ 			frame = &frameset->children[index];
+-			window = &bw->children[index];
++			window = bw->children[index];
+ 
+ 			if (frame->url) {
+-				browser_window_navigate(window,
+-					frame->url,
+-					hlcache_handle_get_url(parent),
+-					BW_NAVIGATE_HISTORY |
+-					BW_NAVIGATE_UNVERIFIABLE,
+-					NULL,
+-					NULL,
+-					parent);
++				browser_window_frame_navigate(bw, window,
++						frame->url);
+ 			}
+ 		}
+ 	}
+@@ -707,6 +990,143 @@ nserror browser_window_create_frameset(struct browser_window *bw)
+ }
+ 
+ 
++/**
++ * OSSys: matches a window's frames to its frameset as built anew from the
++ * DOM, by their elements. A frame whose element is still there keeps its
++ * window (content, script state, scroll), takes its new characteristics
++ * (rows and cols, noresize, scrolling, frameborder...) and is loaded afresh
++ * only if its src names another address; a nested frameset is matched the
++ * same way inside; a new one is created and loaded; one whose element went is
++ * closed. The frames are then laid out at their new sizes.
++ */
++static nserror
++browser_window_rebuild_frameset_internal(struct browser_window *bw,
++		struct content_html_frames *frameset)
++{
++	struct browser_window **old = bw->children, **now, *window;
++	int count_old = bw->rows * bw->cols, count, index, i;
++	struct content_html_frames *frame;
++	bool *fresh;
++
++	count = frameset->rows * frameset->cols;
++	now = calloc(count, sizeof(*now));
++	fresh = calloc(count, sizeof(*fresh));
++	if (now == NULL || fresh == NULL) {
++		free(now);
++		free(fresh);
++		browser_window_destroy_frames(bw);
++		return NSERROR_NOMEM;
++	}
++
++	/* 1. The windows kept, and the new ones */
++	for (index = 0; index < count; index++) {
++		frame = &frameset->children[index];
++		window = NULL;
++		for (i = 0; i < count_old; i++) {
++			/* (a cell with no element is matched with one
++			 * likewise empty) */
++			if (old[i] != NULL && old[i]->iframe_node == frame->node &&
++			    (frame->node != NULL ||
++			     (old[i]->children == NULL &&
++			      old[i]->current_content == NULL &&
++			      old[i]->loading_content == NULL))) {
++				window = old[i];
++				old[i] = NULL;
++				break;
++			}
++		}
++		if (window != NULL) {
++			browser_window_frame_characteristics(window, frame);
++		} else {
++			window = browser_window_new_frame(bw, frame);
++			if (window == NULL) {
++				break;
++			}
++			fresh[index] = true;
++		}
++		now[index] = window;
++	}
++
++	/* 2. Those whose elements went are closed */
++	for (i = 0; i < count_old; i++) {
++		if (old[i] != NULL) {
++			browser_window_free_child(old[i]);
++		}
++	}
++	free(old);
++	bw->children = now;
++	bw->cols = frameset->cols;
++	bw->rows = frameset->rows;
++	if (index < count) {
++		/* (out of memory) */
++		free(fresh);
++		browser_window_destroy_frames(bw);
++		return NSERROR_NOMEM;
++	}
++
++	/* 3. Dimensions, and what is inside */
++	browser_window_update_extent(bw);
++	browser_window_recalculate_frameset_internal(bw);
++	for (index = 0; index < count; index++) {
++		frame = &frameset->children[index];
++		window = now[index];
++		if (frame->children == NULL) {
++			if (window->children != NULL) {
++				browser_window_destroy_frames(window);
++			}
++		} else if (fresh[index] || window->children == NULL) {
++			browser_window_create_frameset_internal(window, frame);
++		} else {
++			browser_window_rebuild_frameset_internal(window, frame);
++		}
++	}
++
++	/* 4. Content: new frames, and frames whose src changed */
++	for (index = 0; index < count; index++) {
++		frame = &frameset->children[index];
++		window = now[index];
++		if (frame->children != NULL || frame->url == NULL) {
++			continue;
++		}
++		if (fresh[index] || window->iframe_src == NULL ||
++		    !nsurl_compare(window->iframe_src, frame->url,
++				   NSURL_COMPLETE)) {
++			browser_window_frame_navigate(bw, window, frame->url);
++		}
++	}
++
++	free(fresh);
++	return NSERROR_OK;
++}
++
++
++/* exported interface documented in desktop/frames.h */
++nserror browser_window_rebuild_frameset(struct browser_window *bw)
++{
++	struct content_html_frames *frameset = NULL;
++	nserror res;
++
++	if (bw->current_content != NULL &&
++	    content_get_type(bw->current_content) == CONTENT_HTML) {
++		frameset = html_get_frameset(bw->current_content);
++	}
++
++	if (frameset == NULL || frameset->cols * frameset->rows == 0) {
++		/* (no longer a frameset document) */
++		browser_window_destroy_frames(bw);
++		res = NSERROR_OK;
++	} else if (bw->children == NULL) {
++		res = browser_window_create_frameset_internal(bw, frameset);
++	} else {
++		res = browser_window_rebuild_frameset_internal(bw, frameset);
++	}
++
++	/* (The content's reformat, which follows, lays the frames out again
++	 * and redraws the window.) */
++	return res;
++}
++
++
+ 
+ 
+ /**
+@@ -749,7 +1169,7 @@ void browser_window_resize_frame(struct browser_window *bw, int x, int y)
+ 
+ 	/* get frame location */
+ 	for (i = 0; i < (parent->cols * parent->rows); i++) {
+-		if (&parent->children[i] == bw) {
++		if (parent->children[i] == bw) {
+ 			col = i % parent->cols;
+ 			row = i / parent->cols;
+ 		 }
+@@ -758,9 +1178,9 @@ void browser_window_resize_frame(struct browser_window *bw, int x, int y)
+ 
+ 	sibling = NULL;
+ 	if (bw->drag.resize_left) {
+-		sibling = &parent->children[row * parent->cols + (col - 1)];
++		sibling = parent->children[row * parent->cols + (col - 1)];
+ 	} else if (bw->drag.resize_right) {
+-		sibling = &parent->children[row * parent->cols + (col + 1)];
++		sibling = parent->children[row * parent->cols + (col + 1)];
+ 	}
+ 	if (sibling) {
+ 		change |= browser_window_resolve_frame_dimension(bw, sibling,
+@@ -769,9 +1189,9 @@ void browser_window_resize_frame(struct browser_window *bw, int x, int y)
+ 
+ 	sibling = NULL;
+ 	if (bw->drag.resize_up) {
+-		sibling = &parent->children[(row - 1) * parent->cols + col];
++		sibling = parent->children[(row - 1) * parent->cols + col];
+ 	} else if (bw->drag.resize_down) {
+-		sibling = &parent->children[(row + 1) * parent->cols + col];
++		sibling = parent->children[(row + 1) * parent->cols + col];
+ 	}
+ 
+ 	if (sibling) {
+@@ -943,7 +1363,7 @@ static bool browser_window_resize_frames(struct browser_window *bw,
+ 					break;
+ 			}
+ 			for (i = 0; i < (parent->cols * parent->rows); i++) {
+-				if (&parent->children[i] == bw) {
++				if (parent->children[i] == bw) {
+ 					col = i % parent->cols;
+ 					row = i / parent->cols;
+ 					break;
+@@ -960,19 +1380,19 @@ static bool browser_window_resize_frames(struct browser_window *bw,
+ 			/* check the sibling frames can be resized */
+ 			if (left)
+ 				left &= !parent->children[row *
+-						parent->cols + (col - 1)].
++						parent->cols + (col - 1)]->
+ 						no_resize;
+ 			if (right)
+ 				right &= !parent->children[row *
+-						parent->cols + (col + 1)].
++						parent->cols + (col + 1)]->
+ 						no_resize;
+ 			if (up)
+ 				up &= !parent->children[(row - 1) *
+-						parent->cols + col].
++						parent->cols + col]->
+ 						no_resize;
+ 			if (down)
+ 				down &= !parent->children[(row + 1) *
+-						parent->cols + col].
++						parent->cols + col]->
+ 						no_resize;
+ 
+ 			/* can't have opposite directions simultaneously */
+@@ -1022,13 +1442,13 @@ static bool browser_window_resize_frames(struct browser_window *bw,
+ 
+ 	if (bw->children) {
+ 		for (i = 0; i < (bw->cols * bw->rows); i++)
+-			if (browser_window_resize_frames(&bw->children[i],
++			if (browser_window_resize_frames(bw->children[i],
+ 					mouse, x, y, pointer))
+ 				return true;
+ 	}
+ 	if (bw->iframes) {
+ 		for (i = 0; i < bw->iframe_count; i++)
+-			if (browser_window_resize_frames(&bw->iframes[i],
++			if (browser_window_resize_frames(bw->iframes[i],
+ 					mouse, x, y, pointer))
+ 				return true;
+ 	}
+--- a/desktop/frames.h
++++ b/desktop/frames.h
+@@ -43,6 +43,40 @@ nserror browser_window_create_iframes(struct browser_window *bw);
+  */
+ void browser_window_recalculate_iframes(struct browser_window *bw);
+ 
++/**
++ * OSSys: after the box tree of a browser window's content was built again
++ * (its DOM changed), matches its iframes to the new tree by their elements:
++ * one whose element is still there is kept (its content, state and scroll),
++ * loaded afresh only if its src changed; a new one is created and loaded; one
++ * whose element was removed is closed. Called while the old tree still exists.
++ *
++ * \param bw The browser window whose content's tree was built again.
++ * \return NSERROR_OK or error code on faliure.
++ */
++nserror browser_window_rebuild_iframes(struct browser_window *bw);
++
++/**
++ * OSSys: after the box tree of a browser window's content was built again
++ * (its DOM changed), matches its frames to the frameset made anew, by their
++ * elements: a frame whose element is still there is kept (its content, state
++ * and scroll) with its new characteristics and size, loaded afresh only if its
++ * src changed; nested framesets likewise; a new one is created and loaded; one
++ * whose element was removed is closed. A document that is no longer a frameset
++ * loses its frames; one that has become one gets them.
++ *
++ * \param bw The browser window whose content's tree was built again.
++ * \return NSERROR_OK or error code on faliure.
++ */
++nserror browser_window_rebuild_frameset(struct browser_window *bw);
++
++/**
++ * OSSys: closes a browser window's frames (and their frames) and frees them.
++ *
++ * \param bw The browser window whose frames are closed.
++ * \return NSERROR_OK.
++ */
++nserror browser_window_destroy_frames(struct browser_window *bw);
++
+ /**
+  * Invalidate an iframe causing a redraw.
+  *
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -85,6 +85,22 @@
+ }
+ 
+ /**
++ * OSSys: whether a box is in the page's box tree, the one laid out. While
++ * the tree is built again after the DOM changed (html_dom_changed), the old
++ * tree stays shown and the new one's objects are fetched as its boxes are
++ * made: they have no place yet (a float has no container) until the new tree
++ * is complete, and then it is laid out and drawn whole.
++ */
++static bool html_object_box_in_layout(html_content *c, struct box *box)
++{
++	if (c->layout == NULL)
++		return false;
++	while (box->parent != NULL)
++		box = box->parent;
++	return box == c->layout;
++}
++
++/**
+  * Update a box whose content has completed rendering.
+  */
+ 
+@@ -185,8 +201,11 @@
+ 
+ 			/* Adjust parent content for new object size */
+ 			html_object_done(box, object, o->background);
+-			if (c->base.status == CONTENT_STATUS_READY ||
+-					c->base.status == CONTENT_STATUS_DONE)
++			/* (OSSys: not for a tree still being built, which
++			 * is laid out whole when it is complete.) */
++			if ((c->base.status == CONTENT_STATUS_READY ||
++					c->base.status == CONTENT_STATUS_DONE) &&
++					html_object_box_in_layout(c, box))
+ 				content__reformat(&c->base, false,
+ 						c->base.available_width,
+ 						c->base.available_height);
+@@ -207,6 +226,10 @@
+ 				break;
+ 			}
+ 
++			/* (OSSys: none in a tree still being built) */
++			if (!html_object_box_in_layout(c, box))
++				break;
++
+ 			if (!box_visible(box))
+ 				break;
+ 
+@@ -241,6 +264,10 @@
+ 				break;
+ 			}
+ 
++			/* (OSSys: none in a tree still being built) */
++			if (!html_object_box_in_layout(c, box))
++				break;
++
+ 			if (!box_visible(box))
+ 				break;
+ 

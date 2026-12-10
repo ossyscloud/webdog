@@ -1,0 +1,524 @@
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -890,7 +890,10 @@
+ 		return false;
+ 	}
+ 
+-	/* Conversion begins proper at this point */
++	/* Conversion begins proper at this point (OSSys: it may be begun
++	 * again, once what scripts it ran asked for has come; DOMContentLoaded
++	 * is fired the first time only) */
++	bool first = !htmlc->conversion_begun;
+ 	htmlc->conversion_begun = true;
+ 
+ 	/* complete script execution, including deferred scripts */
+@@ -900,7 +903,7 @@
+ 	 * the Document.
+ 	 */
+ 	/* OSSys: it is fired (it was only noted here). */
+-	if (htmlc->jsthread != NULL) {
++	if (htmlc->jsthread != NULL && first) {
+ 		dom_string *dcl = NULL;
+ 		if (dom_string_create((const uint8_t *)"DOMContentLoaded", 16, &dcl) == DOM_NO_ERR) {
+ 			fire_generic_dom_event(dcl, (dom_node *)htmlc->document, true, false);
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -84,6 +84,14 @@
+ 	bool ready_exec;
+ 	bool async;
+ 	bool defer;
++	/** OSSys: the script's element (a reference), a module script's
++	 * graph (ossys_module_script; 0 for none), whether it runs in order
++	 * with others like it (made by a script, its async set false), and
++	 * whether it was fetched (its element hears load or error) */
++	struct dom_node *node;
++	int module;
++	bool ordered;
++	bool external;
+ };
+ 
+ 
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -43,8 +43,48 @@
+ #include "html/html.h"
+ #include "html/private.h"
+ 
++#if defined(NETSURF_USE_QUICKJS)
++/* OSSys: module scripts and import maps, document.currentScript, load and
++ * error events at script elements, scripts made by scripts run as soon as
++ * they can (or in order, their async set false), nomodule scripts not run. */
++#define OSSYS_SCRIPTS 1
++#include "javascript/duktape/ossys_scripts.h"
++#endif
++
+ typedef bool (script_handler_t)(struct jsthread *jsthread, const uint8_t *data, size_t size, const char *name);
+ 
++/* Runs a classic script, its element document.currentScript meanwhile. */
++static void
++run_classic(html_content *c, script_handler_t *handler, dom_node *node,
++	    const uint8_t *data, size_t size, const char *name)
++{
++#if defined(OSSYS_SCRIPTS)
++	dom_node *was = ossys_native_current_script(c, node);
++	handler(c->jsthread, data, size, name);
++	ossys_native_current_script(c, was);
++#else
++	(void)node;
++	handler(c->jsthread, data, size, name);
++#endif
++}
++
++/* Fires load or error at a script element (OSSys). */
++static void script_event(dom_node *node, const char *type)
++{
++#if defined(OSSYS_SCRIPTS)
++	dom_string *t = NULL;
++	if (node == NULL)
++		return;
++	if (dom_string_create((const uint8_t *)type, strlen(type), &t) == DOM_NO_ERR) {
++		fire_generic_dom_event(t, node, false, false);
++		dom_string_unref(t);
++	}
++#else
++	(void)node;
++	(void)type;
++#endif
++}
++
+ 
+ static script_handler_t *select_script_handler(content_type ctype)
+ {
+@@ -67,6 +107,9 @@
+ 		return NSERROR_BAD_PARAMETER;
+ 	}
+ 
++	/* (Scripts that run in order: one not yet here holds up those after.) */
++	bool blocked = false;
++
+ 	for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {
+ 		if (s->already_started) {
+ 			continue;
+@@ -74,6 +117,37 @@
+ 
+ 		if ((s->type == HTML_SCRIPT_ASYNC) ||
+ 		    (allow_defer && (s->type == HTML_SCRIPT_DEFER))) {
++#if defined(OSSYS_SCRIPTS)
++			if (s->ordered && blocked)
++				continue;
++			if (s->module != 0) {
++				int id = s->module, r;
++				bool external = s->external;
++				dom_node *node;
++				if (ossys_module_state(c, id) == OSSYS_MODULE_WAITING) {
++					blocked = blocked || s->ordered;
++					continue;
++				}
++				s->already_started = true;
++				s->module = 0;
++				node = s->node != NULL ? dom_node_ref(s->node) : NULL;
++				r = ossys_module_run(c, id, c->jsthread);
++				ossys_module_forget(c, id);
++				if (external)
++					script_event(node, r == OSSYS_MODULE_FAILED ? "error" : "load");
++				if (node != NULL)
++					dom_node_unref(node);
++				have_run_something = true;
++				s = &(c->scripts[i]);
++				continue;
++			}
++			if (s->ordered && s->data.handle != NULL &&
++			    content_get_status(s->data.handle) != CONTENT_STATUS_DONE &&
++			    content_get_status(s->data.handle) != CONTENT_STATUS_ERROR) {
++				blocked = true;
++				continue;
++			}
++#endif
+ 			/* ensure script content is present */
+ 			if (s->data.handle == NULL)
+ 				continue;
+@@ -94,10 +168,16 @@
+ 				/* external script is now available */
+ 				const uint8_t *data;
+ 				size_t size;
++				dom_node *node = s->node != NULL ? dom_node_ref(s->node) : NULL;
+ 				data = content_get_source_data(
+ 						s->data.handle, &size );
+-				script_handler(c->jsthread, data, size,
++				/* (Started first: what it runs may come back here.) */
++				s->already_started = true;
++				run_classic(c, script_handler, node, data, size,
+ 					       nsurl_access(hlcache_handle_get_url(s->data.handle)));
++				script_event(node, "load");
++				if (node != NULL)
++					dom_node_unref(node);
+ 				have_run_something = true;
+ 				/* We have to re-acquire this here since the
+ 				 * c->scripts array may have been reallocated
+@@ -105,8 +185,6 @@
+ 				 */
+ 				s = &(c->scripts[i]);
+ 
+-				s->already_started = true;
+-
+ 			}
+ 		}
+ 	}
+@@ -122,7 +200,8 @@
+ static struct html_script *
+ html_process_new_script(html_content *c,
+ 			dom_string *mimetype,
+-			enum html_script_type type)
++			enum html_script_type type,
++			dom_node *node)
+ {
+ 	struct html_script *nscript;
+ 	/* add space for new script entry */
+@@ -149,6 +228,11 @@
+ 
+ 	nscript->mimetype = dom_string_ref(mimetype); /* reference mimetype */
+ 
++	nscript->node = node != NULL ? dom_node_ref(node) : NULL;
++	nscript->module = 0;
++	nscript->ordered = false;
++	nscript->external = false;
++
+ 	return nscript;
+ }
+ 
+@@ -196,6 +280,16 @@
+ 		s->data.handle = NULL;
+ 		parent->base.active--;
+ 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
++#if defined(OSSYS_SCRIPTS)
++		/* (It will not run: its element hears so.) */
++		s->already_started = true;
++		{
++			dom_node *node = s->node != NULL ? dom_node_ref(s->node) : NULL;
++			script_event(node, "error");
++			if (node != NULL)
++				dom_node_unref(node);
++		}
++#endif
+ 
+ 		break;
+ 
+@@ -259,6 +353,15 @@
+ 		s->data.handle = NULL;
+ 		parent->base.active--;
+ 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
++#if defined(OSSYS_SCRIPTS)
++		s->already_started = true;
++		{
++			dom_node *node = s->node != NULL ? dom_node_ref(s->node) : NULL;
++			script_event(node, "error");
++			if (node != NULL)
++				dom_node_unref(node);
++		}
++#endif
+ 
+ 		break;
+ 
+@@ -322,9 +425,15 @@
+ 			/* script has a handler */
+ 			const uint8_t *data;
+ 			size_t size;
++			dom_node *node = s->node != NULL ? dom_node_ref(s->node) : NULL;
+ 			data = content_get_source_data(s->data.handle, &size );
+-			script_handler(parent->jsthread, data, size,
++			run_classic(parent, script_handler, node, data, size,
+ 				       nsurl_access(hlcache_handle_get_url(s->data.handle)));
++			script_event(node, "load");
++			if (node != NULL)
++				dom_node_unref(node);
++			/* (The array may have moved.) */
++			s = &(parent->scripts[i]);
+ 		}
+ 
+ 		/* continue parse */
+@@ -349,6 +458,12 @@
+ 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
+ 
+ 		s->already_started = true;
++		{
++			dom_node *node = s->node != NULL ? dom_node_ref(s->node) : NULL;
++			script_event(node, "error");
++			if (node != NULL)
++				dom_node_unref(node);
++		}
+ 
+ 		/* continue parse */
+ 		if (parent->parser != NULL && active_sync_scripts == 0) {
+@@ -389,10 +504,14 @@
+ 	struct html_script *nscript;
+ 	bool async;
+ 	bool defer;
++	bool ordered = false;
+ 	enum html_script_type script_type;
+ 	hlcache_handle_callback script_cb;
+ 	dom_hubbub_error ret = DOM_HUBBUB_OK;
+ 	dom_exception exc; /* returned by libdom functions */
++#if defined(OSSYS_SCRIPTS)
++	dom_html_script_element_flags flags = DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED;
++#endif
+ 
+ 	/* src url */
+ 	ns_error = nsurl_join(c->base_url, dom_string_data(src), &joined);
+@@ -433,6 +552,18 @@
+ 		defer = false;
+ 	}
+ 
++#if defined(OSSYS_SCRIPTS)
++	/* A script made by a script runs as soon as it is here, never
++	 * holding the parser up; or, its async set false, in order with
++	 * others like it. */
++	(void)dom_html_script_element_get_flags((dom_html_script_element *)node, &flags);
++	if ((flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED) == 0) {
++		ordered = !async && (flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING) == 0;
++		async = true;
++		defer = false;
++	}
++#endif
++
+ 	if (async) {
+ 		/* asyncronous script */
+ 		script_type = HTML_SCRIPT_ASYNC;
+@@ -456,13 +587,16 @@
+ 		}
+ 	}
+ 
+-	nscript = html_process_new_script(c, mimetype, script_type);
++	nscript = html_process_new_script(c, mimetype, script_type, node);
+ 	if (nscript == NULL) {
+ 		nsurl_unref(joined);
+ 		content_broadcast_error(&c->base, NSERROR_NOMEM, NULL);
+ 		return DOM_HUBBUB_NOMEM;
+ 	}
+ 
++	nscript->ordered = ordered;
++	nscript->external = true;
++
+ 	/* set up child fetch encoding and quirks */
+ 	child.charset = c->encoding;
+ 	child.quirks = c->base.quirks;
+@@ -525,7 +659,7 @@
+ 		return DOM_HUBBUB_OK; /* no contents, skip */
+ 	}
+ 
+-	nscript = html_process_new_script(c, mimetype, HTML_SCRIPT_INLINE);
++	nscript = html_process_new_script(c, mimetype, HTML_SCRIPT_INLINE, node);
+ 	if (nscript == NULL) {
+ 		dom_string_unref(script);
+ 
+@@ -547,15 +681,114 @@
+ 	lwc_string_unref(lwcmimetype);
+ 
+ 	if (script_handler != NULL) {
+-		script_handler(c->jsthread,
+-			       (const uint8_t *)dom_string_data(script),
+-			       dom_string_byte_length(script),
+-			       "?inline script?");
++		run_classic(c, script_handler, node,
++			    (const uint8_t *)dom_string_data(script),
++			    dom_string_byte_length(script),
++			    "?inline script?");
+ 	}
+ 	return DOM_HUBBUB_OK;
+ }
+ 
+ 
++#if defined(OSSYS_SCRIPTS)
++enum { SCRIPT_KIND_OTHER, SCRIPT_KIND_EMPTY, SCRIPT_KIND_MODULE, SCRIPT_KIND_IMPORTMAP };
++
++/* What a script's type says it is (OSSys). */
++static int script_kind(dom_string *type)
++{
++	const char *t = dom_string_data(type);
++	size_t l = dom_string_byte_length(type);
++	while (l > 0 && (*t == ' ' || *t == '\t' || *t == '\n' || *t == '\r' || *t == '\f')) { t++; l--; }
++	while (l > 0 && (t[l - 1] == ' ' || t[l - 1] == '\t' || t[l - 1] == '\n' || t[l - 1] == '\r' || t[l - 1] == '\f')) l--;
++	if (l == 0)
++		return SCRIPT_KIND_EMPTY;
++	if (l == 6 && strncasecmp(t, "module", 6) == 0)
++		return SCRIPT_KIND_MODULE;
++	if (l == 9 && strncasecmp(t, "importmap", 9) == 0)
++		return SCRIPT_KIND_IMPORTMAP;
++	return SCRIPT_KIND_OTHER;
++}
++
++/* A module script's graph is complete (or could not be): it runs in its
++ * place among the scripts, as an async or defer script would. */
++static void module_ready(html_content *c)
++{
++	c->base.active--;
++	NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
++	/* (As for an async script: the conversion is begun, or finished, when
++	 * nothing more is being fetched.) */
++	if (html_can_begin_conversion(c)) {
++		html_begin_conversion(c);
++	} else if (c->conversion_begun) {
++		html_script_exec(c, false);
++	}
++}
++
++/**
++ * process a module script (OSSys): its graph is fetched, then it runs after
++ * the document is parsed, in order with the deferred scripts; if async, as
++ * soon as it is here; if made by a script, as soon as it is here, or in
++ * order with others like it if its async was set false.
++ */
++static dom_hubbub_error
++exec_module_script(html_content *c, dom_node *node, dom_string *mimetype, dom_string *src)
++{
++	struct html_script *nscript;
++	dom_html_script_element_flags flags = DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED;
++	bool async = false, ordered = false;
++	enum html_script_type type;
++	int id;
++
++	(void)dom_element_has_attribute(node, corestring_dom_async, &async);
++	(void)dom_html_script_element_get_flags((dom_html_script_element *)node, &flags);
++	if (async) {
++		type = HTML_SCRIPT_ASYNC;
++	} else if ((flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED) == 0) {
++		type = HTML_SCRIPT_ASYNC;
++		ordered = (flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING) == 0;
++	} else {
++		type = c->parse_completed ? HTML_SCRIPT_ASYNC : HTML_SCRIPT_DEFER;
++	}
++
++	nscript = html_process_new_script(c, mimetype, type, node);
++	if (nscript == NULL) {
++		content_broadcast_error(&c->base, NSERROR_NOMEM, NULL);
++		return DOM_HUBBUB_NOMEM;
++	}
++	nscript->data.handle = NULL;
++	nscript->ordered = ordered;
++	nscript->external = src != NULL;
++
++	if (src != NULL) {
++		nsurl *joined;
++		if (nsurl_join(c->base_url, dom_string_data(src), &joined) != NSERROR_OK) {
++			nscript->already_started = true;
++			return DOM_HUBBUB_OK;
++		}
++		id = ossys_module_script(c, nsurl_access(joined), NULL, 0, module_ready);
++		nsurl_unref(joined);
++	} else {
++		dom_string *text = NULL;
++		if (dom_node_get_text_content(node, &text) != DOM_NO_ERR || text == NULL) {
++			nscript->already_started = true;
++			return DOM_HUBBUB_OK;
++		}
++		id = ossys_module_script(c, NULL, dom_string_data(text), dom_string_byte_length(text), module_ready);
++		dom_string_unref(text);
++	}
++	/* (A script's array entry may have moved: find it again.) */
++	nscript = &c->scripts[c->scripts_count - 1];
++	if (id == 0) {
++		nscript->already_started = true;
++		return DOM_HUBBUB_OK;
++	}
++	nscript->module = id;
++	c->base.active++;
++	NSLOG(netsurf, INFO, "module script %d; %d fetches active", id, c->base.active);
++	return DOM_HUBBUB_OK;
++}
++#endif
++
+ /**
+  * process script node parser callback
+  *
+@@ -588,18 +821,65 @@
+ 	NSLOG(netsurf, INFO, "content %p parser %p node %p", c, c->parser,
+ 	      node);
+ 
++#if defined(OSSYS_SCRIPTS)
++	/* A script runs once: not again when its element is moved. */
++	dom_html_script_element_flags flags = 0;
++	bool flagged = dom_html_script_element_get_flags(
++		(dom_html_script_element *)node, &flags) == DOM_NO_ERR;
++	if (flagged && (flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_ALREADY_STARTED))
++		return DOM_HUBBUB_OK;
++#endif
++
+ 	exc = dom_element_get_attribute(node, corestring_dom_type, &mimetype);
+ 	if (exc != DOM_NO_ERR || mimetype == NULL) {
+ 		mimetype = dom_string_ref(corestring_dom_text_javascript);
+ 	}
++#if defined(OSSYS_SCRIPTS)
++	/* (An empty type is JavaScript's.) */
++	if (script_kind(mimetype) == SCRIPT_KIND_EMPTY) {
++		dom_string_unref(mimetype);
++		mimetype = dom_string_ref(corestring_dom_text_javascript);
++	}
++#endif
+ 
+ 	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
+-	if (exc != DOM_NO_ERR || src == NULL) {
++	if (exc != DOM_NO_ERR)
++		src = NULL;
++#if defined(OSSYS_SCRIPTS)
++	bool started = true, nomodule = false;
++	int kind = script_kind(mimetype);
++	if (src == NULL && kind != SCRIPT_KIND_MODULE) {
++		/* (An empty inline script is not started: text may come.) */
++		dom_string *text = NULL;
++		if (dom_node_get_text_content(node, &text) != DOM_NO_ERR || text == NULL ||
++		    dom_string_byte_length(text) == 0)
++			started = false;
++		if (text != NULL)
++			dom_string_unref(text);
++	}
++	if (flagged && started)
++		dom_html_script_element_set_flags((dom_html_script_element *)node,
++			flags | DOM_HTML_SCRIPT_ELEMENT_FLAG_ALREADY_STARTED);
++	(void)dom_element_has_attribute(node, corestring_dom_nomodule, &nomodule);
++	if (kind == SCRIPT_KIND_MODULE) {
++		err = exec_module_script(c, node, mimetype, src);
++	} else if (kind == SCRIPT_KIND_IMPORTMAP) {
++		dom_string *text = NULL;
++		if (src == NULL && dom_node_get_text_content(node, &text) == DOM_NO_ERR && text != NULL) {
++			ossys_module_importmap(c, dom_string_data(text), dom_string_byte_length(text));
++			dom_string_unref(text);
++		}
++	} else if (nomodule) {
++		/* (For browsers without modules: NetSurf has them.) */
++	} else
++#endif
++	if (src == NULL) {
+ 		err = exec_inline_script(c, node, mimetype);
+ 	} else {
+ 		err = exec_src_script(c, node, mimetype, src);
+-		dom_string_unref(src);
+ 	}
++	if (src != NULL)
++		dom_string_unref(src);
+ 
+ 	dom_string_unref(mimetype);
+ 
+@@ -640,6 +920,14 @@
+ 		if (html->scripts[i].mimetype != NULL) {
+ 			dom_string_unref(html->scripts[i].mimetype);
+ 		}
++		if (html->scripts[i].node != NULL) {
++			dom_node_unref(html->scripts[i].node);
++		}
++#if defined(OSSYS_SCRIPTS)
++		if (html->scripts[i].module != 0) {
++			ossys_module_forget(html, html->scripts[i].module);
++		}
++#endif
+ 
+ 		switch (html->scripts[i].type) {
+ 		case HTML_SCRIPT_INLINE:
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -277,6 +277,7 @@
+ CORESTRING_DOM_STRING(mousewheel);
+ CORESTRING_DOM_STRING(name);
+ CORESTRING_DOM_STRING(nohref);
++CORESTRING_DOM_STRING(nomodule);
+ CORESTRING_DOM_STRING(noresize);
+ CORESTRING_DOM_STRING(nowrap);
+ CORESTRING_DOM_STRING(offline);

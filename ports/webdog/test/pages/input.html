@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html><head><title>Input</title><script src="check.js"></script>
+<style>
+body { margin: 0; font: 14px sans-serif; }
+#box, #box2, #lnk, #done { position: absolute; display: block; }
+#box { left: 20px; top: 20px; width: 200px; height: 80px; background: #3070f0; }
+#box2 { left: 240px; top: 20px; width: 120px; height: 80px; background: #20b040; }
+#cb1, #cb2, #t1, #t2 { position: absolute; margin: 0; }
+#cb1 { left: 20px; top: 120px; width: 20px; height: 20px; }
+#cb2 { left: 60px; top: 120px; width: 20px; height: 20px; }
+#t1 { left: 20px; top: 160px; width: 200px; height: 24px; }
+#t2 { left: 240px; top: 160px; width: 120px; height: 24px; }
+#lnk { left: 20px; top: 210px; width: 100px; height: 20px; background: #f0e060; }
+#done { left: 20px; top: 250px; width: 100px; height: 30px; background: #e04040; }
+</style></head>
+<body>
+<div id="box"></div><div id="box2"></div>
+<input type="checkbox" id="cb1"><input type="checkbox" id="cb2">
+<input type="text" id="t1" value=""><input type="text" id="t2" value="">
+<a id="lnk" href="#navigated">link</a>
+<div id="done"></div>
+<div id="echo" style="position: absolute; left: 400px; top: 160px">-</div>
+<script>
+// The runner (../run.ts) moves the pointer, clicks and types at the places above (under NetSurf's toolbar),
+// once this page says input.ready; a click on #done ends it, and the checks are made from what was heard.
+var log = [];
+function note(e) {
+  var t = e.target && e.target.id ? e.target.id : (e.target === window ? "window" : e.target && e.target.nodeName);
+  log.push({ type: e.type, on: t, at: e.currentTarget && e.currentTarget.id ? e.currentTarget.id : (e.currentTarget === window ? "window" : ""), e: e,
+    v: e.target && "value" in e.target ? e.target.value : null, checked: e.target && e.target.checked });
+}
+var box = document.getElementById("box");
+["pointermove", "mousemove", "mouseover", "mouseenter", "mouseout", "mouseleave", "pointerdown", "mousedown", "pointerup", "mouseup", "click", "contextmenu"].forEach(function (type) {
+  box.addEventListener(type, note);
+});
+document.getElementById("box2").addEventListener("dblclick", note);
+document.getElementById("box2").addEventListener("click", note);
+var cb1 = document.getElementById("cb1"), cb2 = document.getElementById("cb2");
+["click", "input", "change"].forEach(function (type) { cb1.addEventListener(type, note); cb2.addEventListener(type, note); });
+cb2.addEventListener("click", function (e) { e.preventDefault(); });
+var t1 = document.getElementById("t1"), t2 = document.getElementById("t2");
+["focus", "blur", "keydown", "keypress", "keyup", "input", "change"].forEach(function (type) { t1.addEventListener(type, note); });
+["keydown", "input"].forEach(function (type) { t2.addEventListener(type, note); });
+// (What is typed is shown elsewhere as it is typed: the page changes under the field, which keeps the keyboard.)
+t1.addEventListener("input", function () { document.getElementById("echo").textContent = t1.value; });
+t2.addEventListener("keydown", function (e) { e.preventDefault(); });
+var focusedSeen = null;
+t1.addEventListener("focus", function () { focusedSeen = document.activeElement; });
+window.addEventListener("keydown", note);
+document.getElementById("lnk").addEventListener("click", function (e) { note(e); e.preventDefault(); });
+document.getElementById("done").addEventListener("click", function () { setTimeout(report, 400); });
+
+function of(type, on) { return log.filter(function (x) { return x.type === type && (!on || x.on === on) && x.at !== "window"; }); }
+function order(on, types) { return log.filter(function (x) { return x.on === on && x.at !== "window" && types.indexOf(x.type) >= 0; }).map(function (x) { return x.type; }).join(","); }
+function report() {
+  var move = of("mousemove", "box")[0], pmove = of("pointermove", "box")[0];
+  T("input.move", function () { return (move && move.e instanceof MouseEvent && pmove.e instanceof PointerEvent && pmove.e.pointerType === "mouse" && move.e.clientX === 100 && move.e.clientY === 50 && move.e.pageY === 50 && move.e.isTrusted === true) || JSON.stringify(move && [move.e.clientX, move.e.clientY, move.e.constructor.name]); });
+  T("input.over-enter", function () { var o = order("box", ["mouseover", "mouseenter"]); return o.indexOf("mouseover,mouseenter") === 0 || o; });
+  T("input.down-up-click", function () { var o = order("box", ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]); return o.indexOf("pointerdown,mousedown,pointerup,mouseup,click") === 0 || o; });
+  T("input.buttons", function () { var d = of("mousedown", "box")[0].e, u = of("mouseup", "box")[0].e, c = of("click", "box")[0].e; return (d.button === 0 && d.buttons === 1 && u.buttons === 0 && c.detail === 1 && d.clientX === 150) || [d.button, d.buttons, u.buttons, c.detail, d.clientX].join(); });
+  T("input.modifiers", function () { var c = of("click", "box")[0].e; return (c.shiftKey === true && c.ctrlKey === false && c.getModifierState("Shift") === true) || [c.shiftKey, c.ctrlKey].join(); });
+  T("input.dblclick", function () { var d = of("dblclick", "box2"); return (d.length === 1 && d[0].e.detail === 2 && of("click", "box2").length === 2) || d.length + " dblclick, " + of("click", "box2").length + " clicks"; });
+  T("input.contextmenu", function () { var c = of("contextmenu", "box")[0]; return (c && c.e.button === 2) || (c ? c.e.button : "none"); });
+  T("input.mouseout-leave", function () { var o = order("box", ["mouseout", "mouseleave"]); return o.indexOf("mouseout,mouseleave") === 0 || o; });
+  T("input.checkbox", function () { return (order("cb1", ["click", "input", "change"]) === "click,input,change" && cb1.checked === true && of("change", "cb1")[0].checked === true) || order("cb1", ["click", "input", "change"]) + " " + cb1.checked; });
+  T("input.checkbox-prevented", function () { return (cb2.checked === false && of("change", "cb2").length === 0) || cb2.checked + " " + order("cb2", ["click", "input", "change"]); });
+  T("input.focus", function () { return (of("focus", "t1").length === 1 && focusedSeen === t1) || of("focus", "t1").length + " " + (focusedSeen && focusedSeen.id); });
+  T("input.keydown", function () { var k = of("keydown", "t1")[0]; return (k && k.e instanceof KeyboardEvent && k.e.key === "h" && k.e.code === "KeyH" && k.e.keyCode === 72 && k.e.repeat === false) || (k && [k.e.key, k.e.code, k.e.keyCode].join()); });
+  T("input.keypress", function () { var k = of("keypress", "t1")[0]; return (k && k.e.key === "h" && k.e.charCode === 104 && k.e.which === 104) || (k && [k.e.key, k.e.charCode].join()); });
+  T("input.keyup", function () { var k = of("keyup", "t1")[0]; return (k && k.e.key === "h" && k.e.code === "KeyH") || (k && [k.e.key, k.e.code].join()); });
+  T("input.key-order", function () { var o = order("t1", ["keydown", "keypress", "input", "keyup"]); return o.indexOf("keydown,keypress,input,keyup") === 0 || o; });
+  T("input.input-event", function () { var i = of("input", "t1"); return (i.length === 3 && i[0].e instanceof InputEvent && i[0].e.inputType === "insertText" && i[0].e.data === "h" && i[0].v === "h" && i[1].v === "hi" && i[2].e.inputType === "deleteContentBackward" && t1.value === "h") || i.map(function (x) { return x.e.inputType + ":" + x.e.data + ":" + x.v; }).join(); });
+  T("input.typing-kept", function () { return (document.getElementById("echo").textContent === "h" && t1.value === "h") || document.getElementById("echo").textContent + " " + t1.value; });
+  T("input.change-on-blur", function () { var c = of("change", "t1"); return (c.length === 1 && c[0].v === "h" && order("t1", ["change", "blur"]) === "change,blur") || c.length + " " + order("t1", ["change", "blur"]); });
+  T("input.window-listener", function () { var w = log.filter(function (x) { return x.at === "window" && x.type === "keydown" && x.on === "t1"; }); return w.length === 3 || w.length; });
+  T("input.key-prevented", function () { return (t2.value === "" && of("keydown", "t2").length === 1 && of("input", "t2").length === 0) || JSON.stringify(t2.value) + " " + of("keydown", "t2").length; });
+  T("input.link-prevented", function () { return (location.hash === "" && of("click", "lnk").length === 1) || location.hash; });
+}
+R("input.ready", true);
+</script>
+</body></html>

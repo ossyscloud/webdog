@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html><head><title>Storage and history</title><script src="check.js"></script></head>
+<body><h1>localStorage and history</h1>
+<script>
+T("storage.exists", function () { return typeof localStorage === "object" && localStorage !== null; });
+T("storage.set-get", function () { localStorage.setItem("k", "v1"); localStorage.other = "o"; return localStorage.getItem("k") === "v1" && localStorage.getItem("other") === "o"; });
+T("storage.length-key-remove", function () { localStorage.removeItem("other"); return localStorage.length === 1 && localStorage.key(0) === "k" && localStorage.getItem("nope") === null; });
+T("storage.sessionStorage", function () { sessionStorage.setItem("s", "1"); return sessionStorage.getItem("s") === "1"; });
+T("history.exists", function () { return typeof history === "object" && typeof history.pushState === "function"; });
+T("history.pushState", function () {
+  var before = history.length;
+  history.pushState({ page: 2 }, "", "?page=2");
+  return location.search === "?page=2" && history.state.page === 2 && history.length === before + 1;
+});
+T("history.replaceState", function () { history.replaceState({ page: 3 }, "", "?page=3"); return location.search === "?page=3" && history.state.page === 3; });
+window.addEventListener("popstate", function (e) { R("history.popstate", location.search === "?page=3" && history.state.page === 3, "at " + location.search); });
+try { history.pushState({ page: 4 }, "", "?page=4"); history.back(); } catch (e) { R("history.popstate", false, "threw " + e); }
+// The value written above, read by the next page in the same session (storage2.html).
+setTimeout(function () { try { localStorage.setItem("across", "kept"); } catch (e) {} location.href = "storage2.html"; }, 400);
+</script>
+</body></html>

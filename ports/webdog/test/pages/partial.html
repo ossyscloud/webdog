@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html><head><title>Parts built again</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; font: 12px sans-serif; }
+.row { height: 30px; }
+#grow { display: inline-block; background: #e0e0e0; }
+#after-grow { display: inline-block; width: 20px; height: 10px; background: #c0c0c0; }
+.hid { display: none; }
+#toggle { width: 100px; height: 20px; background: #30b050; }
+#below-toggle { height: 10px; }
+.on + .sib { width: 200px; }
+.sib { width: 50px; height: 10px; background: #b0b0b0; }
+#g1.on ~ p.gen { width: 150px; }
+p.gen { width: 40px; height: 8px; margin: 0; background: #a0a0a0; }
+.e:empty { display: none; }
+.e { height: 12px; background: #a0c0e0; }
+[data-mode=wide] .child { width: 300px; }
+.child { width: 30px; height: 6px; background: #909090; }
+#colour { color: #102030; }
+#colour.red { color: #c01010; }
+#floaty { overflow: visible; }
+#flt { float: left; width: 50px; height: 20px; background: #d0d0d0; }
+#flt.tall { height: 120px; }
+#flex { display: flex; width: 400px; }
+#flex > div { height: 10px; background: #c8c8c8; }
+#fa { width: 50px; } #fa.wide { width: 150px; }
+#shrink { width: 200px; height: 100px; background: #d04010; }
+#shrink.small { width: 50px; height: 50px; }
+#mover { width: 60px; height: 40px; background: #2080d0; margin-left: 0; }
+#mover.right { margin-left: 300px; }
+#gone { width: 70px; height: 30px; background: #9050c0; }
+#shown2 { width: 100px; height: 20px; background: #30b050; display: none; }
+#shown2.show { display: block; }
+#pic { width: 80px; height: 40px; }
+#trans { width: 40px; height: 10px; background: #102030; transition: background-color 200ms linear; }
+#trans.lit { background: #f0f0f0; }
+#tbl td { padding: 0; }
+#formbox input { width: 60px; } #formbox.wide input { width: 200px; }
+</style></head>
+<body>
+<!-- Changes made after load, each touching a part of the page; the box tree is built again only where they
+     are (html/restyle.c), and what they show must be as if it had been built again whole. -->
+<div id="pics"></div>
+<div id="shrink"></div>
+<div id="mover"></div>
+<div id="gone"></div>
+<div id="shown2"></div>
+<div class="row"><span id="grow">a</span><span id="after-grow"></span></div>
+<div id="toggle"></div><div id="below-toggle"></div>
+<div><div id="s1"></div><div class="sib" id="s2"></div></div>
+<div><div id="g1"></div><div></div><p class="gen" id="g2"></p></div>
+<div class="e" id="e1"></div><div id="after-e" style="height: 5px"></div>
+<div id="anc"><div><div class="child" id="ch"></div></div></div>
+<div id="colour"><span id="colour-in">text</span></div>
+<div id="floaty"><div id="flt"></div></div><div id="beside-float" style="height: 10px">beside</div>
+<div id="flex"><div id="fa"></div><div id="fb" style="width: 50px"></div></div>
+<div id="from"><div id="moved" style="width: 33px; height: 7px; background: #909090"></div></div><div id="to"></div>
+<ol id="list"><li>one</li><li>two</li></ol>
+<div id="many"></div>
+<div id="detached-into"></div>
+<div id="inner-twice"><div id="inner-a"><div id="inner-b" style="height: 4px"></div></div></div>
+<div id="formbox"><input id="field" type="text" value="kept"></div>
+<table id="tbl"><tr><td id="cell">x</td><td id="cell2">y</td></tr></table>
+<div id="trans"></div>
+<script>
+function $(id) { return document.getElementById(id); }
+function r(id) { return $(id).getBoundingClientRect(); }
+var transRun = false;
+$("trans").addEventListener("transitionrun", function () { transRun = true; });
+window.addEventListener("load", function () { setTimeout(function () {
+  // (each check changes the page, then asks where things are: the layout is brought up to date at once)
+  T("partial.text-grows", function () {
+    var w0 = $("grow").offsetWidth, x0 = r("after-grow").left;
+    $("grow").textContent = "aaaaaaaaaaaaaaaaaaaa";
+    var w1 = $("grow").offsetWidth, x1 = r("after-grow").left;
+    return (w1 > w0 + 40 && x1 > x0 + 40) || [w0, w1, x0, x1].join(",");
+  });
+  T("partial.hidden-then-shown", function () {
+    var y0 = r("below-toggle").top;
+    $("toggle").className = "hid";
+    var y1 = r("below-toggle").top, h1 = $("toggle").offsetHeight;
+    $("toggle").className = "";
+    var y2 = r("below-toggle").top;
+    return (y1 === y0 - 20 && h1 === 0 && y2 === y0) || [y0, y1, h1, y2].join(",");
+  });
+  T("partial.next-sibling", function () {
+    var w0 = $("s2").offsetWidth;
+    $("s1").className = "on";
+    var w1 = $("s2").offsetWidth;
+    return (w0 === 50 && w1 === 200) || w0 + "," + w1;
+  });
+  T("partial.later-sibling", function () {
+    var w0 = $("g2").offsetWidth;
+    $("g1").className = "on";
+    var w1 = $("g2").offsetWidth;
+    return (w0 === 40 && w1 === 150) || w0 + "," + w1;
+  });
+  T("partial.empty", function () {
+    var h0 = $("e1").offsetHeight;
+    $("e1").textContent = "now";
+    var h1 = $("e1").offsetHeight;
+    $("e1").textContent = "";
+    var h2 = $("e1").offsetHeight;
+    return (h0 === 0 && h1 === 12 && h2 === 0) || [h0, h1, h2].join(",");
+  });
+  T("partial.ancestor-attribute", function () {
+    var w0 = $("ch").offsetWidth;
+    $("anc").setAttribute("data-mode", "wide");
+    var w1 = $("ch").offsetWidth;
+    return (w0 === 30 && w1 === 300) || w0 + "," + w1;
+  });
+  T("partial.inherited", function () {
+    $("colour").className = "red";
+    var c = getComputedStyle($("colour-in")).color;
+    return /192, 16, 16|c01010/i.test(c) || c;
+  });
+  T("partial.float-pushes", function () {
+    var y0 = r("beside-float").top;
+    $("flt").className = "tall";
+    var y1 = r("beside-float").top;
+    // (the float outgrows its part: the block after it is beside it still, its line moved down past it if needed)
+    return r("flt").height === 120 && y1 >= y0 || [r("flt").height, y0, y1].join(",");
+  });
+  T("partial.flex-sibling", function () {
+    var x0 = r("fb").left;
+    $("fa").className = "wide";
+    var x1 = r("fb").left;
+    return x1 === x0 + 100 || x0 + "," + x1;
+  });
+  T("partial.moved", function () {
+    $("to").appendChild($("moved"));
+    return ($("from").offsetHeight === 0 && $("to").offsetHeight === 7) || $("from").offsetHeight + "," + $("to").offsetHeight;
+  });
+  T("partial.list-item-added", function () {
+    var li = document.createElement("li"); li.textContent = "zero";
+    var h0 = $("list").offsetHeight;
+    $("list").insertBefore(li, $("list").firstChild);
+    var h1 = $("list").offsetHeight;
+    return (h1 > h0 && li.offsetTop < $("list").children[1].offsetTop) || h0 + "," + h1;
+  });
+  T("partial.many-at-once", function () {
+    // (more changes than are noted one by one: the whole tree is built again)
+    for (var i = 0; i < 60; i++) { var d = document.createElement("div"); d.style.height = "1px"; $("many").appendChild(d); $("many").setAttribute("data-n", String(i)); document.body.setAttribute("data-k" + (i % 40), "x"); }
+    return $("many").offsetHeight === 60 || $("many").offsetHeight;
+  });
+  T("partial.detached-built", function () {
+    var top = document.createElement("div");
+    for (var i = 0; i < 50; i++) { var c = document.createElement("div"); c.style.height = "2px"; top.appendChild(c); c.className = "c" + i; }
+    $("detached-into").appendChild(top);
+    return $("detached-into").offsetHeight === 100 || $("detached-into").offsetHeight;
+  });
+  T("partial.nested-changes", function () {
+    $("inner-b").style.height = "9px";
+    $("inner-a").style.paddingTop = "3px";
+    $("inner-twice").style.paddingTop = "2px";
+    return $("inner-twice").offsetHeight === 14 || $("inner-twice").offsetHeight;
+  });
+  T("partial.form-control", function () {
+    var w0 = $("field").offsetWidth;
+    $("field").value = "typed";
+    $("formbox").className = "wide";
+    var w1 = $("field").offsetWidth;
+    return (w1 === w0 + 140 && $("field").value === "typed") || w0 + "," + w1 + "," + $("field").value;
+  });
+  T("partial.table-cell", function () {
+    var x0 = r("cell2").left;
+    $("cell").textContent = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    var x1 = r("cell2").left;
+    return x1 > x0 + 50 || x0 + "," + x1;
+  });
+  // (and changes left for the page to show by itself, judged by the runner's look at the window: a picture in a
+  // part built again drawn, a box shrunk and one moved with nothing left behind, one hidden, one shown)
+  var img = document.createElement("img"); img.id = "pic"; img.src = "/img/e0a020.png"; img.width = 80; img.height = 40;
+  $("pics").appendChild(img);
+  $("trans").className = "lit";
+  setTimeout(function () {
+    T("partial.transition-ran", function () { return transRun; });
+    $("shrink").className = "small";
+    setTimeout(function () {
+      $("mover").className = "right";
+      $("gone").style.display = "none";
+      $("shown2").className = "show";
+      $("pics").style.paddingLeft = "10px";
+      setTimeout(function () { R("partial.done", true); }, 500);
+    }, 200);
+  }, 300);
+}, 100); });
+</script>
+</body></html>

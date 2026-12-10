@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html><head><script src="check.js"></script></head>
+<body style="margin: 0">
+<script>
+// A frame of frames.html, which one by its query: its colour, and what it reports.
+var key = (location.search || "").replace("?", "");
+document.body.style.background = { keep: "#2050e0", gone: "#e02050", added: "#20c040" }[key] || "#000000";
+window.addEventListener("load", function () {
+  var n = Number(localStorage.getItem("loads." + key) || 0) + 1;
+  localStorage.setItem("loads." + key, String(n));
+  if (key === "keep") {
+    // Loaded again (the page around it changed): a second load says so at once.
+    var state = { at: Date.now() };
+    if (n > 1) R("frames.not-reloaded", false, "loaded " + n + " times");
+    setTimeout(function () { R("frames.not-reloaded", n === 1 && !!state.at, "loaded " + n + " times"); }, 3000);
+  } else if (key === "added") {
+    R("frames.added-loaded", n === 1, "loaded " + n + " times");
+  } else if (key === "gone") {
+    setTimeout(function () { R("frames.removed-closed", false, "the removed frame's script still runs"); }, 3000);
+  }
+});
+</script>
+</body></html>

@@ -1,0 +1,69 @@
+ELinks 0.20.0 on GnuTLS, for OSSys (components/webdog/ports/elinks/build.sh). GPL-2.0-only, as ELinks.
+
+  - meson.build: GnuTLS alone, without libgcrypt, which ELinks wants only for gcry_create_nonce
+    (ssl.c: gnutls_rnd(GNUTLS_RND_NONCE) from GnuTLS's own <gnutls/crypto.h> in its place, and
+    <stdlib.h>, for getenv, which <gcrypt.h> had brought in).
+  - ssl.c: connection.ssl.cert_verify on by default, as it is in ELinks's OpenSSL build (upstream's
+    GnuTLS build has it off); with trusted_ca_file unset (its default), GnuTLS's system trust is used.
+  - socket.c: the handshake loop returns GNUTLS_E_AGAIN and GNUTLS_E_INTERRUPTED to its caller, which
+    waits for the socket (upstream retried them at once, spinning until the server answered).
+
+--- a/meson.build
++++ b/meson.build
+@@ -472,9 +472,7 @@
+     conf_data.set('CONFIG_GNUTLS', false)
+ elif conf_data.get('CONFIG_GNUTLS')
+     gnutlsdeps = dependency('gnutls', static: st)
+-    libgcryptdeps = dependency('libgcrypt', static: st)
+     deps += gnutlsdeps
+-    deps += libgcryptdeps
+ endif
+ 
+ if conf_data.get('CONFIG_GSSAPI')
+--- a/src/network/ssl/socket.c
++++ b/src/network/ssl/socket.c
+@@ -414,7 +414,8 @@
+ 
+ 	do {
+ 		ret = gnutls_handshake(*(ssl_t *)socket->ssl);
+-	} while (ret < 0 && !gnutls_error_is_fatal(ret));
++	} while (ret < 0 && ret != GNUTLS_E_AGAIN && ret != GNUTLS_E_INTERRUPTED
++		 && !gnutls_error_is_fatal(ret));
+ 
+ 	return ret;
+ }
+--- a/src/network/ssl/ssl.c
++++ b/src/network/ssl/ssl.c
+@@ -12,8 +12,9 @@
+ #include <nss_compat_ossl/nss_compat_ossl.h>
+ #define USE_OPENSSL
+ #elif defined(CONFIG_GNUTLS)
+-#include <gcrypt.h>
++#include <stdlib.h>
+ #include <gnutls/gnutls.h>
++#include <gnutls/crypto.h>
+ #include <gnutls/x509.h>
+ #else
+ #error "Huh?! You have SSL enabled, but not OPENSSL nor GNUTLS!! And then you want exactly *what* from me?"
+@@ -349,9 +349,9 @@
+ 
+ static union option_info gnutls_options[] = {
+ 	INIT_OPT_BOOL("connection.ssl", N_("Verify certificates"),
+-		"cert_verify", OPT_ZERO, 0,
+-		N_("Verify the peer's SSL certificate.  If you enable "
+-		"this, set also \"Trusted CA file\".")),
++		"cert_verify", OPT_ZERO, 1,
++		N_("Verify the peer's SSL certificate against the trusted "
++		"CA file, or the system's trust store if that is unset.")),
+ #ifdef CONFIG_GEMINI
+ 	INIT_OPT_BOOL("connection.ssl", N_("Verify certificates for gemini protocol"),
+ 		"gemini_cert_verify", OPT_ZERO, 1,
+@@ -617,7 +617,7 @@
+ 	RAND_pseudo_bytes(buf, size);
+ #endif
+ #elif defined(CONFIG_GNUTLS)
+-	gcry_create_nonce(buf, size);
++	gnutls_rnd(GNUTLS_RND_NONCE, buf, size);
+ #else
+ # error unsupported SSL library
+ #endif

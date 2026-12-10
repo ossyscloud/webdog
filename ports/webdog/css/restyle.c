@@ -1,0 +1,1366 @@
+/*
+ * Copyright 2026 The OSSys authors
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ *
+ * NetSurf is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/**
+ * \file
+ * Building again only the part of the box tree a DOM change touches (OSSys):
+ * see restyle.h.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include <dom/dom.h>
+#include <libcss/libcss.h>
+#include <nsutils/time.h>
+
+#include "utils/corestrings.h"
+#include "utils/log.h"
+#include "utils/talloc.h"
+#include "netsurf/content.h"
+#include "content/hlcache.h"
+#include "content/content_protected.h"
+#include "desktop/selection.h"
+#include "css/select.h"
+#include "html/private.h"
+#include "html/box.h"
+#include "html/box_construct.h"
+#include "html/box_normalise.h"
+#include "html/box_manipulate.h"
+#include "html/object.h"
+#include "html/anim.h"
+#include "html/shadow.h"
+#include "html/restyle.h"
+#include "html/box_inspect.h"
+#include "html/transform.h"
+#include "html/webinput.h"
+#include "html/form_internal.h"
+#include "css/utils.h"
+
+/** Changes noted before the whole tree is built instead. */
+#define RESTYLE_NOTES 32
+/** Elements a part may hold (with what is under them) before the whole
+ * tree is built instead: a part is built at once, the whole tree a few
+ * elements at a time, between which the browser goes on answering. */
+#define RESTYLE_MOST_ELEMENTS 1500
+
+struct restyle_note {
+	dom_node *node;		/**< the element (referenced) */
+	bool own;		/**< its own style may change */
+	bool siblings;		/**< its following siblings' styles may */
+};
+
+struct html_restyle {
+	bool whole;		/**< only the whole tree's building shows it */
+	unsigned n;
+	struct restyle_note notes[RESTYLE_NOTES];
+	/** the element whose attribute change was just noted (the
+	 * DOMSubtreeModified that follows it is the same change) */
+	dom_node *attr_target;
+	/** the style sheets' sibling dependencies, for deps_ctx */
+	bool deps_valid;
+	css_select_ctx *deps_ctx;
+	uint32_t deps_sheets;
+	uint32_t deps_flags;
+	lwc_string **deps_names;
+	uint8_t *deps_kinds;
+	unsigned deps_n, deps_cap;
+	/** the attribute names :has()'s selectors test, as DOM strings (the
+	 * first few; has_attrs_more if there are more) */
+	dom_string *has_attrs[16];
+	unsigned n_has_attrs;
+	bool has_attrs_more;
+	/** what the last part took (ms) */
+	unsigned took;
+};
+
+static bool in_document(dom_node *n);
+
+/* ---- the style sheets' sibling dependencies ------------------------------ */
+
+static void deps_clear(struct html_restyle *r)
+{
+	for (unsigned i = 0; i < r->deps_n; i++)
+		lwc_string_unref(r->deps_names[i]);
+	for (unsigned i = 0; i < r->n_has_attrs; i++)
+		dom_string_unref(r->has_attrs[i]);
+	r->n_has_attrs = 0;
+	r->has_attrs_more = false;
+	r->deps_n = 0;
+	r->deps_flags = 0;
+	r->deps_valid = false;
+}
+
+static void deps_name(void *pw, css_sibling_dep_kind kind, lwc_string *name)
+{
+	struct html_restyle *r = pw;
+	bool match;
+
+	/* A pseudo-class, by what NetSurf matches it by (css/select.c): :link
+	 * and :visited by an element's href; :hover, :active, :focus, :target,
+	 * :enabled, :disabled, :checked and :lang never match, and :defined
+	 * changes only as a custom element is made (the whole tree is built
+	 * again then); any other, by anything. */
+	if (kind == CSS_SIBLING_DEP_PSEUDO || kind == CSS_SIBLING_DEP_HAS_PSEUDO) {
+		static const char *const never[] = { "hover", "active", "focus",
+			"target", "enabled", "disabled", "checked", "lang",
+			"left", "right", "first", "defined", NULL };
+		const char *s = lwc_string_data(name);
+		size_t len = lwc_string_length(name);
+		bool has = kind == CSS_SIBLING_DEP_HAS_PSEUDO;
+		for (int k = 0; never[k] != NULL; k++)
+			if (strlen(never[k]) == len &&
+					strncasecmp(never[k], s, len) == 0)
+				return;
+		if ((len == 4 && strncasecmp(s, "link", 4) == 0) ||
+				(len == 7 && strncasecmp(s, "visited", 7) == 0)) {
+			lwc_string *href = NULL;
+			if (lwc_intern_string("href", 4, &href) == lwc_error_ok) {
+				deps_name(pw, has ? CSS_SIBLING_DEP_HAS_ATTRIBUTE :
+						CSS_SIBLING_DEP_ATTRIBUTE, href);
+				lwc_string_unref(href);
+				return;
+			}
+		}
+		r->deps_flags |= has ? CSS_SIBLING_DEP_HAS_ANY :
+				CSS_SIBLING_DEP_ANY;
+		return;
+	}
+	for (unsigned i = 0; i < r->deps_n; i++)
+		if (r->deps_kinds[i] == kind && lwc_string_caseless_isequal(
+				r->deps_names[i], name, &match) == lwc_error_ok &&
+				match)
+			return;
+	if (r->deps_n == r->deps_cap) {
+		unsigned cap = r->deps_cap == 0 ? 32 : r->deps_cap * 2;
+		lwc_string **names = realloc(r->deps_names, cap * sizeof *names);
+		uint8_t *kinds;
+		if (names == NULL) {
+			r->deps_flags |= CSS_SIBLING_DEP_ANY;
+			return;
+		}
+		r->deps_names = names;
+		kinds = realloc(r->deps_kinds, cap);
+		if (kinds == NULL) {
+			r->deps_flags |= CSS_SIBLING_DEP_ANY;
+			return;
+		}
+		r->deps_kinds = kinds;
+		r->deps_cap = cap;
+	}
+	r->deps_names[r->deps_n] = lwc_string_ref(name);
+	r->deps_kinds[r->deps_n] = kind;
+	r->deps_n++;
+	if (kind == CSS_SIBLING_DEP_HAS_ATTRIBUTE) {
+		dom_string *ds = NULL;
+		if (r->n_has_attrs < sizeof r->has_attrs / sizeof r->has_attrs[0] &&
+				dom_string_create_interned((const uint8_t *)
+				lwc_string_data(name), lwc_string_length(name),
+				&ds) == DOM_NO_ERR)
+			r->has_attrs[r->n_has_attrs++] = ds;
+		else
+			r->has_attrs_more = true;
+	}
+}
+
+/* The dependencies of the document's sheets (worked out again when its
+ * selection context or the number of its sheets changes). False if there
+ * is no context. */
+static bool deps_of(html_content *c, struct html_restyle *r)
+{
+	uint32_t count = 0;
+	if (c->select_ctx == NULL)
+		return false;
+	if (css_select_ctx_count_sheets(c->select_ctx, &count) != CSS_OK)
+		return false;
+	if (r->deps_valid && r->deps_ctx == c->select_ctx &&
+			r->deps_sheets == count)
+		return true;
+	deps_clear(r);
+	for (uint32_t i = 0; i < count; i++) {
+		const css_stylesheet *sheet = NULL;
+		if (css_select_ctx_get_sheet(c->select_ctx, i, &sheet) ==
+				CSS_OK && sheet != NULL)
+			css_stylesheet_sibling_dependencies(sheet,
+					&r->deps_flags, deps_name, r);
+	}
+	r->deps_ctx = c->select_ctx;
+	r->deps_sheets = count;
+	r->deps_valid = true;
+	return true;
+}
+
+static bool deps_has(struct html_restyle *r, css_sibling_dep_kind kind,
+		const char *s, size_t len)
+{
+	if (len == 0)
+		return false;
+	for (unsigned i = 0; i < r->deps_n; i++)
+		if (r->deps_kinds[i] == kind &&
+				lwc_string_length(r->deps_names[i]) == len &&
+				strncasecmp(lwc_string_data(r->deps_names[i]),
+						s, len) == 0)
+			return true;
+	return false;
+}
+
+/* Whether a word is among the space-separated words of a list. */
+static bool word_in(const char *w, size_t wl, const char *list, size_t ll)
+{
+	size_t i = 0;
+	while (i < ll) {
+		size_t j;
+		while (i < ll && (list[i] == ' ' || list[i] == '\t' ||
+				list[i] == '\n' || list[i] == '\r' ||
+				list[i] == '\f'))
+			i++;
+		j = i;
+		while (j < ll && list[j] != ' ' && list[j] != '\t' &&
+				list[j] != '\n' && list[j] != '\r' &&
+				list[j] != '\f')
+			j++;
+		if (j - i == wl && memcmp(list + i, w, wl) == 0)
+			return true;
+		i = j;
+	}
+	return false;
+}
+
+/* Whether a class in a but not in b is one of a kind of the sheets'
+ * dependencies. */
+static bool classes_matter(struct html_restyle *r, css_sibling_dep_kind kind,
+		const char *a, size_t al, const char *b, size_t bl)
+{
+	size_t i = 0;
+	while (i < al) {
+		size_t j;
+		while (i < al && (a[i] == ' ' || a[i] == '\t' || a[i] == '\n' ||
+				a[i] == '\r' || a[i] == '\f'))
+			i++;
+		j = i;
+		while (j < al && a[j] != ' ' && a[j] != '\t' && a[j] != '\n' &&
+				a[j] != '\r' && a[j] != '\f')
+			j++;
+		if (j > i && !word_in(a + i, j - i, b, bl) &&
+				deps_has(r, kind, a + i, j - i))
+			return true;
+		i = j;
+	}
+	return false;
+}
+
+/* Whether an attribute change (a DOMAttrModified event) changes a class,
+ * an id or an attribute the sheets' dependencies name: those before a
+ * sibling combinator (has false: the element's following siblings' styles
+ * may change), or in :has()'s selectors (has true: what :has() matches may
+ * change). */
+static bool attr_matters(struct html_restyle *r, struct dom_event *evt,
+		bool has)
+{
+	dom_string *name = NULL, *prev = NULL, *now = NULL;
+	const char *p = "", *v = "";
+	size_t pl = 0, vl = 0;
+	bool matters;
+	css_sibling_dep_kind kclass = has ? CSS_SIBLING_DEP_HAS_CLASS :
+			CSS_SIBLING_DEP_CLASS;
+	css_sibling_dep_kind kid = has ? CSS_SIBLING_DEP_HAS_ID :
+			CSS_SIBLING_DEP_ID;
+	css_sibling_dep_kind kattr = has ? CSS_SIBLING_DEP_HAS_ATTRIBUTE :
+			CSS_SIBLING_DEP_ATTRIBUTE;
+
+	if (r->deps_flags & (has ? CSS_SIBLING_DEP_HAS_ANY :
+			CSS_SIBLING_DEP_ANY))
+		return true;
+	if (r->deps_n == 0)
+		return false;
+	if (dom_mutation_event_get_attr_name((dom_mutation_event *) evt,
+			&name) != DOM_NO_ERR || name == NULL)
+		return true;
+	dom_mutation_event_get_prev_value((dom_mutation_event *) evt, &prev);
+	dom_mutation_event_get_new_value((dom_mutation_event *) evt, &now);
+	if (prev != NULL) {
+		p = dom_string_data(prev);
+		pl = dom_string_byte_length(prev);
+	}
+	if (now != NULL) {
+		v = dom_string_data(now);
+		vl = dom_string_byte_length(now);
+	}
+	matters = deps_has(r, kattr, dom_string_data(name),
+			dom_string_byte_length(name));
+	if (!matters && dom_string_caseless_isequal(name, corestring_dom_class))
+		matters = classes_matter(r, kclass, p, pl, v, vl) ||
+				classes_matter(r, kclass, v, vl, p, pl);
+	else if (!matters && dom_string_caseless_isequal(name,
+			corestring_dom_id))
+		matters = deps_has(r, kid, p, pl) || deps_has(r, kid, v, vl);
+	dom_string_unref(name);
+	if (prev != NULL)
+		dom_string_unref(prev);
+	if (now != NULL)
+		dom_string_unref(now);
+	return matters;
+}
+
+/* ---- noting changes ------------------------------------------------------- */
+
+static struct html_restyle *restyle_of(html_content *c)
+{
+	if (c->restyle == NULL)
+		c->restyle = calloc(1, sizeof *c->restyle);
+	return c->restyle;
+}
+
+static void notes_clear(struct html_restyle *r)
+{
+	for (unsigned i = 0; i < r->n; i++)
+		dom_node_unref(r->notes[i].node);
+	r->n = 0;
+	r->attr_target = NULL;
+}
+
+/* exported interface documented in html/restyle.h */
+bool html_restyle_waiting(html_content *c)
+{
+	return c->restyle != NULL && (c->restyle->n > 0 || c->restyle->whole);
+}
+
+/* exported interface documented in html/restyle.h */
+void html_restyle_whole(html_content *c)
+{
+	struct html_restyle *r = restyle_of(c);
+	if (r != NULL) {
+		notes_clear(r);
+		r->whole = true;
+	}
+}
+
+/* exported interface documented in html/restyle.h */
+bool html_restyle_is_whole(html_content *c)
+{
+	return c->restyle == NULL || c->restyle->whole;
+}
+
+/* exported interface documented in html/restyle.h */
+bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
+{
+	struct html_restyle *r = restyle_of(c);
+	bool own, siblings;
+	dom_node_type type;
+
+	if (r == NULL)
+		return false;
+	if (r->whole)
+		return false;
+	/* (DOMSubtreeModified at the element whose attribute changed: the
+	 * same change, noted already) */
+	if (evt == NULL && node == r->attr_target) {
+		r->attr_target = NULL;
+		return true;
+	}
+	r->attr_target = evt != NULL ? node : NULL;
+	if (dom_node_get_node_type(node, &type) != DOM_NO_ERR) {
+		html_restyle_whole(c);
+		return false;
+	}
+	/* (a tree being made before it is put in the document: what it
+	 * changes is noted when it is put there) */
+	if (type == DOM_DOCUMENT_FRAGMENT_NODE)
+		return true;
+	if (type != DOM_ELEMENT_NODE || !deps_of(c, r) ||
+			(shadow_trees_exist && shadow_in_tree(node))) {
+		html_restyle_whole(c);
+		return false;
+	}
+	if (!in_document(node))
+		return true;
+	/* (:has(): what it matches may change, and with it any element's
+	 * style: the whole tree is built again; html_restyle_subtree for
+	 * elements put in or taken out) */
+	if ((r->deps_flags & CSS_SIBLING_DEP_HAS) &&
+			(evt != NULL ? attr_matters(r, evt, true) :
+			(r->deps_flags & CSS_SIBLING_DEP_HAS_STRUCTURE) != 0)) {
+		html_restyle_whole(c);
+		return false;
+	}
+	if (evt != NULL) {
+		own = true;
+		siblings = attr_matters(r, evt, false);
+	} else {
+		/* (its children changed: its own style only through :empty) */
+		own = (r->deps_flags & CSS_SIBLING_DEP_EMPTY_USED) != 0;
+		siblings = (r->deps_flags & CSS_SIBLING_DEP_EMPTY) != 0;
+	}
+	for (unsigned i = 0; i < r->n; i++) {
+		if (r->notes[i].node == node) {
+			r->notes[i].own |= own;
+			r->notes[i].siblings |= siblings;
+			return true;
+		}
+	}
+	if (r->n == RESTYLE_NOTES) {
+		html_restyle_whole(c);
+		return false;
+	}
+	r->notes[r->n].node = dom_node_ref(node);
+	r->notes[r->n].own = own;
+	r->notes[r->n].siblings = siblings;
+	r->n++;
+	return true;
+}
+
+/* Whether an element has a name, class, id or attribute :has()'s
+ * selectors test. */
+static bool element_matters_to_has(struct html_restyle *r, dom_node *e)
+{
+	dom_string *s = NULL;
+	lwc_string **classes = NULL;
+	uint32_t nclasses = 0;
+	bool matters = false;
+
+	if (dom_node_get_node_name(e, &s) == DOM_NO_ERR && s != NULL) {
+		matters = deps_has(r, CSS_SIBLING_DEP_HAS_ELEMENT,
+				dom_string_data(s), dom_string_byte_length(s));
+		dom_string_unref(s);
+	}
+	if (!matters && dom_element_get_classes((dom_element *) e, &classes,
+			&nclasses) == DOM_NO_ERR) {
+		for (uint32_t i = 0; i < nclasses; i++) {
+			if (!matters && deps_has(r, CSS_SIBLING_DEP_HAS_CLASS,
+					lwc_string_data(classes[i]),
+					lwc_string_length(classes[i])))
+				matters = true;
+			lwc_string_unref(classes[i]);
+		}
+		/* (the array is the element's own) */
+	}
+	s = NULL;
+	if (!matters && dom_element_get_attribute(e, corestring_dom_id, &s) ==
+			DOM_NO_ERR && s != NULL) {
+		matters = deps_has(r, CSS_SIBLING_DEP_HAS_ID,
+				dom_string_data(s), dom_string_byte_length(s));
+		dom_string_unref(s);
+	}
+	for (unsigned i = 0; !matters && i < r->n_has_attrs; i++) {
+		bool has = false;
+		if (dom_element_has_attribute((dom_element *) e,
+				r->has_attrs[i], &has) == DOM_NO_ERR && has)
+			matters = true;
+	}
+	for (unsigned i = 0; !matters && r->has_attrs_more && i < r->deps_n;
+			i++) {
+		dom_string *an = NULL;
+		bool has = false;
+		if (r->deps_kinds[i] != CSS_SIBLING_DEP_HAS_ATTRIBUTE)
+			continue;
+		if (dom_string_create_interned((const uint8_t *)
+				lwc_string_data(r->deps_names[i]),
+				lwc_string_length(r->deps_names[i]), &an) ==
+				DOM_NO_ERR) {
+			if (dom_element_has_attribute((dom_element *) e, an,
+					&has) == DOM_NO_ERR && has)
+				matters = true;
+			dom_string_unref(an);
+		}
+	}
+	return matters;
+}
+
+/* exported interface documented in html/restyle.h */
+void html_restyle_subtree(html_content *c, dom_node *top)
+{
+	struct html_restyle *r = restyle_of(c);
+	dom_node *n;
+	dom_node_type type;
+
+	if (c->had_initial_layout == false)
+		return;
+	if (r == NULL || r->whole || !deps_of(c, r) ||
+			!(r->deps_flags & CSS_SIBLING_DEP_HAS))
+		return;
+	if (dom_node_get_node_type(top, &type) != DOM_NO_ERR ||
+			type != DOM_ELEMENT_NODE || !in_document(top))
+		return;
+	/* (each element under it, and it) */
+	n = dom_node_ref(top);
+	while (n != NULL) {
+		dom_node *next = NULL;
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+				type == DOM_ELEMENT_NODE) {
+			if (element_matters_to_has(r, n)) {
+				dom_node_unref(n);
+				html_restyle_whole(c);
+				return;
+			}
+			if (dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
+					next != NULL) {
+				dom_node_unref(n);
+				n = next;
+				continue;
+			}
+		}
+		while (n != NULL) {
+			if (n == top) {
+				dom_node_unref(n);
+				n = NULL;
+				break;
+			}
+			next = NULL;
+			if (dom_node_get_next_sibling(n, &next) == DOM_NO_ERR &&
+					next != NULL) {
+				dom_node_unref(n);
+				n = next;
+				break;
+			}
+			next = NULL;
+			dom_node_get_parent_node(n, &next);
+			dom_node_unref(n);
+			n = next;
+		}
+	}
+}
+
+/* exported interface documented in html/restyle.h */
+void html_restyle_forget(html_content *c)
+{
+	if (c->restyle != NULL) {
+		notes_clear(c->restyle);
+		c->restyle->whole = false;
+	}
+}
+
+/* exported interface documented in html/restyle.h */
+void html_restyle_sheets_changed(html_content *c)
+{
+	if (c->restyle != NULL)
+		deps_clear(c->restyle);
+}
+
+/* exported interface documented in html/restyle.h */
+unsigned html_restyle_took(html_content *c)
+{
+	return c->restyle != NULL ? c->restyle->took : 0;
+}
+
+/* exported interface documented in html/restyle.h */
+void html_restyle_destroy(html_content *c)
+{
+	struct html_restyle *r = c->restyle;
+	if (r == NULL)
+		return;
+	notes_clear(r);
+	deps_clear(r);
+	free(r->deps_names);
+	free(r->deps_kinds);
+	free(r);
+	c->restyle = NULL;
+}
+
+/* ---- the parts ------------------------------------------------------------ */
+
+/* The parent element, a new reference, or NULL (the root's parent is the
+ * document). */
+static dom_node *parent_element(dom_node *n)
+{
+	dom_node *p = NULL;
+	dom_node_type type;
+	if (dom_node_get_parent_node(n, &p) != DOM_NO_ERR || p == NULL)
+		return NULL;
+	if (dom_node_get_node_type(p, &type) != DOM_NO_ERR ||
+			type != DOM_ELEMENT_NODE) {
+		dom_node_unref(p);
+		return NULL;
+	}
+	return p;
+}
+
+/* Whether a node is in the document (not in a tree taken out of it). */
+static bool in_document(dom_node *n)
+{
+	dom_node *p = dom_node_ref(n);
+	while (p != NULL) {
+		dom_node *up = NULL;
+		dom_node_type type;
+		if (dom_node_get_node_type(p, &type) == DOM_NO_ERR &&
+				type == DOM_DOCUMENT_NODE) {
+			dom_node_unref(p);
+			return true;
+		}
+		dom_node_get_parent_node(p, &up);
+		dom_node_unref(p);
+		p = up;
+	}
+	return false;
+}
+
+/* Whether a shadow tree is near: the element is in one, or it or an
+ * ancestor is a host (its boxes may be in a slot). */
+static bool near_shadow(dom_node *n)
+{
+	dom_node *p;
+	if (!shadow_trees_exist)
+		return false;
+	if (shadow_in_tree(n))
+		return true;
+	p = dom_node_ref(n);
+	while (p != NULL) {
+		dom_node *up;
+		if (shadow_root_of(p) != NULL) {
+			dom_node_unref(p);
+			return true;
+		}
+		up = parent_element(p);
+		dom_node_unref(p);
+		p = up;
+	}
+	return false;
+}
+
+/* Whether an element is the document's root. */
+static bool is_root(dom_node *n)
+{
+	dom_node *p = NULL;
+	dom_node_type type = DOM_ELEMENT_NODE;
+	if (dom_node_get_parent_node(n, &p) != DOM_NO_ERR || p == NULL)
+		return true;
+	dom_node_get_node_type(p, &type);
+	dom_node_unref(p);
+	return type != DOM_ELEMENT_NODE;
+}
+
+/* Whether an element's boxes can be built again on their own: one box of
+ * its own (a block, flex or grid container, an inline block), in a tree. */
+static bool suitable(dom_node *n, struct box *b)
+{
+	if (b == NULL || b->node != n || b->parent == NULL)
+		return false;
+	switch (b->type) {
+	case BOX_BLOCK:
+	case BOX_FLEX:
+	case BOX_INLINE_BLOCK:
+	case BOX_INLINE_FLEX:
+		break;
+	default:
+		return false;
+	}
+	return !is_root(n);
+}
+
+/* How an element's box sits in its parent's: what its new boxes must
+ * look like in the container they are built in. */
+enum place { PLACE_BLOCK, PLACE_INLINE, PLACE_FLOAT };
+
+static enum place place_of(struct box *b)
+{
+	if (b->parent->type == BOX_INLINE_CONTAINER)
+		return PLACE_INLINE;
+	if (b->parent->type == BOX_FLOAT_LEFT ||
+			b->parent->type == BOX_FLOAT_RIGHT)
+		return PLACE_FLOAT;
+	return PLACE_BLOCK;
+}
+
+/* Whether a box is under (or is) another, in the tree. */
+static bool box_within(struct box *b, struct box *top)
+{
+	for (; b != NULL; b = b->parent)
+		if (b == top)
+			return true;
+	return false;
+}
+
+/* Whether a node is under (or is) another, in the DOM. */
+static bool node_within(dom_node *n, dom_node *top)
+{
+	dom_node *p = dom_node_ref(n);
+	while (p != NULL) {
+		dom_node *up = NULL;
+		if (p == top) {
+			dom_node_unref(p);
+			return true;
+		}
+		dom_node_get_parent_node(p, &up);
+		dom_node_unref(p);
+		p = up;
+	}
+	return false;
+}
+
+/* Whether what is under an element, and its old boxes, can be built again
+ * on their own: no frames, iframes, objects or form controls (each kept by
+ * the document apart from the boxes), no shadow hosts; and how many
+ * elements there are. */
+static bool part_allowed(dom_node *top, struct box *old, unsigned *elements)
+{
+	dom_node *n = dom_node_ref(top);
+	/* (the old boxes) */
+	{
+		struct box *b = old;
+		while (b != NULL) {
+			if (b->iframe != NULL || (b->object != NULL &&
+					content_get_type(b->object) ==
+					CONTENT_HTML)) {
+				dom_node_unref(n);
+				return false;
+			}
+			if (b->children != NULL) {
+				b = b->children;
+				continue;
+			}
+			while (b != NULL && b != old && b->next == NULL)
+				b = b->parent;
+			if (b == NULL || b == old)
+				break;
+			b = b->next;
+		}
+	}
+	/* (the elements now) */
+	while (n != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type;
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+				type == DOM_ELEMENT_NODE) {
+			dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+			dom_html_element_get_tag_type(n, &tag);
+			switch (tag) {
+			case DOM_HTML_ELEMENT_TYPE_EMBED:
+			case DOM_HTML_ELEMENT_TYPE_FRAMESET:
+			case DOM_HTML_ELEMENT_TYPE_FRAME:
+			case DOM_HTML_ELEMENT_TYPE_IFRAME:
+			case DOM_HTML_ELEMENT_TYPE_OBJECT:
+			case DOM_HTML_ELEMENT_TYPE_BASE:
+				dom_node_unref(n);
+				return false;
+			default:
+				break;
+			}
+			if (shadow_trees_exist && shadow_root_of(n) != NULL) {
+				dom_node_unref(n);
+				return false;
+			}
+			if (++*elements > RESTYLE_MOST_ELEMENTS) {
+				dom_node_unref(n);
+				return false;
+			}
+			if (dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
+					next != NULL) {
+				dom_node_unref(n);
+				n = next;
+				continue;
+			}
+		}
+		while (n != NULL) {
+			if (n == top) {
+				dom_node_unref(n);
+				n = NULL;
+				break;
+			}
+			next = NULL;
+			if (dom_node_get_next_sibling(n, &next) == DOM_NO_ERR &&
+					next != NULL) {
+				dom_node_unref(n);
+				n = next;
+				break;
+			}
+			next = NULL;
+			dom_node_get_parent_node(n, &next);
+			dom_node_unref(n);
+			n = next;
+		}
+	}
+	return true;
+}
+
+/* Calls fn on each box of a subtree, children (and list markers) first. */
+static void boxes_each(struct box *b, void (*fn)(struct box *b))
+{
+	struct box *ch = b->children, *next;
+	while (ch != NULL) {
+		next = ch->next;
+		boxes_each(ch, fn);
+		ch = next;
+	}
+	if (b->list_marker != NULL && b->list_marker->parent == b)
+		boxes_each(b->list_marker, fn);
+	fn(b);
+}
+
+/* An element's node, and its form control, let go of its box, if they
+ * have it. */
+static void box_detach(struct box *b)
+{
+	void *old = NULL;
+	if (b->node != NULL && box_for_node(b->node) == b)
+		dom_node_set_user_data(b->node,
+				corestring_dom___ns_key_box_node_data, NULL,
+				NULL, &old);
+	if (b->gadget != NULL && b->gadget->box == b)
+		b->gadget->box = NULL;
+}
+
+/* An element's node, and its form control (kept by the document for the
+ * element, and given each box built for it), are given its box back. */
+static void box_reattach(struct box *b)
+{
+	void *old = NULL;
+	if (b->node != NULL)
+		dom_node_set_user_data(b->node,
+				corestring_dom___ns_key_box_node_data, b, NULL,
+				&old);
+	if (b->gadget != NULL)
+		b->gadget->box = b;
+}
+
+static void box_free_one(struct box *b)
+{
+	talloc_free(b);
+}
+
+/* ---- what is drawn again ------------------------------------------------ */
+
+/* Where something is drawn: a rectangle in the page, or none. */
+struct area {
+	bool any;
+	int x0, y0, x1, y1;
+};
+
+static void area_add(struct area *a, int x0, int y0, int x1, int y1)
+{
+	if (!a->any) {
+		a->x0 = x0; a->y0 = y0; a->x1 = x1; a->y1 = y1;
+		a->any = true;
+		return;
+	}
+	if (x0 < a->x0) a->x0 = x0;
+	if (y0 < a->y0) a->y0 = y0;
+	if (x1 > a->x1) a->x1 = x1;
+	if (y1 > a->y1) a->y1 = y1;
+}
+
+/* Whether a box is drawn somewhere other than its place in the page, or
+ * through a picture of its own: transformed, fixed, sticky, translucent. */
+static bool drawn_apart(html_content *c, struct box *b)
+{
+	float m[6];
+	css_fixed opacity = INTTOFIX(1);
+	uint8_t pos;
+	if (b->style == NULL)
+		return false;
+	pos = css_computed_position(b->style);
+	if (pos == CSS_POSITION_FIXED || pos == CSS_POSITION_STICKY)
+		return true;
+	css_computed_opacity(b->style, &opacity);
+	if (opacity < INTTOFIX(1))
+		return true;
+	return html_box_transform(&c->unit_len_ctx, b, m);
+}
+
+/* Adds where a laid out part of the tree is drawn: each box's border box
+ * (and a little more above, for text taller than its line, and around).
+ * False if some of it is drawn apart (drawn_apart). */
+static bool area_of_part(html_content *c, struct box *top, struct area *a)
+{
+	struct box *b = top;
+	while (b != NULL) {
+		int x, y;
+		int up = 0;
+		if (drawn_apart(c, b))
+			return false;
+		box_coords(b, &x, &y);
+		if (b->style != NULL) {
+			css_fixed size = 0;
+			css_unit unit = CSS_UNIT_PT;
+			css_computed_font_size(b->style, &size, &unit);
+			up = FIXTOINT(css_unit_len2device_px(b->style,
+					&c->unit_len_ctx, size, unit));
+		}
+		area_add(a, x - b->border[LEFT].width - 4,
+				y - b->border[TOP].width - up - 4,
+				x + b->padding[LEFT] + b->width +
+				b->padding[RIGHT] + b->border[RIGHT].width + 4,
+				y + b->padding[TOP] + b->height +
+				b->padding[BOTTOM] + b->border[BOTTOM].width + 4);
+		if (b->list_marker != NULL && b->list_marker->parent == b &&
+				!area_of_part(c, b->list_marker, a))
+			return false;
+		if (b->children != NULL) {
+			b = b->children;
+			continue;
+		}
+		while (b != NULL && b != top && b->next == NULL)
+			b = b->parent;
+		if (b == NULL || b == top)
+			break;
+		b = b->next;
+	}
+	return true;
+}
+
+/* What layout made of the boxes outside the parts, in tree order. */
+struct geom {
+	struct box *b;
+	int x, y, w, h, dx0, dy0, dx1, dy1;
+};
+struct geoms {
+	struct geom *g;
+	size_t n, cap;
+	bool failed;
+};
+
+static void geoms_of(struct box *b, struct box *const *skip, unsigned nskip,
+		struct geoms *out)
+{
+	for (; b != NULL && !out->failed; b = b->next) {
+		bool skipped = false;
+		for (unsigned i = 0; i < nskip; i++)
+			if (skip[i] == b)
+				skipped = true;
+		if (skipped)
+			continue;
+		if (out->n == out->cap) {
+			size_t cap = out->cap == 0 ? 1024 : out->cap * 2;
+			struct geom *g = realloc(out->g, cap * sizeof *g);
+			if (g == NULL) {
+				out->failed = true;
+				return;
+			}
+			out->g = g;
+			out->cap = cap;
+		}
+		out->g[out->n++] = (struct geom) { b, b->x, b->y, b->width,
+			b->height, b->descendant_x0, b->descendant_y0,
+			b->descendant_x1, b->descendant_y1 };
+		if (b->list_marker != NULL && b->list_marker->parent == b) {
+			struct box *save = b->list_marker->next;
+			b->list_marker->next = NULL;
+			geoms_of(b->list_marker, skip, nskip, out);
+			b->list_marker->next = save;
+		}
+		geoms_of(b->children, skip, nskip, out);
+	}
+}
+
+static bool geoms_same(const struct geoms *a, const struct geoms *b)
+{
+	if (a->failed || b->failed || a->n != b->n)
+		return false;
+	return memcmp(a->g, b->g, a->n * sizeof *a->g) == 0;
+}
+
+/* The element's new boxes, where they must be in the container they were
+ * built in for the place its old box had, or NULL. */
+static struct box *built(struct box *container, struct box *old,
+		enum place place, dom_node *n)
+{
+	struct box *b = container->children, *f;
+	if (b == NULL || b->next != NULL)
+		return NULL;
+	switch (place) {
+	case PLACE_BLOCK:
+		break;
+	case PLACE_INLINE:
+		if (b->type != BOX_INLINE_CONTAINER || b->children == NULL ||
+				b->children->next != NULL)
+			return NULL;
+		b = b->children;
+		break;
+	case PLACE_FLOAT:
+		if (b->type != BOX_INLINE_CONTAINER || b->children == NULL ||
+				b->children->next != NULL)
+			return NULL;
+		f = b->children;
+		if (f->type != old->parent->type || f->children == NULL ||
+				f->children->next != NULL)
+			return NULL;
+		b = f->children;
+		break;
+	}
+	if (b->type != old->type || b->node != n)
+		return NULL;
+	return b;
+}
+
+/* Builds one element's boxes again and puts them in place of its old
+ * ones. False if they cannot be (nothing is changed then): its boxes are of
+ * another kind now (it is hidden, or shown otherwise), or there was no
+ * memory. */
+static bool part_build(html_content *c, dom_node *n, struct box *old,
+		struct box **made, struct area *area, bool *apart)
+{
+	enum place place = place_of(old);
+	struct content_html_object *objects = c->object_list;
+	struct box *container, *now;
+	bool ok;
+
+	container = box_create(NULL, c->layout->style, false, NULL, NULL,
+			NULL, NULL, c->bctx);
+	if (container == NULL)
+		return false;
+	container->type = BOX_BLOCK;
+	/* (what libcss kept of the elements' selections: their ancestors
+	 * may have changed) */
+	nscss_forget_node_data(n);
+	ok = dom_to_box_part(n, c, container);
+	now = ok ? built(container, old, place, n) : NULL;
+	if (now != NULL && !box_normalise_part(container, c->layout, c))
+		now = NULL;
+	if (now != NULL && built(container, old, place, n) != now)
+		now = NULL;
+	if (now == NULL) {
+		/* (as it was: the new boxes go, with what they fetch, and the
+		 * old ones are the elements' again) */
+		boxes_each(container, box_detach);
+		html_object_free_part(c, NULL, objects);
+		boxes_each(container, box_free_one);
+		boxes_each(old, box_reattach);
+		return false;
+	}
+
+	/* (where the old boxes were drawn, to be drawn again) */
+	if (!*apart && !area_of_part(c, old, area))
+		*apart = true;
+
+	/* The new box in the old one's place. */
+	now->parent->children = now->parent->last = NULL;
+	now->parent = old->parent;
+	now->prev = old->prev;
+	now->next = old->next;
+	if (old->prev != NULL)
+		old->prev->next = now;
+	else
+		old->parent->children = now;
+	if (old->next != NULL)
+		old->next->prev = now;
+	else
+		old->parent->last = now;
+	old->parent = old->prev = old->next = NULL;
+	/* What layout keeps of the boxes around it (their widths, worked
+	 * out from what they hold, and what that said of their heights) is
+	 * to be worked out again, as for a picture that came (object.c). */
+	for (struct box *b = now->parent; b != NULL; b = b->parent) {
+		b->max_width = UNKNOWN_MAX_WIDTH;
+		b->flags &= ~(HAS_HEIGHT | MAKE_HEIGHT | NEED_MIN);
+	}
+	/* (the container, and the inline container and float it may have
+	 * made, are empty now) */
+	{
+		struct box *b = container->children;
+		container->children = container->last = NULL;
+		while (b != NULL) {
+			struct box *down = b->children;
+			talloc_free(b);
+			b = down;
+		}
+		talloc_free(container);
+	}
+
+	/* Transitions and animations, from the old styles to the new. */
+	html_anim_restyled_part(c, old, now);
+	/* The old boxes go, with what they fetched. */
+	html_object_free_part(c, old, NULL);
+	boxes_each(old, box_detach);
+	boxes_each(old, box_free_one);
+	*made = now;
+	return true;
+}
+
+/* A text field with the keyboard in a part keeps it, and its caret, as when
+ * the whole tree is built again (html/webinput.c: the field is found again
+ * by its element once the part is built and laid out); a selection in one
+ * goes. False if the keyboard is with a frame or object in it. */
+static bool part_focus(html_content *c, struct box *old, bool *refocus)
+{
+	if (c->focus_type == HTML_FOCUS_TEXTAREA &&
+			box_within(c->focus_owner.textarea, old)) {
+		html_input_rebuild_start(c);
+		*refocus = true;
+		c->focus_type = HTML_FOCUS_SELF;
+		c->focus_owner.self = true;
+	} else if (c->focus_type == HTML_FOCUS_CONTENT &&
+			box_within(c->focus_owner.content, old)) {
+		return false;
+	}
+	if (c->selection_type == HTML_SELECTION_TEXTAREA &&
+			box_within(c->selection_owner.textarea, old)) {
+		c->selection_type = HTML_SELECTION_NONE;
+		c->selection_owner.none = true;
+	}
+	return true;
+}
+
+/* exported interface documented in html/restyle.h */
+bool html_restyle_parts(html_content *c)
+{
+	struct html_restyle *r = c->restyle;
+	dom_node *roots[RESTYLE_NOTES];
+	struct box *olds[RESTYLE_NOTES];
+	unsigned nroots = 0, elements = 0, built = 0;
+	struct box *made[RESTYLE_NOTES];
+	struct area area = { false, 0, 0, 0, 0 };
+	bool apart = c->scroll_dependent;
+	bool refocus = false;
+	uint64_t t0, t1;
+	bool done = true;
+
+	if (r == NULL)
+		return false;
+	if (r->whole)
+		goto whole;
+	if (r->n == 0)
+		return true;
+	if ((c->base.status != CONTENT_STATUS_READY &&
+			c->base.status != CONTENT_STATUS_DONE) ||
+			c->layout == NULL || c->bctx == NULL ||
+			c->frameset != NULL || c->box_conversion_context != NULL ||
+			c->drag_type != HTML_DRAG_NONE ||
+			c->visible_select_menu != NULL ||
+			(c->sel != NULL && selection_active(c->sel)))
+		goto whole;
+	nsu_getmonotonic_ms(&t0);
+
+	/* Each change, to the element whose boxes are built again for it. */
+	for (unsigned i = 0; i < r->n; i++) {
+		dom_node *n = dom_node_ref(r->notes[i].node);
+		bool own = r->notes[i].own;
+		struct box *b;
+
+		if (near_shadow(n)) {
+			dom_node_unref(n);
+			goto whole;
+		}
+		if (!in_document(n)) {
+			/* (taken out since: what that did is noted too) */
+			dom_node_unref(n);
+			continue;
+		}
+		if (r->notes[i].siblings) {
+			/* (its parent's children, it among them) */
+			dom_node *p = parent_element(n);
+			dom_node_unref(n);
+			if (p == NULL)
+				goto whole;
+			n = p;
+			own = false;
+		}
+		b = box_for_node(n);
+		if (b == NULL) {
+			/* Not shown when the tree was built: if its own style
+			 * cannot have changed, it is still not, nor anything
+			 * under it. */
+			dom_node *p;
+			if (!own) {
+				dom_node_unref(n);
+				continue;
+			}
+			p = parent_element(n);
+			dom_node_unref(n);
+			if (p == NULL)
+				goto whole;
+			if (box_for_node(p) == NULL) {
+				/* (its parent is not shown) */
+				dom_node_unref(p);
+				continue;
+			}
+			n = p;
+			b = box_for_node(n);
+		}
+		while (!suitable(n, b)) {
+			dom_node *p;
+			if (is_root(n)) {
+				dom_node_unref(n);
+				goto whole;
+			}
+			p = parent_element(n);
+			dom_node_unref(n);
+			if (p == NULL)
+				goto whole;
+			n = p;
+			b = box_for_node(n);
+			if (b == NULL) {
+				dom_node_unref(n);
+				goto whole;
+			}
+		}
+		/* (once each) */
+		{
+			bool have = false;
+			for (unsigned k = 0; k < nroots; k++)
+				if (roots[k] == n)
+					have = true;
+			if (have) {
+				dom_node_unref(n);
+				continue;
+			}
+		}
+		roots[nroots] = n;
+		olds[nroots] = b;
+		nroots++;
+	}
+
+	for (unsigned i = 0; i < nroots; i++)
+		made[i] = NULL;
+
+	/* A part under another is built with it; a part's old boxes must be
+	 * under the other's if (and only if) its element is (an element
+	 * moved from one part to another is not followed). */
+	for (unsigned i = 0; i < nroots; i++) {
+		for (unsigned k = 0; k < nroots; k++) {
+			bool dom_in, box_in;
+			if (i == k || roots[i] == NULL || roots[k] == NULL)
+				continue;
+			dom_in = node_within(roots[i], roots[k]);
+			box_in = box_within(olds[i], olds[k]);
+			if (dom_in != box_in) {
+				done = false;
+				break;
+			}
+			if (dom_in) {
+				dom_node_unref(roots[i]);
+				roots[i] = NULL;
+				break;
+			}
+		}
+		if (!done)
+			break;
+	}
+	for (unsigned i = 0; done && i < nroots; i++)
+		if (roots[i] != NULL &&
+				!part_allowed(roots[i], olds[i], &elements))
+			done = false;
+	for (unsigned i = 0; done && i < nroots; i++)
+		if (roots[i] != NULL && !part_focus(c, olds[i], &refocus))
+			done = false;
+
+	/* Each part built again; one whose element's boxes are of another
+	 * kind now (it was hidden, or is shown otherwise) is built with its
+	 * parent's instead (the nearest that can be: a few times at most). */
+	for (unsigned i = 0; done && i < nroots; i++) {
+		unsigned tries = 0;
+		if (roots[i] == NULL)
+			continue;
+		while (!part_build(c, roots[i], olds[i], &made[i], &area,
+				&apart)) {
+			dom_node *n = roots[i];
+			struct box *b = NULL;
+			if (++tries > 3 || is_root(n)) {
+				done = false;
+				break;
+			}
+			do {
+				dom_node *p = parent_element(n);
+				dom_node_unref(n);
+				n = p;
+				b = n != NULL ? box_for_node(n) : NULL;
+			} while (n != NULL && b != NULL && !is_root(n) &&
+					!suitable(n, b));
+			roots[i] = n;
+			if (n == NULL || b == NULL || !suitable(n, b)) {
+				done = false;
+				break;
+			}
+			olds[i] = b;
+			/* (the parts under it, built or not, are built with it) */
+			for (unsigned k = 0; k < nroots; k++) {
+				if (k != i && roots[k] != NULL &&
+						node_within(roots[k], n)) {
+					dom_node_unref(roots[k]);
+					roots[k] = NULL;
+					made[k] = NULL;
+				}
+			}
+			if (!part_allowed(n, b, &elements) ||
+					!part_focus(c, b, &refocus)) {
+				done = false;
+				break;
+			}
+		}
+		if (done)
+			built++;
+	}
+	for (unsigned i = 0; i < nroots; i++)
+		if (roots[i] != NULL)
+			dom_node_unref(roots[i]);
+	if (!done) {
+		/* (what has been built stays, laid out and shown, while the
+		 * whole tree is built again beside it) */
+		if (built > 0)
+			content__reformat(&c->base, false,
+					c->base.available_width,
+					c->base.available_height);
+		goto whole;
+	}
+	notes_clear(r);
+
+	if (built > 0) {
+		/* The page laid out again; if nothing outside the parts moved,
+		 * only where they were and are now is drawn again, else the
+		 * whole window, as after any layout. */
+		struct geoms before = { NULL, 0, 0, false };
+		struct geoms after = { NULL, 0, 0, false };
+		struct box *skip[RESTYLE_NOTES];
+		unsigned nskip = 0;
+		int w = c->base.width, h = c->base.height;
+		for (unsigned i = 0; i < nroots; i++)
+			if (made[i] != NULL) {
+				skip[nskip++] = made[i];
+				for (struct box *b = made[i]->parent; b != NULL;
+						b = b->parent)
+					if (drawn_apart(c, b))
+						apart = true;
+			}
+		if (!apart)
+			geoms_of(c->layout, skip, nskip, &before);
+		content__reformat(&c->base, true, c->base.available_width,
+				c->base.available_height);
+		if (!apart) {
+			geoms_of(c->layout, skip, nskip, &after);
+			for (unsigned i = 0; i < nskip && !apart; i++)
+				if (!area_of_part(c, skip[i], &area))
+					apart = true;
+		}
+		if (!apart && geoms_same(&before, &after) &&
+				w == c->base.width && h == c->base.height) {
+			if (area.any)
+				content__request_redraw(&c->base, area.x0,
+						area.y0, area.x1 - area.x0,
+						area.y1 - area.y0);
+		} else {
+			union content_msg_data data;
+			data.background = false;
+			content_broadcast(&c->base, CONTENT_MSG_REFORMAT, &data);
+		}
+		free(before.g);
+		free(after.g);
+		if (refocus)
+			html_input_rebuild_done(c, true);
+		/* (a fetch let go was the last one) */
+		if (c->base.status == CONTENT_STATUS_READY && c->base.active == 0)
+			content_set_done(&c->base);
+	}
+	nsu_getmonotonic_ms(&t1);
+	r->took = (unsigned) (t1 - t0);
+	return true;
+
+whole:
+	notes_clear(r);
+	r->whole = false;
+	return false;
+}

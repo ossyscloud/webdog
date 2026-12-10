@@ -1,0 +1,181 @@
+--- a/content/handlers/css/utils.h
++++ b/content/handlers/css/utils.h
+@@ -33,20 +33,8 @@
+ static inline uint8_t ns_computed_display(
+ 		const css_computed_style *style, bool root)
+ {
+-	uint8_t value = css_computed_display(style, root);
+-
+-	switch (value) {
+-	case CSS_DISPLAY_GRID:
+-		return CSS_DISPLAY_BLOCK;
+-
+-	case CSS_DISPLAY_INLINE_GRID:
+-		return CSS_DISPLAY_INLINE_BLOCK;
+-
+-	default:
+-		break;
+-	}
+-
+-	return value;
++	/* (OSSys: grid and inline-grid are laid out now, by layout_grid.c) */
++	return css_computed_display(style, root);
+ }
+ 
+ /**
+@@ -56,20 +44,8 @@
+ static inline uint8_t ns_computed_display_static(
+ 		const css_computed_style *style)
+ {
+-	uint8_t value = css_computed_display_static(style);
+-
+-	switch (value) {
+-	case CSS_DISPLAY_GRID:
+-		return CSS_DISPLAY_BLOCK;
+-
+-	case CSS_DISPLAY_INLINE_GRID:
+-		return CSS_DISPLAY_INLINE_BLOCK;
+-
+-	default:
+-		break;
+-	}
+-
+-	return value;
++	/* (OSSys: grid and inline-grid are laid out now, by layout_grid.c) */
++	return css_computed_display_static(style);
+ }
+ 
+ static inline uint8_t ns_computed_min_height(
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -21,6 +21,7 @@
+ 	interaction.c		\
+ 	layout.c		\
+ 	layout_flex.c		\
++	layout_grid.c		\
+ 	object.c		\
+ 	redraw.c		\
+ 	redraw_border.c		\
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -110,8 +110,9 @@
+ 	BOX_NONE,            /* CSS_DISPLAY_NONE */
+ 	BOX_FLEX,            /* CSS_DISPLAY_FLEX */
+ 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_FLEX */
+-	BOX_BLOCK,           /* CSS_DISPLAY_GRID */
+-	BOX_INLINE_BLOCK,    /* CSS_DISPLAY_INLINE_GRID */
++	BOX_FLEX,            /* CSS_DISPLAY_GRID (OSSys: a flex container's
++	                        box, laid out by layout_grid.c) */
++	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_GRID */
+ };
+ 
+ 
+@@ -339,6 +340,7 @@
+ 	/* create box for this element */
+ 	computed_display = ns_computed_display(style, box_is_root(n));
+ 	if (computed_display == CSS_DISPLAY_BLOCK ||
++			computed_display == CSS_DISPLAY_GRID ||
+ 			computed_display == CSS_DISPLAY_TABLE) {
+ 		/* currently only support block level boxes */
+ 
+@@ -352,6 +354,9 @@
+ 		/* set box type from computed display */
+ 		gen->type = box_map[ns_computed_display(
+ 				style, box_is_root(n))];
++		/* (OSSys: a generated grid is a block, as it was) */
++		if (computed_display == CSS_DISPLAY_GRID)
++			gen->type = BOX_BLOCK;
+ 
+ 		box_add_child(box, gen);
+ 	}
+@@ -583,7 +588,8 @@
+ 			(css_display == CSS_DISPLAY_INLINE ||
+ 			 css_display == CSS_DISPLAY_INLINE_BLOCK ||
+ 			 css_display == CSS_DISPLAY_INLINE_TABLE ||
+-			 css_display == CSS_DISPLAY_INLINE_FLEX)) {
++			 css_display == CSS_DISPLAY_INLINE_FLEX ||
++			 css_display == CSS_DISPLAY_INLINE_GRID)) {
+ 		/* Special case for absolute positioning: make absolute inlines
+ 		 * into inline block so that the boxes are constructed in an
+ 		 * inline container as if they were not absolutely positioned.
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -69,6 +69,7 @@
+ #include "html/layout.h"
+ #include "html/transform.h"
+ #include "html/layout_internal.h"
++#include "html/layout_grid.h"
+ #include "html/table.h"
+ 
+ /** Array of per-side access functions for computed style margins. */
+@@ -1016,6 +1017,7 @@
+ 			}
+ 
+ 			if (lh__box_is_flex_container(block) &&
++			    !lh__box_is_grid(block) &&
+ 			    lh__flex_main_is_horizontal(block)) {
+ 				flex_items++;
+ 				if (block->style != NULL &&
+@@ -1038,6 +1040,10 @@
+ 			if (child_has_height)
+ 				block->flags |= HAS_HEIGHT;
+ 		}
++		/* (OSSys) A grid container's widths are its columns'. */
++		if (lh__box_is_grid(block)) {
++			layout_grid_minmax(block, content, &min, &max);
++		}
+ 		/* (OSSys) The column gaps between a row's items. */
+ 		if (flex_items > 1 && block->style != NULL) {
+ 			css_fixed len = 0;
+@@ -1061,7 +1067,8 @@
+ 	}
+ 
+ 	/* fixed width takes priority */
+-	if (block->type != BOX_TABLE_CELL && !lh__box_is_flex_item(block)) {
++	if (block->type != BOX_TABLE_CELL && (!lh__box_is_flex_item(block) ||
++			lh__box_is_grid(block->parent))) {
+ 		bool border_box = bs == CSS_BOX_SIZING_BORDER_BOX;
+ 		enum css_max_width_e max_type;
+ 		enum css_min_width_e min_type;
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -41,6 +41,7 @@
+ #include "html/private.h"
+ #include "html/box_inspect.h"
+ #include "html/layout_internal.h"
++#include "html/layout_grid.h"
+ 
+ /**
+  * Flex item data
+@@ -1158,6 +1159,11 @@
+ 	struct flex_ctx *ctx;
+ 	bool success = false;
+ 
++	/* (OSSys) a grid container */
++	if (lh__box_is_grid(flex)) {
++		return layout_grid(flex, available_width, content);
++	}
++
+ 	ctx = layout_flex_ctx__create(content, flex);
+ 	if (ctx == NULL) {
+ 		return false;
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -119,6 +119,17 @@
+ 	       b->type == BOX_INLINE_FLEX;
+ }
+ 
++/** (OSSys) Layout helper: Check whether box is a grid container (a box of
++ * the flex container's type whose display is grid). */
++static inline bool lh__box_is_grid(const struct box *b)
++{
++	uint8_t display;
++	if (!lh__box_is_flex_container(b) || b->style == NULL)
++		return false;
++	display = css_computed_display_static(b->style);
++	return display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
++}
++
+ /** Layout helper: Check whether box takes part in inline flow. */
+ static inline bool lh__box_is_flex_item(const struct box *b)
+ {

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html><head><title>SVG data: URLs</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+img { display: block; margin: 0 0 6px 0; }
+.bg { width: 100px; height: 50px; margin: 0 0 6px 0; background-repeat: no-repeat; }
+#bg-raw { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='50' viewBox='0 0 100 50'><rect width='100' height='50' fill='%23e0c020'/></svg>"); }
+#bg-b64 { background-image: url(data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPScxMDAnIGhlaWdodD0nNTAnIHZpZXdCb3g9JzAgMCAxMDAgNTAnPjxyZWN0IHdpZHRoPScxMDAnIGhlaWdodD0nNTAnIGZpbGw9JyMyMGMwYTAnLz48L3N2Zz4=); }
+#bg-quoted { background-image: url('data:image/svg+xml;charset=utf-8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22100%22 height=%2250%22 viewBox=%220 0 100 50%22%3E%3Crect width=%22100%22 height=%2250%22 fill=%22%23c02080%22/%3E%3C/svg%3E'); }
+</style></head>
+<body>
+<img id="ref" src="/svgref.svg">
+<img id="pct" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22100%22%20height%3D%2250%22%20viewBox%3D%220%200%20100%2050%22%3E%3Crect%20width%3D%22100%22%20height%3D%2250%22%20fill%3D%22%2320a0c0%22%2F%3E%3C%2Fsvg%3E">
+<img id="raw" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='50' viewBox='0 0 100 50'><rect width='100' height='50' fill='%23c04020'/></svg>">
+<img id="utf8" src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='100' height='50' viewBox='0 0 100 50'><rect width='100' height='50' fill='%2340c040'/></svg>">
+<img id="b64" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPScxMDAnIGhlaWdodD0nNTAnIHZpZXdCb3g9JzAgMCAxMDAgNTAnPjxyZWN0IHdpZHRoPScxMDAnIGhlaWdodD0nNTAnIGZpbGw9JyNhMDQwYzAnLz48L3N2Zz4=">
+<div id="bg-raw" class="bg"></div>
+<div id="bg-b64" class="bg"></div>
+<div id="bg-quoted" class="bg"></div>
+<script>
+function size(id) { var b = document.getElementById(id).getBoundingClientRect(); return (b.width === 100 && b.height === 50) || b.width + " by " + b.height; }
+window.addEventListener("load", function () { setTimeout(function () {
+  T("svg.ref-size", function () { return size("ref"); });
+  T("svg.data-pct-size", function () { return size("pct"); });
+  T("svg.data-raw-size", function () { return size("raw"); });
+  T("svg.data-utf8-size", function () { return size("utf8"); });
+  T("svg.data-base64-size", function () { return size("b64"); });
+  T("svg.inline-size", function () { return size("inline-plain"); });
+  T("svg.inline-css-size", function () { var b = document.getElementById("inline-css").getBoundingClientRect(); return (b.width === 40 && b.height === 40) || b.width + " by " + b.height; });
+}, 500); });
+</script>
+<div style="position: absolute; left: 340px; top: 0">
+<div id="alpha-half" style="width: 100px; height: 50px; background: rgba(0, 0, 255, 0.5); margin-bottom: 6px"></div>
+<div id="alpha-faint" style="width: 100px; height: 50px; background-color: rgba(0, 0, 0, .06); margin-bottom: 6px"></div>
+<div id="alpha-border" style="width: 60px; height: 60px; border: 10px solid rgba(0, 128, 0, 0.5)"></div>
+</div>
+<div style="position: absolute; left: 480px; top: 0; color: #a02050">
+<svg id="inline-plain" width="100" height="50"><rect width="100" height="50" fill="#5080a0"/></svg>
+<div><svg id="inline-css" viewBox="0 0 24 24" fill="currentColor" style="width: 40px; height: 40px; display: block"><path d="M0 0h24v24H0z"/></svg></div>
+<img id="aspect" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iNTAiIHZpZXdCb3g9IjAgMCAxMDAgNTAiPjxyZWN0IHdpZHRoPSIxMDAiIGhlaWdodD0iNTAiIGZpbGw9IiM3MGEwMzAiLz48L3N2Zz4=" style="width: 100px; height: 100px; display: block">
+<svg id="inline-masked" width="60" height="30"><mask id="m"><rect width="10" height="10" fill="#fff"/></mask><g mask="url(#m)"><rect width="60" height="30" fill="#30e0a0"/></g><rect width="10" height="30" fill="#30a0e0" style="clip-path: url(#c)"/></svg>
+<svg id="inline-hidden" width="100" height="50" style="display: none"><rect width="100" height="50" fill="#e0e030"/></svg>
+</div>
+<div id="shapes" style="position: absolute; left: 200px; top: 0">
+<img id="evenodd" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iODAiPjxwYXRoIGZpbGwtcnVsZT0iZXZlbm9kZCIgZmlsbD0iIzMwNjBhMCIgZD0iTTEwIDEwaDYwdjYwaC02MHogTTMwIDMwaDIwdjIwaC0yMHoiLz48L3N2Zz4=">
+<img id="nonzero" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iODAiPjxwYXRoIGZpbGw9IiNhMDYwMzAiIGQ9Ik0xMCAxMGg2MHY2MGgtNjB6IE0zMCAzMGgyMHYyMGgtMjB6Ii8+PC9zdmc+">
+<img id="butt" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iNDAiPjxwYXRoIHN0cm9rZT0iIzIwODA0MCIgc3Ryb2tlLXdpZHRoPSIxMCIgZD0iTTEwIDIwaDgwIi8+PC9zdmc+">
+<img id="square" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iNDAiPjxwYXRoIHN0cm9rZT0iIzgwNDAyMCIgc3Ryb2tlLXdpZHRoPSIxMCIgc3Ryb2tlLWxpbmVjYXA9InNxdWFyZSIgZD0iTTEwIDIwaDgwIi8+PC9zdmc+">
+<img id="current" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iNDAiPjxnIGNvbG9yPSIjNDAyMGEwIj48cGF0aCBzdHJva2U9ImN1cnJlbnRDb2xvciIgc3R5bGU9InN0cm9rZS13aWR0aDogMTBweCIgZD0iTTEwIDIwaDgwIi8+PC9nPjwvc3ZnPg==">
+<img id="opacity" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iNDAiPjxyZWN0IHg9IjEwIiB5PSIxMCIgd2lkdGg9IjgwIiBoZWlnaHQ9IjIwIiBmaWxsPSIjZmYwMDAwIiBmaWxsLW9wYWNpdHk9IjAuNSIvPjwvc3ZnPg==">
+<img id="circle" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDAiIGhlaWdodD0iNjAiPjxjaXJjbGUgY3g9IjUwIiBjeT0iMzAiIHI9IjIwIiBmaWxsPSJyZ2IoMTYsIDEyOCwgMTEyKSIvPjwvc3ZnPg==">
+</div>
+</body></html>

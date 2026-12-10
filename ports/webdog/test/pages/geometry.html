@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html><head><title>Geometry</title><script src="check.js"></script>
+<style>
+body { margin: 0; font-family: sans-serif; }
+#a { position: absolute; left: 50px; top: 40px; width: 200px; height: 100px; padding: 10px; border: 5px solid #ff0000; background: #0000ff; color: #102030; font-size: 20px; }
+#inner { position: absolute; left: 7px; top: 9px; width: 20px; height: 20px; margin: 0; }
+#flow { margin: 300px 0 0 20px; width: 300px; height: 50px; border-left: 3px solid #000; }
+#narrow { width: 120px; }
+#hidden { display: none; width: 99px; }
+#scroller { overflow: auto; width: 100px; height: 100px; }
+#tall { height: 300px; }
+#spacer { height: 3000px; }
+.bb { box-sizing: border-box; width: 100px; padding: 10px; }
+</style></head>
+<body>
+<div id="a"><div id="inner"></div></div>
+<div id="flow"></div>
+<div id="narrow"><span id="words">one two three four five six seven eight nine ten eleven twelve</span></div>
+<div id="hidden"><p id="deep">deep</p></div>
+<div id="scroller"><div id="tall"></div></div>
+<div id="bb" class="bb"></div>
+<div id="spacer"></div>
+<script>
+// Everything here is read after the page is laid out (on load), and some of it again just after
+// the page was changed, which must lay it out first.
+window.addEventListener("load", function () { setTimeout(function () {
+  var a = document.getElementById("a"), flow = document.getElementById("flow"), hidden = document.getElementById("hidden");
+  T("geometry.rect", function () { var r = a.getBoundingClientRect(); return (r.x === 50 && r.y === 40 && r.width === 230 && r.height === 130 && r.right === 280 && r.bottom === 170) || JSON.stringify(r); });
+  T("geometry.offset", function () { return (a.offsetWidth === 230 && a.offsetHeight === 130 && a.offsetLeft === 50 && a.offsetTop === 40 && a.offsetParent === document.body) || [a.offsetWidth, a.offsetHeight, a.offsetLeft, a.offsetTop, a.offsetParent && a.offsetParent.nodeName].join(); });
+  T("geometry.client", function () { return (a.clientWidth === 220 && a.clientHeight === 120 && a.clientLeft === 5 && a.clientTop === 5) || [a.clientWidth, a.clientHeight, a.clientLeft, a.clientTop].join(); });
+  T("geometry.offsetParent-positioned", function () { var i = document.getElementById("inner"); return (i.offsetParent === a && i.offsetLeft === 7 && i.offsetTop === 9) || [i.offsetParent && i.offsetParent.id, i.offsetLeft, i.offsetTop].join(); });
+  T("geometry.flow", function () { var r = flow.getBoundingClientRect(); return (r.left === 20 && r.top === 300 && r.width === 303 && r.height === 50 && flow.offsetTop === 300) || JSON.stringify(r); });
+  T("geometry.hidden", function () { var r = hidden.getBoundingClientRect(), d = document.getElementById("deep"); return (r.width === 0 && r.height === 0 && hidden.offsetParent === null && hidden.getClientRects().length === 0 && d.offsetHeight === 0) || JSON.stringify(r); });
+  T("geometry.inline-lines", function () { var w = document.getElementById("words"), rs = w.getClientRects(), b = w.getBoundingClientRect(); return (rs.length > 1 && b.width <= 120 && b.height > rs[0].height) || rs.length + " " + JSON.stringify(b); });
+  T("geometry.window", function () { return (innerWidth > 100 && innerHeight > 100 && document.documentElement.clientWidth === innerWidth && document.documentElement.scrollHeight >= 3000) || [innerWidth, innerHeight, document.documentElement.clientWidth, document.documentElement.scrollHeight].join(); });
+  T("geometry.border-box", function () { return document.getElementById("bb").offsetWidth === 100 || document.getElementById("bb").offsetWidth; });
+  T("geometry.scroll-element", function () {
+    var s = document.getElementById("scroller"), was = s.scrollTop;
+    s.scrollTop = 50;
+    return (was === 0 && s.scrollHeight >= 300 && s.clientHeight <= 100 && s.scrollTop === 50) || [was, s.scrollHeight, s.clientHeight, s.scrollTop].join();
+  });
+  T("geometry.after-change", function () { a.style.width = "300px"; return a.offsetWidth === 330 || a.offsetWidth; });
+  T("geometry.added", function () { var d = document.createElement("div"); d.style.height = "77px"; document.body.appendChild(d); return d.offsetHeight === 77 || d.offsetHeight; });
+  T("geometry.removed", function () { var w = document.getElementById("words"); w.parentNode.removeChild(w); return w.getBoundingClientRect().width === 0 || w.getBoundingClientRect().width; });
+  T("geometry.window-scroll", function () {
+    scrollTo(0, 200);
+    var top = a.getBoundingClientRect().top, y = scrollY;
+    scrollTo(0, 0);
+    return (y === 200 && top === -160 && scrollY === 0) || [y, top, scrollY].join();
+  });
+  T("geometry.scrollIntoView", function () { flow.scrollIntoView(); var y = pageYOffset; scrollTo(0, 0); return y === 300 || y; });
+  var cs = getComputedStyle(a);
+  T("style.computed-box", function () { return (cs.width === "300px" && cs.height === "100px" && cs.paddingLeft === "10px" && cs.borderTopWidth === "5px" && cs.marginTop === "0px" && cs.getPropertyValue("padding") === "10px") || [cs.width, cs.height, cs.paddingLeft, cs.borderTopWidth, cs.marginTop, cs.getPropertyValue("padding")].join(); });
+  T("style.computed-keywords", function () { return (cs.position === "absolute" && cs.display === "block" && cs.visibility === "visible" && cs.borderTopStyle === "solid" && cs.cssFloat === "none") || [cs.position, cs.display, cs.visibility, cs.borderTopStyle, cs.cssFloat].join(); });
+  T("style.computed-colours", function () { return (cs.backgroundColor === "rgb(0, 0, 255)" && cs.color === "rgb(16, 32, 48)" && cs.borderTopColor === "rgb(255, 0, 0)" && getComputedStyle(document.body).backgroundColor === "rgba(0, 0, 0, 0)") || [cs.backgroundColor, cs.color, cs.borderTopColor, getComputedStyle(document.body).backgroundColor].join(); });
+  T("style.computed-font", function () { return (cs.fontSize === "20px" && /sans-serif/.test(cs.fontFamily) && cs.fontWeight === "400") || [cs.fontSize, cs.fontFamily, cs.fontWeight].join(); });
+  T("style.computed-none", function () { return getComputedStyle(hidden).display === "none" && getComputedStyle(document.getElementById("deep")).display === "none"; });
+  T("style.computed-after-change", function () { a.style.color = "#00ff00"; a.className = "x"; return getComputedStyle(a).color === "rgb(0, 255, 0)" || getComputedStyle(a).color; });
+  T("style.computed-border-box", function () { var c = getComputedStyle(document.getElementById("bb")); return (c.width === "100px" && c.boxSizing === "border-box") || [c.width, c.boxSizing].join(); });
+  // (Left scrolled down: the runner sees that the blue box went up out of the window.)
+  scrollTo(0, 400);
+  R("geometry.scrolled", scrollY === 400, "scrollY " + scrollY);
+}, 0); });
+</script>
+</body></html>

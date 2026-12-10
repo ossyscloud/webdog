@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html><head><title>Sticky</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+#spacer { height: 100px; background: #e0e0e0; }
+/* Sticky to the window's top; its section ends at 1500 pixels. A second, in a short section that
+ * has scrolled away, goes with it. */
+#section { height: 1400px; }
+#bar { position: sticky; top: 10px; height: 40px; background: #f0a030; }
+#short { height: 200px; }
+#gone { position: sticky; top: 0; height: 30px; background: #30a0f0; }
+#tail { height: 2000px; }
+.after { height: 60px; background: #60c060; }
+</style></head>
+<body>
+<div id="spacer"></div>
+<div id="short"><div id="gone"></div></div>
+<div id="section"><div id="bar"></div><div class="after"></div><div class="after"></div></div>
+<div id="tail"></div>
+<script>
+// The runner looks at the window after the script has scrolled down 800 pixels: the orange bar 10
+// pixels below its top, over the green boxes that went under it; the blue one, whose section is
+// above the window, gone.
+// It goes there in steps of 20 pixels, as a wheel would, so that each is a move of what was drawn
+// with the sticky bar drawn again: no trace of the bar may be left behind.
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    scrollTo(0, 400);
+    var n = 0, step = function () {
+      scrollBy(0, 20);
+      if (++n < 20) { setTimeout(step, 40); return; }
+      R("sticky.scrolled", scrollY === 800, "scrollY " + scrollY);
+      T("sticky.computed", function () { return getComputedStyle(document.getElementById("bar")).position === "sticky"; });
+    };
+    setTimeout(step, 200);
+  }, 100);
+});
+</script>
+</body></html>

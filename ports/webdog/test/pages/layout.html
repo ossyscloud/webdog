@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html><head><title>Layout after changes</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+.box { width: 200px; height: 60px; }
+#shown { background: #00a000; display: none; }
+#hidden { background: #a000a0; }
+#restyle { background: #808080; }
+#restyle.done { background: #f08000; }
+</style></head>
+<body>
+<div id="shown" class="box"></div>
+<div id="hidden" class="box"></div>
+<div id="restyle" class="box"></div>
+<div id="holder"></div>
+<script>
+// The runner looks at the window: green (shown), no purple (hidden), orange (restyled), cyan (added),
+// and the text "Changed by script" written into the page.
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    try {
+      document.getElementById("shown").style.display = "block";
+      document.getElementById("hidden").style.display = "none";
+      document.getElementById("restyle").className = "box done";
+      var d = document.createElement("div");
+      d.className = "box"; d.style.background = "#00c0c0";
+      document.getElementById("holder").appendChild(d);
+      var p = document.createElement("p"); p.textContent = "Changed by script";
+      document.body.appendChild(p);
+      R("layout.script-ran", true);
+    } catch (e) { R("layout.script-ran", false, "threw " + e); }
+  }, 100);
+});
+</script>
+</body></html>

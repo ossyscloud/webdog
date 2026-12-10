@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html><head><title>Web fonts</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; font-size: 20px; }
+/* Web fonts: the runner serves DejaVu Sans Mono, Sans and Sans Bold as /font/mono, sans and bold, as
+ * TrueType, WOFF and WOFF2 (?delay=ms holds one back). Text set in a web font made from the mono one
+ * is as wide as text in NetSurf's monospace (the same font); in the sans fallback it is less than half. */
+@font-face { font-family: TestTTF; src: url(/font/mono.ttf); }
+@font-face { font-family: "Test WOFF"; src: url(/font/mono.woff) format("woff"); }
+@font-face { font-family: TestWOFF2; src: url(/font/mono.woff2) format("woff2"); }
+/* The first source missing, or not a font: the next is taken. */
+@font-face { font-family: TestNext; src: url(/font/missing.woff2) format("woff2"), url(/font/mono.woff) format("woff"); }
+@font-face { font-family: TestBroken; src: url(/font/broken.woff2) format("woff2"), url(/font/mono.ttf) format("truetype"); }
+/* An Embedded OpenType source is passed over. */
+@font-face { font-family: TestEOT; src: url(/font/mono.eot) format("embedded-opentype"), url(/font/mono.ttf); }
+/* Faces by weight (one a range, as a variable font's), and by script (unicode-range). */
+@font-face { font-family: TestW; src: url(/font/sans.ttf); font-weight: 400; }
+@font-face { font-family: TestW; src: url(/font/mono.ttf); font-weight: 600 900; }
+@font-face { font-family: TestR; src: url(/font/sans.ttf); unicode-range: U+0400-045F, U+0490-0491; }
+@font-face { font-family: TestR; src: url(/font/mono.ttf); unicode-range: U+0000-00FF, U+0131; }
+/* font-display: swap shows the fallback at once and the font when it comes; optional and fallback
+ * keep the fallback when the font comes after their periods; block hides the text until it comes. */
+@font-face { font-family: TestSwap; src: url(/font/mono.ttf?delay=1500); font-display: swap; }
+@font-face { font-family: TestOpt; src: url(/font/mono.woff?delay=900); font-display: optional; }
+@font-face { font-family: TestLate; src: url(/font/mono.woff2?delay=3600); font-display: fallback; }
+@font-face { font-family: TestBlock; src: url(/font/mono.ttf?delay=2200); font-display: block; }
+span { display: inline-block; }
+#block { color: #d02020; font-size: 40px; font-family: TestBlock, sans-serif; }
+</style></head>
+<body>
+<div><span id="ref-mono" style="font-family: monospace">iiiiiiiiiiiiiiii</span></div>
+<div><span id="ref-sans" style="font-family: sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="ttf" style="font-family: TestTTF, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="woff" style="font-family: 'Test WOFF', sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="woff2" style="font-family: TestWOFF2, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="next" style="font-family: TestNext, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="broken" style="font-family: TestBroken, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="eot" style="font-family: TestEOT, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="w-normal" style="font-family: TestW, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="w-bold" style="font-family: TestW, sans-serif; font-weight: 800">iiiiiiiiiiiiiiii</span></div>
+<div><span id="range" style="font-family: TestR, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="unknown" style="font-family: NoSuchFont, monospace">iiiiiiiiiiiiiiii</span></div>
+<div><span id="swap" style="font-family: TestSwap, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="opt" style="font-family: TestOpt, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="late" style="font-family: TestLate, sans-serif">iiiiiiiiiiiiiiii</span></div>
+<div><span id="block">MMMMMMMM</span></div>
+<script>
+function w(id) { return document.getElementById(id).getBoundingClientRect().width; }
+function near(a, b) { return Math.abs(a - b) <= 2; }
+var mono, sans;
+function is(id, want) { var g = w(id); return near(g, want === "mono" ? mono : sans) || "width " + g + " (mono " + mono + ", sans " + sans + ")"; }
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    mono = w("ref-mono"); sans = w("ref-sans");
+    // (Early: the swap font not yet come, its fallback shown; the block font's text not drawn, for the runner.)
+    T("webfonts.swap-fallback-first", function () { return is("swap", "sans"); });
+    R("webfonts.block-early", true);
+  }, 500);
+  // (Late: every font that will come has come.)
+  setTimeout(function () {
+    T("webfonts.references", function () { return mono > sans * 1.5 || "mono " + mono + ", sans " + sans; });
+    T("webfonts.ttf", function () { return is("ttf", "mono"); });
+    T("webfonts.woff", function () { return is("woff", "mono"); });
+    T("webfonts.woff2", function () { return is("woff2", "mono"); });
+    T("webfonts.next-source", function () { return is("next", "mono"); });
+    T("webfonts.not-a-font", function () { return is("broken", "mono"); });
+    T("webfonts.eot-passed-over", function () { return is("eot", "mono"); });
+    T("webfonts.weight-normal", function () { return is("w-normal", "sans"); });
+    T("webfonts.weight-range", function () { return is("w-bold", "mono"); });
+    T("webfonts.unicode-range", function () { return is("range", "mono"); });
+    T("webfonts.unknown-family", function () { return is("unknown", "mono"); });
+    T("webfonts.swap-came", function () { return is("swap", "mono"); });
+    T("webfonts.optional-kept-fallback", function () { return is("opt", "sans"); });
+    T("webfonts.fallback-kept-after-period", function () { return is("late", "sans"); });
+    T("webfonts.block-came", function () { var g = w("block"); return g > 8 * 40 * 0.55 || "width " + g; });
+  }, 5000);
+});
+</script>
+</body></html>

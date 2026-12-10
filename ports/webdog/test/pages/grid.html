@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html><head><title>Grid</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; font: 10px sans-serif; }
+.g { display: grid; width: 400px; margin-bottom: 6px; }
+.g > div { background: #d0d8e0; min-height: 10px; }
+#basic { grid-template-columns: 100px 200px; gap: 10px 20px; }
+#basic > div { height: 30px; }
+#fr { grid-template-columns: 1fr 3fr; }
+#rep { grid-template-columns: repeat(3, 1fr); column-gap: 20px; width: 320px; }
+#fill { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 10px; width: 350px; }
+#fit { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; width: 500px; }
+#fill-fixed { grid-template-columns: repeat(auto-fill, 90px); width: 400px; }
+#areas { grid-template-columns: 100px 1fr; grid-template-rows: 40px auto 20px;
+  grid-template-areas: "header header" "side main" "footer footer"; }
+#areas .h { grid-area: header; } #areas .s { grid-area: side; }
+#areas .m { grid-area: main; height: 50px; } #areas .f { grid-area: footer; }
+#lines { grid-template-columns: repeat(4, 100px); grid-auto-rows: 20px; }
+#l-a { grid-column: 2 / 4; grid-row: 1 / span 2; }
+#l-b { grid-column: 1 / -1; grid-row: 3; }
+#l-c { grid-column: span 2; }
+#rows { grid-template-columns: 100px 100px; }
+#r-b { height: 45px; }
+#align { grid-template-columns: 200px 200px; grid-template-rows: 60px; align-items: center; justify-items: center; }
+#align > div { width: 50px; height: 20px; }
+#al-end { align-self: end; justify-self: end; }
+#al-start { place-self: start; }
+#implicit { grid-template-columns: 100px 100px; grid-template-rows: 30px; grid-auto-rows: 15px; }
+#flow { grid-auto-flow: column; grid-template-rows: 20px 20px; grid-auto-columns: 60px; width: auto; }
+#dense { grid-template-columns: repeat(3, 100px); grid-auto-flow: row dense; grid-auto-rows: 20px; }
+#d-wide { grid-column: span 3; }
+#intrinsic { grid-template-columns: min-content max-content auto; width: 400px; }
+#intrinsic span { display: inline-block; width: 50px; height: 10px; background: #406080; }
+#jc { grid-template-columns: 100px 100px; justify-content: center; }
+#jc-between { grid-template-columns: 50px 50px 50px; justify-content: space-between; }
+#inline { display: inline-grid; grid-template-columns: 70px 80px; column-gap: 5px; }
+#short { grid: auto-flow 25px / 1fr 1fr; }
+#tpl { grid-template: [top] "a b" 30px [mid] "c c" 20px [bottom] / 120px 1fr; }
+#tpl .a { grid-area: a; } #tpl .b { grid-area: b; } #tpl .c { grid-area: c; }
+#named { grid-template-columns: [one] 100px [two] 150px [three] 50px [four]; }
+#n-a { grid-column: two / four; }
+#n-b { grid-column-start: one; grid-column-end: span two; }
+#nested { grid-template-columns: 200px 200px; }
+#nested > .inner { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+#order { grid-template-columns: 100px 100px 100px; }
+#o-last { order: 2; } #o-first { order: -1; }
+#auto-stretch { grid-template-columns: auto auto; }
+#auto-start { grid-template-columns: auto auto; justify-content: start; }
+#auto-stretch span, #auto-start span { display: inline-block; width: 40px; height: 10px; }
+#margins { grid-template-columns: 300px; }
+#margins > div { width: 100px; margin: 0 auto; height: 10px; }
+#pct { grid-template-columns: 25% 50% 25%; }
+#minmax-px { grid-template-columns: minmax(150px, 200px) 1fr; }
+#fit-content { grid-template-columns: fit-content(80px) 1fr; }
+#fit-content span { display: inline-block; width: 60px; height: 10px; }
+#vargrid { --cols: 3; grid-template-columns: repeat(var(--cols), 50px); }
+#paint { position: absolute; left: 450px; top: 0; display: grid; grid-template-columns: 60px 60px; grid-template-rows: 40px 40px; gap: 4px; width: 124px; }
+#paint > div { background: #1fa055; }
+#paint > div + div { background: #a0551f; }
+#paint > div + div + div { background: #551fa0; }
+#paint > div + div + div + div { background: #a01f55; }
+</style></head>
+<body>
+<div class="g" id="basic"><div id="b1"></div><div id="b2"></div><div id="b3"></div><div id="b4"></div></div>
+<div class="g" id="fr"><div id="f1"></div><div id="f2"></div></div>
+<div class="g" id="rep"><div id="p1"></div><div id="p2"></div><div id="p3"></div></div>
+<div class="g" id="fill"><div id="fi1"></div><div></div><div></div><div id="fi4"></div></div>
+<div class="g" id="fit"><div id="ft1"></div><div id="ft2"></div></div>
+<div class="g" id="fill-fixed"><div></div><div></div><div></div><div></div><div id="ff5"></div></div>
+<div class="g" id="areas"><div class="f" id="a-f"></div><div class="m" id="a-m"></div><div class="s" id="a-s"></div><div class="h" id="a-h"></div></div>
+<div class="g" id="lines"><div id="l-a"></div><div id="l-b"></div><div id="l-c"></div><div id="l-d"></div></div>
+<div class="g" id="rows"><div id="r-a"></div><div id="r-b"></div><div id="r-c"></div></div>
+<div class="g" id="align"><div id="al-c"></div><div id="al-end"></div></div>
+<div class="g" id="align2" style="grid-template-columns: 200px; grid-template-rows: 60px; align-items: center; justify-items: center"><div id="al-start" style="width: 50px; height: 20px"></div></div>
+<div class="g" id="implicit"><div></div><div></div><div id="im3"></div><div></div><div id="im5"></div></div>
+<div class="g" id="flow"><div id="fl1"></div><div id="fl2"></div><div id="fl3"></div></div>
+<div class="g" id="dense"><div id="d1"></div><div id="d-wide"></div><div id="d3"></div></div>
+<div class="g" id="intrinsic"><div id="in1"><span></span><span></span></div><div id="in2"><span></span><span></span></div><div id="in3"></div></div>
+<div class="g" id="jc"><div id="jc1"></div><div></div></div>
+<div class="g" id="jc-between"><div></div><div id="jcb2"></div><div id="jcb3"></div></div>
+<div><div id="inline"><div></div><div></div></div></div>
+<div class="g" id="short"><div id="sh1"></div><div id="sh2"></div><div id="sh3"></div></div>
+<div class="g" id="tpl"><div class="c" id="t-c"></div><div class="b" id="t-b"></div><div class="a" id="t-a"></div></div>
+<div class="g" id="named"><div id="n-a"></div><div id="n-b"></div></div>
+<div class="g" id="nested"><div></div><div class="inner" id="inner"><div id="nn1"></div><div id="nn2"></div></div></div>
+<div class="g" id="order"><div id="o-last"></div><div id="o-mid"></div><div id="o-first"></div></div>
+<div class="g" id="auto-stretch"><div id="as1"><span></span></div><div><span></span></div></div>
+<div class="g" id="auto-start"><div id="ast1"><span></span></div><div id="ast2"><span></span></div></div>
+<div class="g" id="margins"><div id="mg"></div></div>
+<div class="g" id="pct"><div></div><div id="pc2"></div><div id="pc3"></div></div>
+<div class="g" id="minmax-px"><div id="mm1"></div><div id="mm2"></div></div>
+<div class="g" id="fit-content"><div id="fc1"><span></span><span></span></div><div id="fc2"></div></div>
+<div class="g" id="vargrid"><div></div><div></div><div id="vg3"></div></div>
+<div class="g" id="text" style="grid-template-columns: 100px 100px">some text<div id="tx2"></div></div>
+<div class="g" id="abs" style="position: relative; grid-template-columns: 100px 100px"><div></div><div id="ab" style="position: absolute; right: 0; top: 0; width: 20px; height: 20px"></div><div id="ab3"></div></div>
+<div style="display: flex; width: 400px"><div class="g" id="inflex" style="width: auto; flex: 1; grid-template-columns: 1fr 1fr"><div></div><div id="if2"></div></div><div style="width: 100px; height: 10px"></div></div>
+<div id="paint"><div></div><div></div><div></div><div></div></div>
+<script>
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+// An item's place in its container: [left, top, width, height].
+function at(id) {
+  var e = document.getElementById(id), c = e.parentNode.getBoundingClientRect(), b = e.getBoundingClientRect();
+  return [Math.round(b.left - c.left), Math.round(b.top - c.top), Math.round(b.width), Math.round(b.height)];
+}
+function eq(id, want, slack) {
+  var got = at(id);
+  for (var i = 0; i < 4; i++) {
+    if (want[i] === null) continue;
+    if (Math.abs(got[i] - want[i]) > (slack || 0)) return id + " " + got.join(",") + " want " + want.join(",");
+  }
+  return true;
+}
+function all() {
+  var r = true;
+  for (var i = 0; i < arguments.length; i++) if (arguments[i] !== true) return arguments[i];
+  return r;
+}
+window.addEventListener("load", function () { setTimeout(function () {
+  T("grid.computed-display", function () { return getComputedStyle(document.getElementById("basic")).display === "grid" || getComputedStyle(document.getElementById("basic")).display; });
+  T("grid.fixed-columns-gap", function () { return all(eq("b1", [0, 0, 100, 30]), eq("b2", [120, 0, 200, 30]), eq("b3", [0, 40, 100, 30]), eq("b4", [120, 40, 200, 30])); });
+  T("grid.fr", function () { return all(eq("f1", [0, 0, 100, null]), eq("f2", [100, 0, 300, null])); });
+  T("grid.repeat-count", function () { return all(eq("p1", [0, 0, 93, null], 1), eq("p2", [113, 0, 93, null], 1), eq("p3", [227, 0, 93, null], 1)); });
+  T("grid.auto-fill", function () { return all(eq("fi1", [0, 0, 110, null]), eq("fi4", [0, null, 110, null])); });
+  T("grid.auto-fit-collapses", function () { return all(eq("ft1", [0, 0, 245, null]), eq("ft2", [255, 0, 245, null])); });
+  T("grid.auto-fill-fixed", function () { return eq("ff5", [0, null, 90, null]); });
+  T("grid.areas", function () { return all(eq("a-h", [0, 0, 400, 40]), eq("a-s", [0, 40, 100, 50]), eq("a-m", [100, 40, 300, 50]), eq("a-f", [0, 90, 400, 20])); });
+  T("grid.lines-and-spans", function () { return all(eq("l-a", [100, 0, 200, 40]), eq("l-b", [0, 40, 400, 20])); });
+  T("grid.auto-placed-around", function () { return all(eq("l-c", [0, 60, 200, 20]), eq("l-d", [200, 60, 100, 20])); });
+  T("grid.row-height-stretch", function () { return all(eq("r-a", [0, 0, 100, 45]), eq("r-b", [100, 0, 100, 45]), eq("r-c", [0, 45, 100, null])); });
+  T("grid.align-center", function () { return eq("al-c", [75, 20, 50, 20]); });
+  T("grid.align-end", function () { return eq("al-end", [350, 40, 50, 20]); });
+  T("grid.place-self", function () { return eq("al-start", [0, 0, 50, 20]); });
+  T("grid.implicit-rows", function () { return all(eq("im3", [0, 30, 100, 15]), eq("im5", [0, 45, 100, 15])); });
+  T("grid.flow-column", function () { return all(eq("fl1", [0, 0, 60, 20]), eq("fl2", [0, 20, 60, 20]), eq("fl3", [60, 0, 60, 20])); });
+  T("grid.dense", function () { return all(eq("d1", [0, 0, 100, 20]), eq("d-wide", [0, 20, 300, 20]), eq("d3", [100, 0, 100, 20])); });
+  T("grid.intrinsic", function () { return all(eq("in1", [0, 0, 50, null]), eq("in2", [50, 0, 100, null]), eq("in3", [150, 0, 250, null])); });
+  T("grid.justify-content-center", function () { return eq("jc1", [100, 0, 100, null]); });
+  T("grid.justify-content-between", function () { return all(eq("jcb2", [175, 0, 50, null]), eq("jcb3", [350, 0, 50, null])); });
+  T("grid.inline-grid-width", function () { return Math.round(r("inline").width) === 155 || Math.round(r("inline").width); });
+  T("grid.shorthand", function () { return all(eq("sh1", [0, 0, 200, 25]), eq("sh2", [200, 0, 200, 25]), eq("sh3", [0, 25, 200, 25])); });
+  T("grid.template-shorthand", function () { return all(eq("t-a", [0, 0, 120, 30]), eq("t-b", [120, 0, 280, 30]), eq("t-c", [0, 30, 400, 20])); });
+  T("grid.named-lines", function () { return all(eq("n-a", [100, 0, 200, null]), eq("n-b", [0, 10, 100, null])); });
+  T("grid.nested", function () { return all(eq("inner", [200, 0, 200, null]), eq("nn1", [0, 0, 95, null]), eq("nn2", [105, 0, 95, null])); });
+  T("grid.order", function () { return all(eq("o-first", [0, 0, 100, null]), eq("o-mid", [100, 0, 100, null]), eq("o-last", [200, 0, 100, null])); });
+  T("grid.auto-tracks-stretch", function () { return eq("as1", [0, 0, 200, null]); });
+  T("grid.auto-tracks-start", function () { return all(eq("ast1", [0, 0, 40, null]), eq("ast2", [40, 0, 40, null])); });
+  T("grid.auto-margins", function () { return eq("mg", [100, 0, 100, 10]); });
+  T("grid.percent-tracks", function () { return all(eq("pc2", [100, 0, 200, null]), eq("pc3", [300, 0, 100, null])); });
+  T("grid.minmax-px", function () { return all(eq("mm1", [0, 0, 200, null]), eq("mm2", [200, 0, 200, null])); });
+  T("grid.fit-content", function () { return eq("fc1", [0, 0, 80, null]); });
+  T("grid.var-repeat", function () { return eq("vg3", [100, 0, 50, null]); });
+  T("grid.computed-keywords", function () {
+    var a = getComputedStyle(document.getElementById("align")), f = getComputedStyle(document.getElementById("flow"));
+    var e = getComputedStyle(document.getElementById("al-end"));
+    var v = [a.justifyItems, a.alignItems, f.gridAutoFlow, e.justifySelf, getComputedStyle(document.getElementById("auto-start")).justifyContent].join(",");
+    return v === "center,center,column,end,start" || v;
+  });
+  T("grid.text-item", function () { return eq("tx2", [100, 0, 100, null]); });
+  T("grid.absolute-child", function () { return all(eq("ab3", [100, 0, 100, null]), eq("ab", [380, 0, 20, 20])); });
+  T("grid.in-flex", function () { return eq("if2", [150, 0, 150, null]); });
+  R("grid.done", true);
+}, 100); });
+</script>
+</body></html>

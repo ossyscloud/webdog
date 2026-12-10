@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html><head><title>Idle</title>
+<style>
+body { margin: 0; background: #ffffff; font: 14px sans-serif; }
+.card { width: 300px; padding: 10px; margin: 8px; background: #e0e8f0; transition: opacity 300ms, transform 300ms ease-out, background-color 200ms; }
+.card:hover { opacity: 0.8; }
+@keyframes pop { from { transform: scale(0.9); } to { transform: scale(1); } }
+.done { animation: pop 200ms ease-out; }
+</style></head>
+<body>
+<div class="card">A card with transitions, never changed.</div>
+<div class="card done">A card whose short animation ran once, at load.</div>
+<div class="card">Another card.</div>
+<p>Nothing on this page moves after its first second.</p>
+</body></html>

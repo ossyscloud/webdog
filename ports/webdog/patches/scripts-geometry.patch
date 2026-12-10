@@ -1,0 +1,112 @@
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1228,6 +1228,10 @@
+  * Convert an ELEMENT node to a box tree fragment,
+  * then schedule conversion of the next ELEMENT node
+  */
++/* OSSys: while true, a conversion goes on to its end without yielding
++ * (dom_to_box_now). */
++static bool convert_now = false;
++
+ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ {
+ 	dom_node *next;
+@@ -1305,7 +1309,7 @@
+ 			free(ctx);
+ 			return;
+ 		}
+-	} while (++num_processed < max_processed_before_yield);
++	} while (++num_processed < max_processed_before_yield || convert_now);
+ 
+ 	/* More work to do: schedule a continuation */
+ 	guit->misc->schedule(0, (void *)convert_xml_to_box, ctx);
+@@ -1348,6 +1352,16 @@
+ }
+ 
+ 
++/* exported function documented in html/box_construct.h */
++void dom_to_box_now(void *box_conversion_context)
++{
++	guit->misc->schedule(-1, (void *)convert_xml_to_box, box_conversion_context);
++	convert_now = true;
++	convert_xml_to_box(box_conversion_context);
++	convert_now = false;
++}
++
++
+ /* exported function documented in html/box_construct.h */
+ nserror cancel_dom_to_box(void *box_conversion_context)
+ {
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -89,6 +89,12 @@
+  */
+ nserror cancel_dom_to_box(void *box_conversion_context);
+ 
++/**
++ * OSSys: finishes a conversion begun by dom_to_box at once (its callback is
++ * called before this returns).
++ */
++void dom_to_box_now(void *box_conversion_context);
++
+ 
+ /**
+  * Retrieve the box for a dom node, if there is one
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -313,6 +313,13 @@
+  */
+ void html_dom_changed(html_content *html);
+ 
++/**
++ * OSSys: brings the layout up to date with the DOM now (a script asks where
++ * something is), if the page has been laid out: what html_dom_changed would
++ * have done a moment later is done at once. False if there is no layout.
++ */
++bool html_layout_now(html_content *html);
++
+ 
+ /* in html/redraw.c */
+ bool html_redraw(struct content *c, struct content_redraw_data *data,
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1894,8 +1894,10 @@
+ {
+ 	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
+ 
+-	*sx = bwidget->scrollx;
+-	*sy = bwidget->scrolly;
++	/* (OSSys: where it is going to, a scroll asked for being done at the
++	 * next redraw: a script that scrolls the window reads it back.) */
++	*sx = bwidget->scrollx + bwidget->panx;
++	*sy = bwidget->scrolly + bwidget->pany;
+ 
+ 	return true;
+ }
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1352,6 +1352,24 @@
+ }
+ 
+ /* exported interface documented in html/private.h */
++bool html_layout_now(html_content *c)
++{
++	/* (Before the first layout there is nothing to bring up to date.) */
++	if (c->had_initial_layout == false || c->layout == NULL)
++		return false;
++	if (c->base.locked || c->reflowing)
++		return true;
++	if (c->rebuild_pending && c->box_conversion_context == NULL) {
++		guit->misc->schedule(-1, html_rebuild, c);
++		html_rebuild(c);
++	}
++	/* (The rebuild's conversion, finished now: it lays the page out.) */
++	if (c->box_conversion_context != NULL && c->rebuild_old_layout != NULL)
++		dom_to_box_now(c->box_conversion_context);
++	return c->layout != NULL;
++}
++
++/* exported interface documented in html/private.h */
+ void html_dom_changed(html_content *c)
+ {
+ 	int delay;

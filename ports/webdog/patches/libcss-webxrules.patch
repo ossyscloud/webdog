@@ -1,0 +1,851 @@
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -113,6 +113,19 @@
+ static css_error kf_content(css_language *c, css_rule *rule,
+ 		const parserutils_vector *vector);
+ static css_error kf_end(css_language *c);
++/* (OSSys) @property: a stand-in for the rule on the context stack while its
++ * descriptors are read; @layer and @supports (and @media inside another of
++ * them) as rules that hold rules. */
++static css_rule pr_rule = { .type = CSS_RULE_UNKNOWN,
++	.ptype = CSS_RULE_PARENT_STYLESHEET };
++static css_error pr_content(css_language *c, const parserutils_vector *vector);
++static css_error pr_end(css_language *c);
++static css_rule *group_parent(css_language *c);
++static css_error nested_at_rule(css_language *c,
++		const parserutils_vector *vector);
++static css_error group_rule(css_language *c, bool applies, css_rule **rule);
++static bool supports(css_language *c, const parserutils_vector *vector,
++		int32_t ctx);
+ static void text_add(struct css__text *b, const char *s, size_t n);
+ 
+ static css_error parseProperty(css_language *c,
+@@ -168,6 +181,8 @@
+ 	c->strings = sheet->propstrings;
+ 	c->kf_name = NULL;
+ 	memset(&c->kf_text, 0, sizeof c->kf_text);
++	c->pr_name = c->pr_initial = NULL;
++	c->pr_inherits = true;
+ 
+ 	*language = c;
+ 
+@@ -204,6 +219,10 @@
+ 	if (language->kf_name != NULL)
+ 		lwc_string_unref(language->kf_name);
+ 	free(language->kf_text.p);
++	if (language->pr_name != NULL)
++		lwc_string_unref(language->pr_name);
++	if (language->pr_initial != NULL)
++		lwc_string_unref(language->pr_initial);
+ 
+ 	free(language);
+ 
+@@ -585,7 +604,8 @@
+ 			return error;
+ 		}
+ 
+-		error = css__stylesheet_add_rule(c->sheet, rule, NULL);
++		/* (OSSys) inside @media, @supports or @layer: within it */
++		error = css__stylesheet_add_rule(c->sheet, rule, group_parent(c));
+ 		if (error != CSS_OK) {
+ 			css__stylesheet_rule_destroy(c->sheet, rule);
+ 			return error;
+@@ -675,6 +695,43 @@
+ 		c->kf_text.failed = false;
+ 		rule = &kf_rule;
+ 		c->state = HAD_RULE;
++	} else if (lwc_string_length(atkeyword->idata) == 5 &&
++			strncasecmp(lwc_string_data(atkeyword->idata),
++				"layer", 5) == 0) {
++		/* (OSSys) @layer: its rules as if it were not there (in the
++		 * order they come, which is the layers' order where a sheet
++		 * keeps them in order); "@layer a, b;" names layers only. */
++		error = group_rule(c, true, &rule);
++		if (error != CSS_OK)
++			return error;
++		c->state = HAD_RULE;
++	} else if (lwc_string_length(atkeyword->idata) == 8 &&
++			strncasecmp(lwc_string_data(atkeyword->idata),
++				"supports", 8) == 0) {
++		/* (OSSys) @supports: its rules apply if its condition holds,
++		 * a declaration holding if this parser reads it */
++		error = group_rule(c, supports(c, vector, ctx), &rule);
++		if (error != CSS_OK)
++			return error;
++		c->state = HAD_RULE;
++	} else if (lwc_string_length(atkeyword->idata) == 8 &&
++			strncasecmp(lwc_string_data(atkeyword->idata),
++				"property", 8) == 0) {
++		/* (OSSys) @property --name { initial-value: ...; } */
++		token = parserutils_vector_iterate(vector, &ctx);
++		if (token == NULL || token->type != CSS_TOKEN_IDENT ||
++				lwc_string_length(token->idata) < 3 ||
++				strncmp(lwc_string_data(token->idata), "--", 2) != 0)
++			return CSS_INVALID;
++		if (c->pr_name != NULL)
++			lwc_string_unref(c->pr_name);
++		if (c->pr_initial != NULL)
++			lwc_string_unref(c->pr_initial);
++		c->pr_name = lwc_string_ref(token->idata);
++		c->pr_initial = NULL;
++		c->pr_inherits = true;
++		rule = &pr_rule;
++		c->state = HAD_RULE;
+ 	} else {
+ 		return CSS_INVALID;
+ 	}
+@@ -750,6 +807,12 @@
+ 		return css_error_from_parserutils_error(perror);
+ 	}
+ 
++	/* (OSSys) the end of an at-rule inside another's block */
++	entry = parserutils_stack_get_current(c->context);
++	if (entry != NULL && entry->type == CSS_PARSER_BLOCK_CONTENT &&
++			entry->data == rule)
++		parserutils_stack_pop(c->context, NULL);
++
+ 	/* (OSSys) the end of a keyframe, or of @keyframes */
+ 	if (rule == &kf_frame || rule == &kf_skip) {
+ 		entry = parserutils_stack_get_current(c->context);
+@@ -761,6 +824,8 @@
+ 	}
+ 	if (rule == &kf_rule)
+ 		return kf_end(c);
++	if (rule == &pr_rule)
++		return pr_end(c);
+ 
+ 	/* If the block we just popped off the stack was associated with a
+ 	 * non-block stack entry, and that entry is not a top-level statement,
+@@ -783,12 +848,24 @@
+ 	 * current block is associated with @media). */
+ 
+ 	entry = parserutils_stack_get_current(c->context);
++	/* (OSSys) an at-rule inside a block that had no block of its own
++	 * ("@layer a, b;"): done with */
++	if (entry != NULL && entry->type == CSS_PARSER_BLOCK_CONTENT) {
++		parserutils_stack_pop(c->context, NULL);
++		entry = parserutils_stack_get_current(c->context);
++	}
+ 	if (entry == NULL || entry->data == NULL)
+ 		return CSS_INVALID;
+ 
+ 	rule = entry->data;
++	/* (OSSys) an at-rule inside @media, @supports or @layer */
++	if (rule != &kf_rule && rule != &kf_frame && rule != &kf_skip &&
++			rule != &pr_rule && rule->type == CSS_RULE_MEDIA)
++		return nested_at_rule(c, vector);
+ 	if (rule == &kf_rule || rule == &kf_frame || rule == &kf_skip)
+ 		return kf_content(c, rule, vector);
++	if (rule == &pr_rule)
++		return pr_content(c, vector);
+ 	if (rule == NULL || (rule->type != CSS_RULE_SELECTOR &&
+ 			rule->type != CSS_RULE_PAGE &&
+ 			rule->type != CSS_RULE_MEDIA &&
+@@ -859,6 +936,8 @@
+ 		return CSS_INVALID;
+ 
+ 	rule = entry->data;
++	if (rule == &pr_rule)
++		return pr_content(c, vector);
+ 	if (rule == NULL || (rule->type != CSS_RULE_SELECTOR &&
+ 				rule->type != CSS_RULE_PAGE &&
+ 				rule->type != CSS_RULE_FONT_FACE))
+@@ -1513,6 +1592,36 @@
+ 	return CSS_OK;
+ }
+ 
++/* (OSSys) The name an attribute selector that never matches tests for. */
++static lwc_string *never_name;
++
++/* (OSSys) Whether a pseudo-class (or, after "::", a pseudo-element) is one
++ * browsers know that this one never matches. */
++static bool never_pseudo(lwc_string *name, bool element)
++{
++	static const char *const classes[] = { "host", "host-context",
++		"focus-visible", "focus-within", "placeholder-shown", "autofill",
++		"-webkit-autofill", "popover-open", "open", "modal", "fullscreen",
++		"picture-in-picture", "user-invalid", "user-valid", "invalid",
++		"valid", "indeterminate", "default", "read-only", "read-write",
++		"optional", "required", "in-range", "out-of-range", "playing",
++		"paused", "blank", "local-link", "target-within", "dir", "state",
++		"current", "past", "future", NULL };
++	static const char *const elements[] = { "placeholder", "selection",
++		"backdrop", "file-selector-button", "marker", "cue", "part",
++		"slotted", "spelling-error", "grammar-error", "target-text",
++		"highlight", "view-transition", "view-transition-group",
++		"view-transition-image-pair", "view-transition-old",
++		"view-transition-new", "details-content", NULL };
++	const char *const *list = element ? elements : classes;
++	const char *d = lwc_string_data(name);
++	size_t n = lwc_string_length(name);
++	for (; *list != NULL; list++)
++		if (strlen(*list) == n && strncasecmp(*list, d, n) == 0)
++			return true;
++	return false;
++}
++
+ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
+ 		int32_t *ctx, bool in_not, css_selector_detail *specific)
+ {
+@@ -1603,6 +1712,51 @@
+ 		}
+ 	}
+ 
++	/* (OSSys) :any-link is :link (nothing is visited here) */
++	if (lut_idx == N_ELEMENTS(pseudo_lut) && !require_element &&
++			token->type == CSS_TOKEN_IDENT &&
++			lwc_string_length(qname.name) == 8 &&
++			strncasecmp(lwc_string_data(qname.name), "any-link", 8) == 0) {
++		qname.name = c->strings[LINK];
++		for (lut_idx = 0; pseudo_lut[lut_idx].index != LINK; lut_idx++)
++			;
++		type = CSS_SELECTOR_PSEUDO_CLASS;
++	}
++
++	/* (OSSys) Pseudo-classes and pseudo-elements browsers know that this
++	 * one never matches (states it does not keep, :host outside a shadow
++	 * tree) or never makes (::placeholder, ::backdrop...): they match
++	 * nothing, as an attribute no element has, instead of making the
++	 * whole rule invalid (Tailwind's preflight names ::backdrop and
++	 * ::file-selector-button with *, ::before and ::after). */
++	if (lut_idx == N_ELEMENTS(pseudo_lut) && never_pseudo(qname.name,
++			require_element)) {
++		if (token->type == CSS_TOKEN_FUNCTION) {
++			int depth = 1;
++			while (depth > 0 && (token = parserutils_vector_iterate(
++					vector, ctx)) != NULL) {
++				if (token->type == CSS_TOKEN_EOF)
++					return CSS_INVALID;
++				if (token->type == CSS_TOKEN_FUNCTION ||
++						tokenIsChar(token, '('))
++					depth++;
++				else if (tokenIsChar(token, ')'))
++					depth--;
++			}
++			if (depth > 0)
++				return CSS_INVALID;
++		}
++		if (never_name == NULL && lwc_intern_string("-ossys-never-matches-",
++				21, &never_name) != lwc_error_ok)
++			return CSS_NOMEM;
++		qname.ns = NULL;
++		qname.name = never_name;
++		detail_value.string = NULL;
++		return css__stylesheet_selector_detail_init(c->sheet,
++				CSS_SELECTOR_ATTRIBUTE, &qname, detail_value,
++				CSS_SELECTOR_DETAIL_VALUE_STRING, false, specific);
++	}
++
+ 	/* Not found: invalid */
+ 	if (lut_idx == N_ELEMENTS(pseudo_lut))
+ 		return CSS_INVALID;
+@@ -2575,3 +2729,412 @@
+ 	c->kf_text.len = 0;
+ 	return error;
+ }
++
++
++/******************************************************************************
++ * @layer, @supports and @property (OSSys)                                     *
++ ******************************************************************************/
++
++/* The rule an at-rule being read is inside, if it is @media, @supports or
++ * @layer (all three are media rules here); else NULL. */
++static css_rule *group_parent(css_language *c)
++{
++	context_entry *cur = parserutils_stack_get_current(c->context);
++	css_rule *r;
++	if (cur == NULL || cur->type == CSS_PARSER_START_STYLESHEET)
++		return NULL;
++	r = cur->data;
++	if (r == NULL || r == &kf_rule || r == &kf_frame || r == &kf_skip ||
++			r == &pr_rule || r->type != CSS_RULE_MEDIA)
++		return NULL;
++	return r;
++}
++
++/* A rule holding rules, as @media all (applies) or @media not all: put in
++ * the sheet, or in the rule it is inside. */
++static css_error group_rule(css_language *c, bool applies, css_rule **rule)
++{
++	css_mq_query *media = calloc(1, sizeof *media);
++	css_error error;
++	if (media == NULL)
++		return CSS_NOMEM;
++	media->type = CSS_MEDIA_ALL;
++	media->negate_type = applies ? 0 : 1;
++	error = css__stylesheet_rule_create(c->sheet, CSS_RULE_MEDIA, rule);
++	if (error != CSS_OK) {
++		css__mq_query_destroy(media);
++		return error;
++	}
++	error = css__stylesheet_rule_set_media(c->sheet, *rule, media);
++	if (error != CSS_OK) {
++		css__stylesheet_rule_destroy(c->sheet, *rule);
++		css__mq_query_destroy(media);
++		return error;
++	}
++	error = css__stylesheet_add_rule(c->sheet, *rule, group_parent(c));
++	if (error != CSS_OK) {
++		css__stylesheet_rule_destroy(c->sheet, *rule);
++		return error;
++	}
++	return CSS_OK;
++}
++
++static bool sup_is(const css_token *t, int ch)
++{
++	return t != NULL && t->type == CSS_TOKEN_CHAR &&
++			lwc_string_length(t->idata) == 1 &&
++			lwc_string_data(t->idata)[0] == ch;
++}
++
++static bool sup_ident(const css_token *t, const char *word)
++{
++	size_t n = strlen(word);
++	return t != NULL && t->type == CSS_TOKEN_IDENT &&
++			lwc_string_length(t->idata) == n &&
++			strncasecmp(lwc_string_data(t->idata), word, n) == 0;
++}
++
++static void sup_ws(const parserutils_vector *v, int32_t *i)
++{
++	const css_token *t;
++	while ((t = parserutils_vector_peek(v, *i)) != NULL &&
++			(t->type == CSS_TOKEN_S || t->type == CSS_TOKEN_COMMENT))
++		(*i)++;
++}
++
++/* The position of the ")" that closes what is open at i (after a "(" or a
++ * function's name), or -1. */
++static int32_t sup_close(const parserutils_vector *v, int32_t i)
++{
++	const css_token *t;
++	int depth = 1;
++	for (; (t = parserutils_vector_peek(v, i)) != NULL; i++) {
++		if (t->type == CSS_TOKEN_EOF)
++			return -1;
++		if (t->type == CSS_TOKEN_FUNCTION || sup_is(t, '(') ||
++				sup_is(t, '['))
++			depth++;
++		else if (sup_is(t, ')') || sup_is(t, ']')) {
++			if (--depth == 0)
++				return i;
++		}
++	}
++	return -1;
++}
++
++/* Whether the declaration "name: tokens [from, to)" is one this parser
++ * reads. */
++static bool sup_declaration(css_language *c, const css_token *name,
++		const parserutils_vector *v, int32_t from, int32_t to)
++{
++	parserutils_vector *tmp;
++	css_style *probe = NULL;
++	css_prop_handler handler = NULL;
++	int32_t i, zero = 0;
++	bool ok = false, match;
++	const css_token *t;
++
++	if (lwc_string_length(name->idata) > 2 &&
++			strncmp(lwc_string_data(name->idata), "--", 2) == 0)
++		return true;
++	for (i = FIRST_PROP; i <= LAST_PROP; i++) {
++		if (lwc_string_caseless_isequal(name->idata, c->strings[i],
++				&match) == lwc_error_ok && match) {
++			handler = property_handlers[i - FIRST_PROP];
++			break;
++		}
++	}
++	if (handler == NULL)
++		return false;
++	while (to > from && (t = parserutils_vector_peek(v, to - 1)) != NULL &&
++			(t->type == CSS_TOKEN_S || t->type == CSS_TOKEN_COMMENT))
++		to--;
++	while (from < to && (t = parserutils_vector_peek(v, from)) != NULL &&
++			(t->type == CSS_TOKEN_S || t->type == CSS_TOKEN_COMMENT))
++		from++;
++	if (from >= to)
++		return false;
++	for (i = from; i < to; i++) {
++		/* (a value with var() holds when it is used) */
++		t = parserutils_vector_peek(v, i);
++		if (t->type == CSS_TOKEN_FUNCTION && lwc_string_length(t->idata) == 3 &&
++				strncasecmp(lwc_string_data(t->idata), "var", 3) == 0)
++			return true;
++	}
++	if (parserutils_vector_create(sizeof(css_token), to - from + 1, &tmp) !=
++			PARSERUTILS_OK)
++		return false;
++	for (i = from; i < to; i++)
++		parserutils_vector_append(tmp, (void *)
++				parserutils_vector_peek(v, i));
++	if (css__stylesheet_style_create(c->sheet, &probe) == CSS_OK) {
++		if (handler(c, tmp, &zero, probe) == CSS_OK) {
++			sup_ws(tmp, &zero);
++			ok = parserutils_vector_peek(tmp, zero) == NULL;
++		}
++		css__stylesheet_style_destroy(probe);
++	}
++	parserutils_vector_destroy(tmp);
++	return ok;
++}
++
++static int sup_condition(css_language *c, const parserutils_vector *v,
++		int32_t *i);
++
++/* One "( ... )" or function of a condition: 1 holds, 0 does not, -1 not
++ * understood (which does not hold either). */
++static int sup_in_parens(css_language *c, const parserutils_vector *v,
++		int32_t *i)
++{
++	const css_token *t;
++	int32_t end, at;
++
++	sup_ws(v, i);
++	t = parserutils_vector_peek(v, *i);
++	if (t == NULL)
++		return -1;
++	if (t->type == CSS_TOKEN_FUNCTION) {
++		bool sel = lwc_string_length(t->idata) == 8 &&
++			strncasecmp(lwc_string_data(t->idata), "selector", 8) == 0;
++		int r = 0;
++		end = sup_close(v, *i + 1);
++		if (end < 0)
++			return -1;
++		if (sel) {
++			css_selector *s = NULL;
++			at = *i + 1;
++			sup_ws(v, &at);
++			if (parseSelector(c, v, &at, &s) == CSS_OK) {
++				sup_ws(v, &at);
++				r = at == end;
++				css__stylesheet_selector_destroy(c->sheet, s);
++			}
++		}
++		*i = end + 1;
++		return r;
++	}
++	if (!sup_is(t, '('))
++		return -1;
++	end = sup_close(v, *i + 1);
++	if (end < 0)
++		return -1;
++	at = *i + 1;
++	sup_ws(v, &at);
++	t = parserutils_vector_peek(v, at);
++	if (t != NULL && t->type == CSS_TOKEN_IDENT) {
++		int32_t colon = at + 1;
++		sup_ws(v, &colon);
++		if (sup_is(parserutils_vector_peek(v, colon), ':')) {
++			bool ok = sup_declaration(c, t, v, colon + 1, end);
++			*i = end + 1;
++			return ok ? 1 : 0;
++		}
++	}
++	{
++		int r = sup_condition(c, v, &at);
++		sup_ws(v, &at);
++		*i = end + 1;
++		return at == end ? r : -1;
++	}
++}
++
++/* not X, X and Y and ..., X or Y or ... */
++static int sup_condition(css_language *c, const parserutils_vector *v,
++		int32_t *i)
++{
++	const css_token *t;
++	int r, op = 0;
++
++	sup_ws(v, i);
++	t = parserutils_vector_peek(v, *i);
++	if (sup_ident(t, "not")) {
++		(*i)++;
++		r = sup_in_parens(c, v, i);
++		return r < 0 ? -1 : !r;
++	}
++	r = sup_in_parens(c, v, i);
++	for (;;) {
++		int32_t at = *i;
++		int r2, this_op;
++		sup_ws(v, &at);
++		t = parserutils_vector_peek(v, at);
++		if (sup_ident(t, "and"))
++			this_op = 1;
++		else if (sup_ident(t, "or"))
++			this_op = 2;
++		else
++			break;
++		if (op != 0 && op != this_op)
++			return -1;	/* (and and or mixed without brackets) */
++		op = this_op;
++		*i = at + 1;
++		r2 = sup_in_parens(c, v, i);
++		if (r < 0 || r2 < 0)
++			r = op == 2 && (r == 1 || r2 == 1) ? 1 : r < 0 || r2 < 0 ? -1 : 0;
++		else
++			r = op == 1 ? (r && r2) : (r || r2);
++	}
++	return r;
++}
++
++/* Whether @supports's condition, the tokens from ctx, holds. */
++static bool supports(css_language *c, const parserutils_vector *vector,
++		int32_t ctx)
++{
++	int r = sup_condition(c, vector, &ctx);
++	const css_token *t;
++	sup_ws(vector, &ctx);
++	t = parserutils_vector_peek(vector, ctx);
++	if (t != NULL && t->type != CSS_TOKEN_EOF)
++		return false;
++	return r == 1;
++}
++
++/* A descriptor of @property: initial-value and inherits are kept. */
++static css_error pr_content(css_language *c, const parserutils_vector *vector)
++{
++	int32_t i = 0, end;
++	const css_token *name, *t;
++
++	sup_ws(vector, &i);
++	name = parserutils_vector_peek(vector, i);
++	if (name == NULL || name->type != CSS_TOKEN_IDENT)
++		return CSS_OK;
++	i++;
++	sup_ws(vector, &i);
++	if (!sup_is(parserutils_vector_peek(vector, i), ':'))
++		return CSS_OK;
++	i++;
++	for (end = i; (t = parserutils_vector_peek(vector, end)) != NULL &&
++			t->type != CSS_TOKEN_EOF && !sup_is(t, ';'); end++)
++		;
++	if (sup_ident(name, "inherits")) {
++		sup_ws(vector, &i);
++		t = parserutils_vector_peek(vector, i);
++		if (sup_ident(t, "false"))
++			c->pr_inherits = false;
++		else if (sup_ident(t, "true"))
++			c->pr_inherits = true;
++	} else if (sup_ident(name, "initial-value")) {
++		css__text b = { NULL, 0, 0, false };
++		lwc_string *v;
++		text_tokens(&b, vector, i, end);
++		if (!b.failed && lwc_intern_string(b.p != NULL ? b.p : "", b.len,
++				&v) == lwc_error_ok) {
++			if (c->pr_initial != NULL)
++				lwc_string_unref(c->pr_initial);
++			c->pr_initial = v;
++		}
++		free(b.p);
++	}
++	return CSS_OK;
++}
++
++/* The end of @property: its initial value given to every element (if it is
++ * not inherited) or the root (if it is), by a rule whose declaration any
++ * other declaration of the property outranks (vars.c: the value 1 of its
++ * opcode). */
++static css_error pr_end(css_language *c)
++{
++	css_rule *rule = NULL;
++	css_selector *sel = NULL;
++	css_style *style = NULL;
++	css_qname q;
++	uint32_t nname, nvalue;
++	css_error error;
++
++	if (c->pr_name == NULL || c->pr_initial == NULL)
++		goto done;
++	error = css__stylesheet_rule_create(c->sheet, CSS_RULE_SELECTOR, &rule);
++	if (error != CSS_OK)
++		goto done;
++	q.ns = c->default_namespace != NULL ? c->default_namespace :
++			c->strings[UNIVERSAL];
++	q.name = c->strings[UNIVERSAL];
++	error = css__stylesheet_selector_create(c->sheet, &q, &sel);
++	if (error == CSS_OK && c->pr_inherits) {
++		/* (:root) */
++		css_selector_detail det;
++		css_selector_detail_value val;
++		css_qname pq = { NULL, c->strings[ROOT] };
++		val.string = NULL;
++		error = css__stylesheet_selector_detail_init(c->sheet,
++				CSS_SELECTOR_PSEUDO_CLASS, &pq, val,
++				CSS_SELECTOR_DETAIL_VALUE_STRING, false, &det);
++		if (error == CSS_OK)
++			error = css__stylesheet_selector_append_specific(c->sheet,
++					&sel, &det);
++	}
++	if (error == CSS_OK)
++		error = css__stylesheet_rule_add_selector(c->sheet, rule, sel);
++	else if (sel != NULL)
++		css__stylesheet_selector_destroy(c->sheet, sel);
++	if (error == CSS_OK)
++		error = css__stylesheet_string_add(c->sheet,
++				lwc_string_ref(c->pr_name), &nname);
++	if (error == CSS_OK)
++		error = css__stylesheet_string_add(c->sheet,
++				lwc_string_ref(c->pr_initial), &nvalue);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_create(c->sheet, &style);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_appendOPV(style, CSS__OP_CUSTOM,
++				FLAG_VAR, 1);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_append(style, nname);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_append(style, nvalue);
++	if (error == CSS_OK)
++		error = css__stylesheet_rule_append_style(c->sheet, rule, style);
++	else if (style != NULL)
++		css__stylesheet_style_destroy(style);
++	if (error == CSS_OK)
++		error = css__stylesheet_add_rule(c->sheet, rule, group_parent(c));
++	if (error != CSS_OK)
++		css__stylesheet_rule_destroy(c->sheet, rule);
++done:
++	if (c->pr_name != NULL)
++		lwc_string_unref(c->pr_name);
++	if (c->pr_initial != NULL)
++		lwc_string_unref(c->pr_initial);
++	c->pr_name = c->pr_initial = NULL;
++	return CSS_OK;
++}
++
++
++/* (OSSys) An at-rule in the block of @media, @supports or @layer (which the
++ * parser gives as block content): read as at the top, its entry on the
++ * context stack marked as one inside a block (CSS_PARSER_BLOCK_CONTENT), to
++ * be taken off at the end of its own block, or when what follows shows that
++ * it had none. */
++static css_error nested_at_rule(css_language *c,
++		const parserutils_vector *vector)
++{
++	int32_t i = 0;
++	const css_token *t;
++	parserutils_vector *v = NULL;
++	context_entry *before, *after;
++	css_error error;
++
++	while ((t = parserutils_vector_peek(vector, i)) != NULL &&
++			(t->type == CSS_TOKEN_S || t->type == CSS_TOKEN_COMMENT))
++		i++;
++	if (t == NULL || t->type != CSS_TOKEN_ATKEYWORD)
++		return handleStartRuleset(c, vector);
++	if (i > 0) {
++		if (parserutils_vector_create(sizeof(css_token), 16, &v) !=
++				PARSERUTILS_OK)
++			return CSS_NOMEM;
++		for (; (t = parserutils_vector_peek(vector, i)) != NULL; i++)
++			parserutils_vector_append(v, (void *) t);
++	}
++	before = parserutils_stack_get_current(c->context);
++	error = handleStartAtRule(c, v != NULL ? v : vector);
++	after = parserutils_stack_get_current(c->context);
++	if (error == CSS_OK && after != NULL && after != before &&
++			after->type == CSS_PARSER_START_ATRULE)
++		after->type = CSS_PARSER_BLOCK_CONTENT;
++	if (v != NULL)
++		parserutils_vector_destroy(v);
++	return error;
++}
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -51,6 +51,9 @@
+ 
+ 	/** (OSSys) the @keyframes rule being read: its name and text */
+ 	lwc_string *kf_name;
++	/* (OSSys) @property being read */
++	lwc_string *pr_name, *pr_initial;
++	bool pr_inherits;
+ 	struct css__text {
+ 		char *p;
+ 		size_t len, cap;
+--- a/src/parse/properties/properties.c
++++ b/src/parse/properties/properties.c
+@@ -119,6 +119,13 @@
+ 	css__parse_grid_template_columns,
+ 	css__parse_grid_template_rows,
+ 	css__parse_height,
++	css__parse_inset,
++	css__parse_inset_block,
++	css__parse_inset_block_end,
++	css__parse_inset_block_start,
++	css__parse_inset_inline,
++	css__parse_inset_inline_end,
++	css__parse_inset_inline_start,
+ 	css__parse_justify_content,
+ 	css__parse_justify_items,
+ 	css__parse_justify_self,
+--- a/src/parse/properties/properties.h
++++ b/src/parse/properties/properties.h
+@@ -171,6 +171,17 @@
+ css_error css__parse_transform_origin(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result);
++/* (OSSys) inset and its logical forms (webprops.c) */
++#define INSET_DECL(n) css_error css__parse_##n(css_language *c, \
++		const parserutils_vector *vector, int32_t *ctx, css_style *result);
++INSET_DECL(inset)
++INSET_DECL(inset_block)
++INSET_DECL(inset_block_end)
++INSET_DECL(inset_block_start)
++INSET_DECL(inset_inline)
++INSET_DECL(inset_inline_end)
++INSET_DECL(inset_inline_start)
++#undef INSET_DECL
+ css_error css__parse_background_image(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result);
+--- a/src/parse/properties/webprops.c
++++ b/src/parse/properties/webprops.c
+@@ -500,3 +500,102 @@
+ 	*ctx = orig_ctx;
+ 	return CSS_INVALID;
+ }
++
++
++/* (OSSys) inset: top, right, bottom and left as margin gives its four sides
++ * (one to four values); inset-block top and bottom, inset-inline left and
++ * right (one or two values); and the single ones, block-start top, block-end
++ * bottom, inline-start left and inline-end right (left to right). */
++static css_error parse_inset_sides(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result, const opcode_t *ops, int nops)
++{
++	int32_t orig_ctx = *ctx;
++	const css_token *token;
++	uint16_t val[4];
++	css_fixed length[4];
++	uint32_t unit[4];
++	int count = 0, most = nops == 4 ? 4 : nops == 2 ? 2 : 1, i;
++	css_error error = CSS_OK;
++	bool match;
++	int map[4][4] = { { 0, 0, 0, 0 }, { 0, 1, 0, 1 }, { 0, 1, 2, 1 },
++			{ 0, 1, 2, 3 } };
++
++	token = parserutils_vector_peek(vector, *ctx);
++	if (token == NULL)
++		return CSS_INVALID;
++	{
++		enum flag_value fv = get_css_flag_value(c, token);
++		if (fv != FLAG_VALUE__NONE) {
++			for (i = 0; i < nops && error == CSS_OK; i++)
++				error = css_stylesheet_style_flag_value(result,
++						fv, ops[i]);
++			if (error == CSS_OK)
++				parserutils_vector_iterate(vector, ctx);
++			return error;
++		}
++	}
++	while (count < most) {
++		token = parserutils_vector_peek(vector, *ctx);
++		if (token == NULL)
++			break;
++		if (get_css_flag_value(c, token) != FLAG_VALUE__NONE) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++		if (token->type == CSS_TOKEN_IDENT &&
++				lwc_string_caseless_isequal(token->idata,
++				c->strings[AUTO], &match) == lwc_error_ok && match) {
++			val[count] = BOTTOM_AUTO;
++			parserutils_vector_iterate(vector, ctx);
++		} else {
++			val[count] = BOTTOM_SET;
++			error = css__parse_unit_specifier(c, vector, ctx, UNIT_PX,
++					&length[count], &unit[count]);
++			if (error != CSS_OK)
++				break;
++			if (unit[count] & (UNIT_ANGLE | UNIT_TIME | UNIT_FREQ)) {
++				*ctx = orig_ctx;
++				return CSS_INVALID;
++			}
++		}
++		count++;
++		consumeWhitespace(vector, ctx);
++	}
++	if (count == 0) {
++		*ctx = orig_ctx;
++		return CSS_INVALID;
++	}
++	for (i = 0; i < nops; i++) {
++		int k = nops == 4 ? map[count - 1][i] :
++				nops == 2 ? (count == 2 ? i : 0) : 0;
++		error = css__stylesheet_style_appendOPV(result, ops[i], 0, val[k]);
++		if (error == CSS_OK && val[k] == BOTTOM_SET) {
++			error = css__stylesheet_style_append(result, length[k]);
++			if (error == CSS_OK)
++				error = css__stylesheet_style_append(result, unit[k]);
++		}
++		if (error != CSS_OK)
++			break;
++	}
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++}
++
++#define INSET(name, ...) \
++css_error css__parse_##name(css_language *c, const parserutils_vector *vector, \
++		int32_t *ctx, css_style *result) \
++{ \
++	static const opcode_t ops[] = { __VA_ARGS__ }; \
++	return parse_inset_sides(c, vector, ctx, result, ops, \
++			sizeof ops / sizeof ops[0]); \
++}
++INSET(inset, CSS_PROP_TOP, CSS_PROP_RIGHT, CSS_PROP_BOTTOM, CSS_PROP_LEFT)
++INSET(inset_block, CSS_PROP_TOP, CSS_PROP_BOTTOM)
++INSET(inset_inline, CSS_PROP_LEFT, CSS_PROP_RIGHT)
++INSET(inset_block_start, CSS_PROP_TOP)
++INSET(inset_block_end, CSS_PROP_BOTTOM)
++INSET(inset_inline_start, CSS_PROP_LEFT)
++INSET(inset_inline_end, CSS_PROP_RIGHT)
++#undef INSET
+--- a/src/parse/propstrings.c
++++ b/src/parse/propstrings.c
+@@ -198,6 +198,13 @@
+ 	SMAP("grid-template-columns"),
+ 	SMAP("grid-template-rows"),
+ 	SMAP("height"),
++	SMAP("inset"),
++	SMAP("inset-block"),
++	SMAP("inset-block-end"),
++	SMAP("inset-block-start"),
++	SMAP("inset-inline"),
++	SMAP("inset-inline-end"),
++	SMAP("inset-inline-start"),
+ 	SMAP("justify-content"),
+ 	SMAP("justify-items"),
+ 	SMAP("justify-self"),
+--- a/src/parse/propstrings.h
++++ b/src/parse/propstrings.h
+@@ -63,6 +63,8 @@
+ 	GRID_COLUMN_END, GRID_COLUMN_GAP, GRID_COLUMN_START, GRID_GAP, GRID_ROW,
+ 	GRID_ROW_END, GRID_ROW_GAP, GRID_ROW_START, GRID_TEMPLATE,
+ 	GRID_TEMPLATE_AREAS, GRID_TEMPLATE_COLUMNS, GRID_TEMPLATE_ROWS, HEIGHT,
++	INSET_SHORTHAND, INSET_BLOCK, INSET_BLOCK_END, INSET_BLOCK_START,
++	INSET_INLINE, INSET_INLINE_END, INSET_INLINE_START,
+ 	JUSTIFY_CONTENT, JUSTIFY_ITEMS, JUSTIFY_SELF, LEFT,
+ 	LETTER_SPACING, LINE_HEIGHT, LIST_STYLE, LIST_STYLE_IMAGE,
+ 	LIST_STYLE_POSITION, LIST_STYLE_TYPE, MARGIN, MARGIN_BOTTOM,
+--- a/src/select/vars.c
++++ b/src/select/vars.c
+@@ -122,6 +122,14 @@
+ 			d->name = a;
+ 			d->pseudo = state->current_pseudo;
+ 		}
++		if (getValue(opv) == 1) {
++			/* (OSSys) @property's initial value: taken only if
++			 * nothing is declared, and its rank left unset, so
++			 * that any declaration outranks it */
++			if (d->value == NULL)
++				d->value = b;
++			return CSS_OK;
++		}
+ 		if (css__outranks_state(&d->rank, important, state))
+ 			d->value = b;
+ 		return CSS_OK;

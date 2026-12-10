@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html><head><title>Modules</title><script src="check.js"></script>
+<script type="importmap">{ "imports": { "lib": "./modlib.js", "pkg/": "./" } }</script>
+<script>
+// The order scripts run in: classic ones as they come; module scripts (inline or not) and deferred
+// ones after the document is parsed, in the order they are in it; then DOMContentLoaded.
+var order = [];
+order.push("c1");
+document.addEventListener("DOMContentLoaded", function () {
+  T("module.order", function () { return order.join() === "c1,c2,m1,d1,m2" || order.join(); });
+});
+</script>
+<script type="module">
+order.push("m1");
+T("module.after-parse", function () { return document.getElementById("late") !== null; });
+T("module.currentScript-null", function () { return document.currentScript === null; });
+</script>
+<script defer src="moddefer.js"></script>
+<script type="module" src="moda.js"></script>
+<script nomodule>window.nomoduleRan = true;</script>
+<script>order.push("c2");</script>
+</head>
+<body>
+<p id="late">after the scripts</p>
+<script type="module" async src="modasync.js"></script>
+<script type="module" src="modplain.js" onerror="R('module.mime-refused', true)" onload="R('module.mime-refused', false, 'ran')"></script>
+<script type="module" src="modbroken.js"></script>
+<script type="module">
+import { twice } from "./modb.js";
+import { name } from "lib";
+import { b } from "pkg/modb.js";
+T("module.inline-import", function () { return twice(4) === 8; });
+T("module.importmap", function () { return name === "lib" && b === "b"; });
+T("module.once", function () { return window.modbRuns === 1 || window.modbRuns; });
+T("module.nomodule-skipped", function () { return window.nomoduleRan !== true; });
+T("module.broken-alone", function () { return window.brokenRan !== true; });
+import("./modc.js").then(function (ns) { R("module.dynamic", ns.x === 5 && ns.default === "c", "got " + ns.x); },
+  function (e) { R("module.dynamic", false, "rejected " + e); });
+import("./modmissing.js").then(function () { R("module.dynamic-missing", false, "resolved"); },
+  function (e) { R("module.dynamic-missing", e instanceof TypeError, "" + e); });
+import("nowhere").then(function () { R("module.bare-unmapped", false, "resolved"); },
+  function (e) { R("module.bare-unmapped", e instanceof TypeError, "" + e); });
+</script>
+<script>
+// import() from a classic script, relative to the document.
+import("./modc.js").then(function (ns) { R("module.dynamic-classic", ns.x === 5 && window.modcRuns === 1, "runs " + window.modcRuns); },
+  function (e) { R("module.dynamic-classic", false, "rejected " + e); });
+// From another origin (localhost, not 127.0.0.1): only a module its server lets other origins read.
+import("http://localhost:" + location.port + "/modcors.js").then(function (ns) { R("module.cors-allowed", ns.cors === true); },
+  function (e) { R("module.cors-allowed", false, "rejected " + e); });
+import("http://localhost:" + location.port + "/modc.js").then(function () { R("module.cors-refused", false, "resolved"); },
+  function (e) { R("module.cors-refused", e instanceof TypeError, "" + e); });
+T("module.supports", function () { return HTMLScriptElement.supports("module") && "noModule" in document.createElement("script"); });
+</script>
+</body></html>

@@ -1,0 +1,24 @@
+{
+  "name": "webdog",
+  "licence": "GPL-2.0-only",
+  "required": false,
+  "needs": [
+    "ossys",
+    "ossys-gnu"
+  ],
+  "ports": [
+    "webdog",
+    "elinks"
+  ],
+  "apps": [
+    "Internet/!WebDog"
+  ],
+  "bundles": [],
+  "iconsets": [],
+  "tests": [
+    "ports/webdog/test/run.ts",
+    "ports/elinks/test/run.ts",
+    "tests/checkpoint.test.ts",
+    "tests/webdog.spec.ts"
+  ]
+}

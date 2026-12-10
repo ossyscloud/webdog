@@ -1,0 +1,140 @@
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -131,6 +131,10 @@
+ 	html_content *parent = pw;
+ 	unsigned int i;
+ 	struct html_stylesheet *s;
++	/* (OSSys) the link element to tell, once this is over: its handlers
++	 * may add sheets, so the event waits until nothing here is in use */
++	dom_node *link = NULL;
++	const char *outcome = NULL;
+ 
+ 	/* Find sheet */
+ 	for (i = 0, s = parent->stylesheets;
+@@ -152,6 +156,9 @@
+ 		/* (OSSys) one that came after the page was laid out */
+ 		if (html_css_of_document(s))
+ 			html_css_refresh_selection(parent);
++		link = s->link;
++		s->link = NULL;
++		outcome = "load";
+ 		break;
+ 
+ 	case CONTENT_MSG_ERROR:
+@@ -163,6 +170,9 @@
+ 		s->sheet = NULL;
+ 		parent->base.active--;
+ 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
++		link = s->link;
++		s->link = NULL;
++		outcome = "error";
+ 		break;
+ 
+ 	case CONTENT_MSG_POINTER:
+@@ -177,6 +187,17 @@
+ 		html_begin_conversion(parent);
+ 	}
+ 
++	/* (OSSys) A link element hears load or error, as script loaders that
++	 * wait for a style sheet expect (webpack's, Vite's). */
++	if (link != NULL) {
++		dom_string *t = NULL;
++		if (dom_string_create((const uint8_t *)outcome, strlen(outcome), &t) == DOM_NO_ERR) {
++			fire_generic_dom_event(t, link, false, false);
++			dom_string_unref(t);
++		}
++		dom_node_unref(link);
++	}
++
+ 	return NSERROR_OK;
+ }
+ 
+@@ -287,6 +308,7 @@
+ 
+ 	c->stylesheets[c->stylesheet_count].node = dom_node_ref(style);
+ 	c->stylesheets[c->stylesheet_count].sheet = NULL;
++	c->stylesheets[c->stylesheet_count].link = NULL;
+ 	c->stylesheets[c->stylesheet_count].modified = false;
+ 	c->stylesheets[c->stylesheet_count].unused = false;
+ 	c->stylesheet_count++;
+@@ -534,6 +556,7 @@
+ 
+ 	htmlc->stylesheets = stylesheets;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].node = NULL;
++	htmlc->stylesheets[htmlc->stylesheet_count].link = NULL;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].modified = false;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].unused = false;
+ 
+@@ -552,6 +575,7 @@
+ 	if (ns_error != NSERROR_OK)
+ 		goto no_memory;
+ 
++	htmlc->stylesheets[htmlc->stylesheet_count].link = dom_node_ref(node);
+ 	htmlc->stylesheet_count++;
+ 
+ 	htmlc->base.active++;
+@@ -612,6 +636,9 @@
+ 		if (html->stylesheets[i].node != NULL) {
+ 			dom_node_unref(html->stylesheets[i].node);
+ 		}
++		if (html->stylesheets[i].link != NULL) {
++			dom_node_unref(html->stylesheets[i].link);
++		}
+ 	}
+ 	free(html->stylesheets);
+ 
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -58,6 +58,8 @@
+ struct html_stylesheet {
+ 	struct dom_node *node; /**< dom node associated with sheet */
+ 	struct hlcache_handle *sheet;
++	/** (OSSys) the link element that asked for it, told load or error */
++	struct dom_node *link;
+ 	bool modified;
+ 	bool unused;
+ };
+--- a/content/handlers/javascript/duktape/HTMLElement.bnd
++++ b/content/handlers/javascript/duktape/HTMLElement.bnd
+@@ -95,6 +95,41 @@
+ setter HTMLElement::onloadstart();
+ getter HTMLElement::onload();
+ setter HTMLElement::onload();
++
++/* (OSSys) onerror is an OnErrorEventHandler, which the generator leaves
++ * empty: an element's is the same as any other handler of its own events
++ * (script and link elements hear error; script loaders set onerror). */
++getter HTMLElement::onerror()
++%{
++	dom_event_target *et = (dom_event_target *)(((node_private_t *)priv)->node);
++	dom_string *name;
++	dom_exception exc;
++
++	exc = dom_string_create((const uint8_t *)"error", 5, &name);
++	if (exc != DOM_NO_ERR) return 0;
++
++	duk_push_this(ctx);
++	if (dukky_get_current_value_of_event_handler(ctx, name, et) == false) {
++		dom_string_unref(name);
++		return 0;
++	}
++	dom_string_unref(name);
++	duk_pop(ctx);
++	return 1;
++%}
++
++setter HTMLElement::onerror()
++%{
++	dom_element *et = (dom_element *)(((node_private_t *)priv)->node);
++	duk_push_this(ctx);
++	duk_get_prop_string(ctx, -1, HANDLER_MAGIC);
++	duk_push_lstring(ctx, "error", 5);
++	duk_dup(ctx, -4);
++	duk_put_prop(ctx, -3);
++	dukky_register_event_listener_for(ctx, et,
++		corestring_dom_error, false);
++	return 0;
++%}
+ getter HTMLElement::onmousedown();
+ setter HTMLElement::onmousedown();
+ getter HTMLElement::onmouseenter();

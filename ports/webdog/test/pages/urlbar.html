@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><title>Address bar</title><script src="check.js"></script>
+<style>
+body { margin: 0; font: 14px sans-serif; }
+#paste { position: absolute; left: 20px; top: 20px; width: 500px; height: 24px; margin: 0; }
+</style></head>
+<body>
+<input type="text" id="paste" value="">
+<script>
+// The runner (../run.ts) works WebDog's address bar: a double click in it, then this page's own address typed
+// with "?typed" (which reaches this page only if what was typed replaced the address); then a click, Ctrl-A,
+// Backspace and the address with "?ctrla"; then Ctrl-A and Ctrl-C there, and Ctrl-V in the field above, which
+// should then hold the address.
+var q = location.search;
+if (q === "") R("urlbar.ready", true);
+if (q === "?typed") R("urlbar.typed-replaces", true);
+if (q === "?ctrla") {
+  R("urlbar.ctrl-a-replaces", true);
+  var p = document.getElementById("paste");
+  p.addEventListener("input", function () {
+    if (p.value.length >= location.href.length) T("urlbar.copied", function () { return p.value === location.href || JSON.stringify(p.value); });
+  });
+}
+</script>
+</body></html>

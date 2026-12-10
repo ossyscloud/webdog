@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html><head><title>CSS</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+.box { width: 200px; height: 60px; }
+/* Custom properties and var(): on :root, inherited, overridden lower down, with a fallback, in a
+ * cycle (invalid: the declaration is unset), in a shorthand, and set from a script. */
+:root { --brand: #20a060; --tall: 60px; --edge: 0 0 4px 0; }
+#var-root { background: var(--brand); height: var(--tall); }
+.theme { --brand: #6020a0; }
+#var-inherit { background-color: var(--brand); }
+#var-fallback { background: var(--missing, #a06020); }
+#var-cycle { --a: var(--b); --b: var(--a); background: #c3c1c2; background: var(--a); }
+#var-short { margin: var(--edge); background: #2080c0; }
+#var-script { background: #e0e0e0; }
+/* Gradients: along an axis with a hard stop, top to bottom, at an angle, radial, repeating, and
+ * through a custom property. */
+#grad-hard { background-image: linear-gradient(90deg, #00ff00 50%, #ffff00 50%); }
+#grad-down { background: linear-gradient(#ff0000, #0000ff); }
+#grad-angle { background: #ffffff linear-gradient(to top right, #e01090 50%, transparent 50%); }
+#grad-radial { background: radial-gradient(circle 20px at 100px 30px, #ff00ff 50%, #00ffff 50%); }
+#grad-repeat { background-image: repeating-linear-gradient(to right, #102030 0 10px, #f0e0d0 10px 20px); }
+:root { --sky: linear-gradient(#3060f0, #3060f0); }
+#grad-var { background-image: var(--sky); }
+/* Flexbox: gaps, justify-content, align-content. */
+.flex { display: flex; width: 300px; margin-bottom: 4px; }
+.flex > div { width: 60px; height: 30px; flex: none; background: #4080a0; }
+#flex-gap { gap: 20px; }
+#flex-wrap { flex-wrap: wrap; width: 130px; row-gap: 10px; column-gap: 10px; }
+#flex-between { justify-content: space-between; }
+#flex-center { justify-content: center; }
+#flex-evenly { justify-content: space-evenly; }
+#flex-content { flex-wrap: wrap; width: 70px; height: 100px; align-content: center; }
+#flex-column { flex-direction: column; gap: 5px; }
+/* Selectors: :is(), :where() (no specificity), :not() with a list, :has(). */
+.sel { width: 200px; height: 40px; background: #d0d0d0; }
+:is(#sel-is, #nothing) { background: #b03060; }
+#sel-where { background: #30b060; }
+:where(#sel-where) { background: #f0f000; }
+.sel:not(#sel-is, #sel-where, #sel-has) { background: #3060b0; }
+.sel:has(> i.mark) { background: #e07010; }
+.sel:has(+ .sel i.mark) { border-top: 2px solid #405060; }
+/* calc(), min(), max(), clamp() of one unit (absolute lengths as pixels), with var(). */
+#calc-box { --half: 35px; width: calc(var(--half) * 2); height: calc(10px + 1in - 96px); margin-left: max(3px, min(1px, 2px)); padding-top: clamp(1px, 50px, 6px); }
+#calc-mixed { width: 50px; width: calc(100% - 10px); }
+</style></head>
+<body>
+<div id="var-root" class="box" style="width: 200px"></div>
+<div class="theme"><div id="var-inherit" class="box"></div></div>
+<div id="var-fallback" class="box"></div>
+<div id="var-cycle" class="box"></div>
+<div id="var-short" class="box"></div>
+<div id="var-script" class="box"></div>
+<div id="grads" style="position: absolute; left: 220px; top: 0">
+<div id="grad-hard" class="box"></div>
+<div id="grad-down" class="box"></div>
+<div id="grad-angle" class="box"></div>
+<div id="grad-radial" class="box"></div>
+<div id="grad-repeat" class="box"></div>
+<div id="grad-var" class="box"></div>
+<div id="grad-bad" style="background-image: linear-gradient(red); height: 2px"></div>
+</div>
+<div id="flexes" style="position: absolute; left: 440px; top: 0">
+<div id="flex-gap" class="flex"><div></div><div></div><div></div></div>
+<div id="flex-wrap" class="flex"><div></div><div></div><div></div></div>
+<div id="flex-between" class="flex"><div></div><div></div><div></div></div>
+<div id="flex-center" class="flex"><div></div><div></div></div>
+<div id="flex-evenly" class="flex"><div></div><div></div></div>
+<div id="flex-content" class="flex"><div></div><div></div></div>
+<div id="flex-column" class="flex"><div></div><div></div></div>
+</div>
+<div id="sels" style="position: absolute; left: 220px; top: 400px">
+<div id="sel-is" class="sel"></div>
+<div id="sel-where" class="sel"></div>
+<div id="sel-not" class="sel"></div>
+<div id="sel-has" class="sel"><i class="mark"></i></div>
+<div id="calc-box"></div>
+<div id="calc-mixed"></div>
+</div>
+<script>
+// The runner also looks at the window: green (:root's value), purple (overridden for .theme), brown
+// (a fallback), no grey (#c3c1c2: a cycle unsets the declaration), blue (a shorthand), dark red (set by script);
+// and the gradients' colours where they should be.
+var cs = function (id) { return getComputedStyle(document.getElementById(id)); };
+window.addEventListener("load", function () {
+  setTimeout(checks, 100);
+  var el = document.getElementById("var-script");
+  el.style.setProperty("--Mine", "#a02020");
+  el.style.background = "var(--Mine)";
+});
+function checks() {
+  T("css.var-root", function () { return cs("var-root").backgroundColor === "rgb(32, 160, 96)"; });
+  T("css.var-inherit", function () { return cs("var-inherit").backgroundColor === "rgb(96, 32, 160)"; });
+  T("css.var-fallback", function () { return cs("var-fallback").backgroundColor === "rgb(160, 96, 32)"; });
+  T("css.var-cycle", function () { return cs("var-cycle").backgroundColor === "rgba(0, 0, 0, 0)"; });
+  T("css.var-shorthand", function () { return cs("var-short").marginBottom === "4px" && cs("var-short").marginTop === "0px"; });
+  T("css.var-computed", function () { return cs("var-inherit").getPropertyValue("--brand") === "#6020a0" && cs("var-root").getPropertyValue("--tall") === "60px"; });
+  var el = document.getElementById("var-script");
+  // Flex items' places, relative to their container: "left,top" each.
+  var places = function (id) {
+    var c = document.getElementById(id), r = c.getBoundingClientRect(), out = [];
+    for (var i = 0; i < c.children.length; i++) { var b = c.children[i].getBoundingClientRect(); out.push(Math.round(b.left - r.left) + "," + Math.round(b.top - r.top)); }
+    return out.join(" ");
+  };
+  var want = function (id, v, h) { var got = places(id), gh = document.getElementById(id).getBoundingClientRect().height; return (got === v && (h === undefined || gh === h)) || got + " h " + gh; };
+  T("css.flex-gap", function () { return want("flex-gap", "0,0 80,0 160,0"); });
+  T("css.flex-wrap-gaps", function () { return want("flex-wrap", "0,0 70,0 0,40", 70); });
+  T("css.flex-justify-between", function () { return want("flex-between", "0,0 120,0 240,0"); });
+  T("css.flex-justify-center", function () { return want("flex-center", "90,0 150,0"); });
+  T("css.flex-justify-evenly", function () { return want("flex-evenly", "60,0 180,0"); });
+  T("css.flex-align-content", function () { return want("flex-content", "0,20 0,50"); });
+  T("css.flex-column-gap", function () { return want("flex-column", "0,0 0,35", 65); });
+  T("css.selector-is", function () { return cs("sel-is").backgroundColor === "rgb(176, 48, 96)" || cs("sel-is").backgroundColor; });
+  T("css.selector-where", function () { return cs("sel-where").backgroundColor === "rgb(48, 176, 96)" || cs("sel-where").backgroundColor; });
+  T("css.selector-not-list", function () { return cs("sel-not").backgroundColor === "rgb(48, 96, 176)" && cs("sel-is").backgroundColor !== "rgb(48, 96, 176)"; });
+  T("css.selector-has", function () { return cs("sel-has").backgroundColor === "rgb(224, 112, 16)" || cs("sel-has").backgroundColor; });
+  T("css.selector-has-sibling", function () { return cs("sel-not").borderTopWidth === "2px" && cs("sel-where").borderTopWidth === "0px" || cs("sel-not").borderTopWidth + " " + cs("sel-where").borderTopWidth; });
+  T("css.calc", function () { var c = cs("calc-box"); return (c.width === "70px" && c.height === "10px" && c.marginLeft === "3px" && c.paddingTop === "6px") || [c.width, c.height, c.marginLeft, c.paddingTop].join(" "); });
+  T("css.calc-mixed", function () { var w = document.getElementById("calc-mixed").parentNode.getBoundingClientRect().width - 10; return cs("calc-mixed").width === w + "px" || cs("calc-mixed").width + " not " + w; });
+  T("css.gradient-computed", function () { var v = cs("grad-hard").backgroundImage; return v === "linear-gradient(90deg, rgb(0, 255, 0) 50%, rgb(255, 255, 0) 50%)" || v; });
+  T("css.gradient-invalid-dropped", function () { return cs("grad-bad").backgroundImage === "none"; });
+  T("css.var-script", function () { return el.style.getPropertyValue("--Mine") === "#a02020" && cs("var-script").backgroundColor === "rgb(160, 32, 32)"; });
+}
+</script>
+</body></html>

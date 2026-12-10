@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html><head><title>Language</title><script src="check.js"></script></head>
+<body><h1>The language, ES5 to ES2023</h1>
+<script>T("es5.json", function () { return JSON.stringify({ a: [1, "x"] }) === '{"a":[1,"x"]}'; });</script>
+<script>T("es5.array-extras", function () { return [1, 2, 3].map(function (x) { return x * 2; }).filter(function (x) { return x > 2; }).join() === "4,6"; });</script>
+<script>T("es2015.let-const", function () { let a = 1; const b = 2; { let a = 5; } return a + b === 3; });</script>
+<script>T("es2015.arrow", function () { const f = (x, y = 2) => x * y; return f(3) === 6; });</script>
+<script>T("es2015.template", function () { const n = 4; return `n=${n * 2}` === "n=8"; });</script>
+<script>T("es2015.destructuring", function () { const { a, b: [c, ...d] } = { a: 1, b: [2, 3, 4] }; return a + c + d.length === 5; });</script>
+<script>T("es2015.spread", function () { const m = Math.max(...[1, 9, 3]); return m === 9 && [...'ab'].length === 2; });</script>
+<script>T("es2015.class", function () { class A { constructor(x) { this.x = x; } get d() { return this.x * 2; } static s() { return 7; } } class B extends A { constructor() { super(5); } } return new B().d === 10 && A.s() === 7; });</script>
+<script>T("es2015.map-set", function () { const m = new Map([[1, "a"]]); const s = new Set([1, 1, 2]); return m.get(1) === "a" && s.size === 2; });</script>
+<script>T("es2015.symbol", function () { const s = Symbol("k"); const o = { [s]: 1 }; return o[s] === 1 && typeof s === "symbol"; });</script>
+<script>T("es2015.generator", function () { function* g() { yield 1; yield 2; } return [...g()].join() === "1,2"; });</script>
+<script>T("es2015.for-of", function () { let t = 0; for (const x of [1, 2, 3]) t += x; return t === 6; });</script>
+<script>T("es2015.weakmap", function () { const w = new WeakMap(); const k = {}; w.set(k, 3); return w.get(k) === 3; });</script>
+<script>T("es2015.proxy", function () { const p = new Proxy({}, { get: (o, k) => k + "!" }); return p.hi === "hi!"; });</script>
+<script>T("es2015.typed-arrays", function () { const a = new Uint8Array([1, 2, 300]); return a[2] === 44 && a.length === 3; });</script>
+<script>
+var promiseSeen = false;
+Promise.resolve(3).then(function (v) { promiseSeen = true; R("es2015.promise", v === 3); });
+T("es2015.promise-is-async", function () { return promiseSeen === false; });
+</script>
+<script>T("es2016.exponent", function () { return 2 ** 10 === 1024 && [1, NaN].includes(NaN); });</script>
+<script>T("es2017.object-entries", function () { return Object.entries({ a: 1 })[0].join() === "a,1" && "5".padStart(3, "0") === "005"; });</script>
+<script>
+(async function () {
+  const v = await new Promise((resolve) => resolve(41));
+  R("es2017.async-await", v + 1 === 42);
+})().catch(function (e) { R("es2017.async-await", false, "threw " + e); });
+</script>
+<script>T("es2018.object-spread", function () { const o = { ...{ a: 1 }, b: 2 }; return o.a + o.b === 3; });</script>
+<script>T("es2018.regexp-named", function () { const m = /(?<y>\d{4})-(?<m>\d\d)/.exec("2026-12"); return m.groups.y === "2026"; });</script>
+<script>
+(async function () {
+  async function* gen() { yield 1; yield 2; }
+  let t = 0;
+  for await (const x of gen()) t += x;
+  R("es2018.for-await", t === 3);
+})().catch(function (e) { R("es2018.for-await", false, "threw " + e); });
+</script>
+<script>T("es2019.flat", function () { return [1, [2, [3]]].flat(2).length === 3 && Object.fromEntries([["a", 1]]).a === 1; });</script>
+<script>T("es2020.optional-chaining", function () { const o = { a: { b: 1 } }; return o?.a?.b === 1 && o.x?.y === undefined; });</script>
+<script>T("es2020.nullish", function () { const z = 0; return (z ?? 5) === 0 && (null ?? 5) === 5; });</script>
+<script>T("es2020.bigint", function () { return (2n ** 64n).toString() === "18446744073709551616"; });</script>
+<script>T("es2020.globalThis", function () { return typeof globalThis === "object" && globalThis.document === document; });</script>
+<script>
+Promise.allSettled([Promise.resolve(1), Promise.reject(2)]).then(function (r) {
+  R("es2020.allSettled", r[1].status === "rejected");
+});
+</script>
+<script>T("es2021.replaceAll", function () { return "a-b-c".replaceAll("-", "+") === "a+b+c"; });</script>
+<script>T("es2021.logical-assign", function () { let a = null; a ??= 4; let b = 1_000; b ||= 2; return a === 4 && b === 1000; });</script>
+<script>T("es2022.class-fields", function () { class C { #p = 3; static n = 2; get p() { return this.#p; } } return new C().p === 3 && C.n === 2; });</script>
+<script>T("es2022.at-hasOwn", function () { return [1, 2, 3].at(-1) === 3 && Object.hasOwn({ q: 1 }, "q"); });</script>
+<script>T("es2023.findLast-toSorted", function () { const a = [3, 1, 2]; return a.findLast((x) => x > 1) === 2 && a.toSorted().join() === "1,2,3" && a[0] === 3; });</script>
+<script type="module">R("module.inline", typeof document === "object");</script>
+</body></html>

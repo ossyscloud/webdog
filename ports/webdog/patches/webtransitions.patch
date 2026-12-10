@@ -1,0 +1,306 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 11cc306..dbf2e07 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -1877,6 +1877,28 @@ void nscss_forget_node_data(dom_node *root)
+ 	}
+ }
+ 
++/* (OSSys) A node's style selected again (html/anim.c: with a keyframe's
++ * declarations as its inline style): what libcss keeps for the node is put
++ * aside meanwhile, and what this selection made let go. */
++css_select_results *nscss_get_style_again(nscss_select_ctx *ctx, dom_node *n,
++		const css_media *media, const css_unit_ctx *unit_len_ctx,
++		const css_stylesheet *inline_style)
++{
++	css_select_results *r;
++	void *old = NULL, *made = NULL;
++
++	dom_node_set_user_data(n, corestring_dom___ns_key_libcss_node_data,
++			NULL, NULL, &old);
++	r = nscss_get_style(ctx, n, media, unit_len_ctx, inline_style);
++	dom_node_set_user_data(n, corestring_dom___ns_key_libcss_node_data,
++			old, old != NULL ? nscss_dom_user_data_handler : NULL,
++			&made);
++	if (made != NULL)
++		css_libcss_node_data_handler(&selection_handler,
++				CSS_NODE_DELETED, NULL, n, NULL, made);
++	return r;
++}
++
+ css_error set_libcss_node_data(void *pw, void *node, void *libcss_node_data)
+ {
+ 	dom_node *n = node;
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index edce507..6a3b98d 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -49,6 +49,11 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 		const css_unit_ctx *unit_len_ctx,
+ 		const css_stylesheet *inline_style);
+ 
++css_select_results *nscss_get_style_again(nscss_select_ctx *ctx,
++		dom_node *n, const css_media *media,
++		const css_unit_ctx *unit_len_ctx,
++		const css_stylesheet *inline_style);
++
+ css_computed_style *nscss_get_blank_style(nscss_select_ctx *ctx,
+ 		const css_unit_ctx *unit_len_ctx,
+ 		const css_computed_style *parent);
+diff --git a/content/handlers/html/Makefile b/content/handlers/html/Makefile
+index d2f11d3..ae7d1da 100644
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -15,6 +15,7 @@ S_HTML := box_construct.c	\
+ 	gradient.c		\
+ 	webfont.c		\
+ 	transform.c		\
++	anim.c			\
+ 	forms.c			\
+ 	html.c			\
+ 	imagemap.c		\
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 63e47ab..47d4adb 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -73,6 +73,7 @@
+ #include "html/imagemap.h"
+ #include "html/layout.h"
+ #include "html/textselection.h"
++#include "html/anim.h"
+ #include "css/select.h"
+ #include "html/shadow.h"
+ 
+@@ -277,6 +278,9 @@ static void html_box_convert_done(html_content *c, bool success)
+ 	dom_hubbub_parser_destroy(c->parser);
+ 	c->parser = NULL;
+ 
++	/* (OSSys) animations start, before the first layout */
++	html_anim_restyled(c, NULL);
++
+ 	content_set_ready(&c->base);
+ 
+ 	html_proceed_to_done(c);
+@@ -520,6 +524,15 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 		return NSERROR_NOMEM;
+ 	}
+ 
++	/* (OSSys) (prefers-reduced-motion): the option's ("reduce" if set) */
++	{
++		const char *motion = nsoption_bool(prefers_reduced_motion) ?
++			"reduce" : "no-preference";
++		if (lwc_intern_string(motion, strlen(motion),
++				&c->media.prefers_reduced_motion) != lwc_error_ok)
++			c->media.prefers_reduced_motion = NULL;
++	}
++
+ 	c->sel = selection_create((struct content *)c);
+ 
+ 	nerror = http_parameter_list_find_item(params, corestring_lwc_charset, &charset);
+@@ -1303,6 +1316,9 @@ static void html_rebuild_done(html_content *c, bool success)
+ 		if (c->frameset != NULL || c->rebuild_old_frameset != NULL)
+ 			browser_window_rebuild_frameset(c->bw);
+ 	}
++	/* (OSSys) transitions start where the styles changed, animations
++	 * start and stop, before the new tree is laid out */
++	html_anim_restyled(c, c->rebuild_old_layout);
+ 	html_rebuild_free_old(c);
+ 	if (c->base.status == CONTENT_STATUS_READY ||
+ 	    c->base.status == CONTENT_STATUS_DONE) {
+@@ -1422,6 +1438,9 @@ static void html_destroy(struct content *c)
+ 
+ 	NSLOG(netsurf, INFO, "content %p", c);
+ 
++	/* (OSSys) transitions and animations stop */
++	html_anim_destroy(html);
++
+ 	if (html->rebuild_pending) {
+ 		guit->misc->schedule(-1, html_rebuild, html);
+ 		html->rebuild_pending = false;
+@@ -1523,6 +1542,10 @@ static void html_destroy(struct content *c)
+ 		lwc_string_unref(html->media.prefers_color_scheme);
+ 		html->media.prefers_color_scheme = NULL;
+ 	}
++	if (html->media.prefers_reduced_motion != NULL) {
++		lwc_string_unref(html->media.prefers_reduced_motion);
++		html->media.prefers_reduced_motion = NULL;
++	}
+ 
+ 	/* Free stylesheets */
+ 	html_css_free_stylesheets(html);
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index bc21c30..d797485 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -239,6 +239,9 @@ typedef struct html_content {
+ 	struct content_html_frames *rebuild_old_frameset;
+ 	/** OSSys: when the last rebuild began and how long it took (ms) */
+ 	uint64_t rebuild_started, rebuild_took;
++	/** OSSys: CSS transitions and animations (html/anim.c), or NULL if
++	 * nothing on the page has ever asked for one */
++	struct html_anim *anim;
+ 
+ } html_content;
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 154fc8b..6bc8f33 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -1466,8 +1466,10 @@ bool html_redraw_scroll_dependent(struct browser_window *bw)
+  * html_redraw_transformed). */
+ static const struct box *html_redraw_transforming;
+ static struct html_transform_record {
+-	char name[96];
++	char name[112];
+ } html_transform_records[256];
++/* (OSSys) The opacity the next html_redraw_transformed draws its box at. */
++static float html_redraw_alpha = 1;
+ static unsigned int html_transform_next;
+ 
+ /* (OSSys) Draws a transformed box. A translation is the box drawn further
+@@ -1489,17 +1491,22 @@ static bool html_redraw_transformed(const html_content *html,
+ 	int lx0, ly0, lx1, ly1, w, h;
+ 	struct html_transform_record *rec0, *rec1;
+ 	struct rect local;
++	/* (OSSys) opacity: the box always drawn as a picture of its own,
++	 * mixed with what is under it */
++	float alpha = html_redraw_alpha;
++	bool plain = fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f &&
++			fabsf(m[0] - 1) < 1e-4f && fabsf(m[3] - 1) < 1e-4f;
+ 
++	html_redraw_alpha = 1;
+ 	html_redraw_transforming = box;
+-	if (fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f &&
+-			fabsf(m[0] - 1) < 1e-4f && fabsf(m[3] - 1) < 1e-4f) {
++	if (alpha >= 0.999f && plain) {
+ 		ok = html_redraw_box(html, box, x_parent + (int) lroundf(m[4]),
+ 				y_parent + (int) lroundf(m[5]), clip, scale,
+ 				current_background_color, ctx);
+ 		html_redraw_transforming = was;
+ 		return ok;
+ 	}
+-	if (fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f &&
++	if (alpha >= 0.999f && fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f &&
+ 			fabsf(m[0] - m[3]) < 1e-4f && m[0] > 0.01f) {
+ 		/* ((xp' + box->x + p) s = x_parent + box->x + s p + t) */
+ 		float s = m[0];
+@@ -1522,6 +1529,22 @@ static bool html_redraw_transformed(const html_content *html,
+ 	if (box->descendant_y0 < ly0) ly0 = box->descendant_y0;
+ 	if (box->descendant_x1 + 1 > lx1) lx1 = box->descendant_x1 + 1;
+ 	if (box->descendant_y1 + 1 > ly1) ly1 = box->descendant_y1 + 1;
++	if (plain) {
++		/* (opacity alone: the picture need only hold what is to be
++		 * drawn) */
++		int cx0 = (int) floorf(clip->x0 / scale - (x_parent + box->x + m[4]));
++		int cy0 = (int) floorf(clip->y0 / scale - (y_parent + box->y + m[5]));
++		int cx1 = (int) ceilf(clip->x1 / scale - (x_parent + box->x + m[4]));
++		int cy1 = (int) ceilf(clip->y1 / scale - (y_parent + box->y + m[5]));
++		if (cx0 > lx0) lx0 = cx0;
++		if (cy0 > ly0) ly0 = cy0;
++		if (cx1 < lx1) lx1 = cx1;
++		if (cy1 < ly1) ly1 = cy1;
++		if (lx1 <= lx0 || ly1 <= ly0) {
++			html_redraw_transforming = was;
++			return true;
++		}
++	}
+ 	w = (lx1 - lx0) * scale + 1;
+ 	h = (ly1 - ly0) * scale + 1;
+ 	if (ctx->plot->group_start == NULL || w <= 0 || h <= 0 ||
+@@ -1541,10 +1564,11 @@ static bool html_redraw_transformed(const html_content *html,
+ 		rec0 = &html_transform_records[html_transform_next++ % 256];
+ 		rec1 = &html_transform_records[html_transform_next++ % 256];
+ 		snprintf(rec0->name, sizeof rec0->name,
+-				"ossys:transform:0 %d %d %g %g %g %g %g %g",
++				"ossys:transform:0 %d %d %g %g %g %g %g %g %g",
+ 				w, h, a, b, c, d,
+ 				(x_parent + box->x + px) * scale,
+-				(y_parent + box->y + py) * scale);
++				(y_parent + box->y + py) * scale,
++				alpha < 1 ? alpha : 1);
+ 		snprintf(rec1->name, sizeof rec1->name, "ossys:transform:1");
+ 	}
+ 	local.x0 = 0;
+@@ -1621,10 +1645,31 @@ bool html_redraw_box(const html_content *html, struct box *box,
+ 			box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX ||
+ 			box->type == BOX_TABLE || box->object != NULL)) {
+ 		float m[6];
+-		if (html_box_transform(&html->unit_len_ctx, box, m))
++		css_fixed opacity = INTTOFIX(1);
++		bool moved = html_box_transform(&html->unit_len_ctx, box, m);
++		/* (OSSys) opacity: none, not drawn; some, drawn as a picture
++		 * mixed with what is under it, as a transform is */
++		css_computed_opacity(box->style, &opacity);
++		if (opacity <= 0)
++			return true;
++		if (moved || opacity < INTTOFIX(1)) {
++			if (!moved) {
++				m[0] = m[3] = 1;
++				m[1] = m[2] = m[4] = m[5] = 0;
++			}
++			html_redraw_alpha = opacity < INTTOFIX(1) ?
++					FIXTOFLT(opacity) : 1;
+ 			return html_redraw_transformed(html, box, m, x_parent,
+ 					y_parent, clip, scale,
+ 					current_background_color, ctx);
++		}
++	} else if (box->style != NULL && box->type != BOX_INLINE_CONTAINER) {
++		/* (OSSys) an inline element's boxes and text, of opacity 0,
++		 * are not drawn (some opacity: drawn as they are) */
++		css_fixed opacity = INTTOFIX(1);
++		css_computed_opacity(box->style, &opacity);
++		if (opacity <= 0)
++			return true;
+ 	}
+ 
+ 	if (box->style != NULL) {
+diff --git a/desktop/options.h b/desktop/options.h
+index b74fab8..2e14d4d 100644
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -123,6 +123,10 @@ NSOPTION_BOOL(animate_images, true)
+ /** Whether to execute javascript */
+ NSOPTION_BOOL(enable_javascript, false)
+ 
++/** (OSSys) What pages' (prefers-reduced-motion) media queries see: reduce
++ * if set, no-preference otherwise */
++NSOPTION_BOOL(prefers_reduced_motion, false)
++
+ /** Whether to allow Author level CSS. */
+ NSOPTION_BOOL(author_level_css, true)
+ 
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index de59067..0d64d07 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -542,6 +542,7 @@ static struct fb_group {
+ 	nsfb_t *saved, *black, *white;
+ 	int w, h;
+ 	float m[6];
++	float alpha;	/* (OSSys) opacity */
+ } fb_groups[FB_GROUPS];
+ static int fb_group_depth;
+ 
+@@ -633,6 +634,8 @@ static void fb_transform_draw(struct fb_group *g)
+ 				float wt = fb_sample(wh, wline, g->w, g->h, u, v, c, 255);
+ 				float d = row[x * 4 + c];
+ 				float o = b + d * (wt - b) / 255.0f;
++				/* (at its opacity) */
++				o = d + (o - d) * g->alpha;
+ 				row[x * 4 + c] = o < 0 ? 0 : o > 255 ? 255 : (uint8_t) (o + 0.5f);
+ 			}
+ 		}
+@@ -662,9 +665,11 @@ framebuffer_plot_group_start(const struct redraw_context *ctx, const char *name)
+ 	memset(g, 0, sizeof *g);
+ 	fb_group_depth++;
+ 	if (strncmp(name, "ossys:transform:0 ", 18) == 0 &&
+-			sscanf(name + 18, "%d %d %f %f %f %f %f %f", &g->w, &g->h,
++			sscanf(name + 18, "%d %d %f %f %f %f %f %f %f", &g->w, &g->h,
+ 			&g->m[0], &g->m[1], &g->m[2], &g->m[3], &g->m[4],
+-			&g->m[5]) == 8 && g->w > 0 && g->h > 0) {
++			&g->m[5], &g->alpha) >= 8 && g->w > 0 && g->h > 0) {
++		if (g->alpha <= 0 || g->alpha > 1)
++			g->alpha = 1;
+ 		g->black = fb_picture(g->w, g->h, 0);
+ 		if (g->black != NULL) {
+ 			g->kind = 1;

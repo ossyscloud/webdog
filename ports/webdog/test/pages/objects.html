@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html><head><title>Objects</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+/* object-fit: pictures of 80 by 40 (/img/<colour>.png) in boxes of 100 by 100. */
+.fit { display: block; width: 100px; height: 100px; margin: 0 0 8px 0; }
+#fill { object-fit: fill; }
+#contain { object-fit: contain; }
+#cover { object-fit: cover; }
+#none { object-fit: none; }
+#down { object-fit: scale-down; }
+#thin { object-fit: cover; height: 20px; }
+/* aspect-ratio */
+.wrap { width: 300px; }
+#ar-auto { aspect-ratio: 2 / 1; background: #e0e0e0; }
+#ar-width { width: 200px; aspect-ratio: 4 / 3; background: #e0e0e0; }
+#ar-height { display: inline-block; height: 50px; aspect-ratio: 3; background: #e0e0e0; }
+#ar-border { box-sizing: border-box; width: 200px; padding: 10px; aspect-ratio: 2; background: #e0e0e0; }
+#ar-img { width: 60px; aspect-ratio: 1; }
+#ar-content { aspect-ratio: auto; height: 30px; background: #e0e0e0; }
+#ar-number { width: 100px; aspect-ratio: 0.5; background: #e0e0e0; }
+#ar-bad { width: 100px; height: 20px; aspect-ratio: 2 / 0; background: #e0e0e0; }
+</style></head>
+<body>
+<img id="fill" class="fit" src="/img/2080f0.png">
+<img id="contain" class="fit" src="/img/f08020.png">
+<img id="cover" class="fit" src="/img/20c060.png">
+<img id="none" class="fit" src="/img/c020c0.png">
+<img id="down" class="fit" src="/img/808000.png">
+<img id="thin" class="fit" src="/img/30d0d0.png">
+<div class="wrap">
+<div id="ar-auto"></div>
+<div id="ar-width"></div>
+<div id="ar-height"></div>
+<div id="ar-border"></div>
+<img id="ar-img" src="/img/a0a0a0.png">
+<div id="ar-content"></div>
+<div id="ar-number"></div>
+<div id="ar-bad"></div>
+</div>
+<script>
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+function want(id, w, h) { var b = r(id); return (Math.abs(b.width - w) <= 1 && Math.abs(b.height - h) <= 1) || b.width + " by " + b.height; }
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    T("aspect.block-width", function () { return want("ar-auto", 300, 150); });
+    T("aspect.width-given", function () { return want("ar-width", 200, 150); });
+    T("aspect.height-given", function () { return want("ar-height", 150, 50); });
+    T("aspect.border-box", function () { return want("ar-border", 200, 100); });
+    T("aspect.replaced", function () { return want("ar-img", 60, 60); });
+    T("aspect.auto", function () { return want("ar-content", 300, 30); });
+    T("aspect.number", function () { return want("ar-number", 100, 200); });
+    T("aspect.invalid-dropped", function () { return want("ar-bad", 100, 20); });
+    T("objects.fit-box-unchanged", function () { return want("contain", 100, 100); });
+    T("objects.fit-computed", function () { var v = getComputedStyle(document.getElementById("cover")).objectFit; return v === "cover" || v; });
+    T("aspect.computed", function () { var v = getComputedStyle(document.getElementById("ar-auto")).aspectRatio; return v === "2 / 1" || v; });
+  }, 300);
+});
+</script>
+</body></html>

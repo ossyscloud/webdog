@@ -1,0 +1,447 @@
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -164,6 +164,53 @@
+ css_error css_stylesheet_find_keyframes(const css_stylesheet *sheet,
+ 		lwc_string *name, lwc_string **text);
+ 
++/* (OSSys) What a change to one element may change in the styles of its
++ * following siblings (and theirs), by selectors with a sibling combinator
++ * ("+", "~"), and whether :has() is used at all. Flags: */
++/** :has() is used (anywhere) */
++#define CSS_SIBLING_DEP_HAS	1u
++/** :empty is tested before a sibling combinator */
++#define CSS_SIBLING_DEP_EMPTY	2u
++/** a negation of a list is tested before a sibling combinator: a change
++ * to any attribute may matter */
++#define CSS_SIBLING_DEP_ANY	4u
++/** :empty is used (anywhere) */
++#define CSS_SIBLING_DEP_EMPTY_USED	8u
++/** in :has()'s selectors, a negation: a change to any attribute may
++ * change what it matches */
++#define CSS_SIBLING_DEP_HAS_ANY	16u
++/** in :has()'s selectors, a compound that tests no name (a structural
++ * pseudo-class, :empty, a negation, the universal selector alone): any
++ * element or text put in or taken out may change what it matches */
++#define CSS_SIBLING_DEP_HAS_STRUCTURE	32u
++/** What the compounds before a sibling combinator test, and what the
++ * compounds of :has()'s selectors test, by name. */
++typedef enum css_sibling_dep_kind {
++	CSS_SIBLING_DEP_CLASS,
++	CSS_SIBLING_DEP_ID,
++	CSS_SIBLING_DEP_ATTRIBUTE,
++	CSS_SIBLING_DEP_HAS_ELEMENT,
++	CSS_SIBLING_DEP_HAS_CLASS,
++	CSS_SIBLING_DEP_HAS_ID,
++	CSS_SIBLING_DEP_HAS_ATTRIBUTE,
++	/** a pseudo-class other than the structural ones and :empty (what
++	 * it depends on is the program's to say), before a sibling combinator
++	 * and in :has()'s selectors */
++	CSS_SIBLING_DEP_PSEUDO,
++	CSS_SIBLING_DEP_HAS_PSEUDO
++} css_sibling_dep_kind;
++/**
++ * Adds the sheet's flags (and those of the sheets it imports) to *flags,
++ * and calls name() for each class name, id and attribute name tested before
++ * a sibling combinator, and each element name, class name, id and attribute
++ * name :has()'s selectors test (it may be called more than once for one).
++ */
++css_error css_stylesheet_sibling_dependencies(const css_stylesheet *sheet,
++		uint32_t *flags,
++		void (*name)(void *pw, css_sibling_dep_kind kind,
++				lwc_string *name),
++		void *pw);
++
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -1505,6 +1505,10 @@
+ 		return CSS_INVALID;
+ 	}
+ 	list->specificity = (kind == WHERE) ? 0 : spec;
++	/* (A sheet with :has() makes an element's style depend on what
++	 * follows and is under it: css_stylesheet_sibling_dependencies.) */
++	if (kind == HAS)
++		css__stylesheet_note_has(c->sheet, list);
+ 	*result = list;
+ 	return CSS_OK;
+ }
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -7,6 +7,7 @@
+ 
+ #include <assert.h>
+ #include <string.h>
++#include <strings.h>
+ #include <stdarg.h>
+ #include <stdint.h>
+ #include <stdlib.h>
+@@ -308,6 +309,12 @@
+ 		lwc_string_unref(sheet->keyframes[index]);
+ 	free(sheet->keyframes);
+ 
++	/* (OSSys) sibling dependencies */
++	for (index = 0; index < sheet->sibling_n; index++)
++		lwc_string_unref(sheet->sibling_names[index]);
++	free(sheet->sibling_names);
++	free(sheet->sibling_kinds);
++
+ 	css__propstrings_unref();
+ 
+ 	free(sheet);
+@@ -665,6 +672,30 @@
+ 	return CSS_INVALID;
+ }
+ 
++/* exported interface documented in libcss/stylesheet.h */
++css_error css_stylesheet_sibling_dependencies(const css_stylesheet *sheet,
++		uint32_t *flags,
++		void (*name)(void *pw, css_sibling_dep_kind kind,
++				lwc_string *name),
++		void *pw)
++{
++	uint32_t i;
++	if (sheet == NULL || flags == NULL)
++		return CSS_BADPARM;
++	*flags |= sheet->sibling_flags;
++	if (name != NULL)
++		for (i = 0; i < sheet->sibling_n; i++)
++			name(pw, (css_sibling_dep_kind) sheet->sibling_kinds[i],
++					sheet->sibling_names[i]);
++	for (const css_rule *r = sheet->rule_list; r != NULL; r = r->next) {
++		const css_rule_import *imp = (const css_rule_import *) r;
++		if (r->type == CSS_RULE_IMPORT && imp->sheet != NULL)
++			css_stylesheet_sibling_dependencies(imp->sheet, flags,
++					name, pw);
++	}
++	return CSS_OK;
++}
++
+ /* (OSSys) Keeps a @keyframes rule's name and text (both referenced). */
+ css_error css__stylesheet_add_keyframes(css_stylesheet *sheet,
+ 		lwc_string *name, lwc_string *text)
+@@ -1010,6 +1041,13 @@
+ 	detail->value_type = value_type;
+ 	detail->negate = negate;
+ 
++	/* (OSSys) :empty makes an element's style depend on its children:
++	 * css_stylesheet_sibling_dependencies */
++	if (type == CSS_SELECTOR_PSEUDO_CLASS &&
++			lwc_string_length(qname->name) == 5 &&
++			strncasecmp(lwc_string_data(qname->name), "empty", 5) == 0)
++		sheet->sibling_flags |= CSS_SIBLING_DEP_EMPTY_USED;
++
+ 	return CSS_OK;
+ }
+ 
+@@ -1105,6 +1143,260 @@
+  * with a combinator type of CSS_COMBINATOR_SIBLING. Thus, given B, we can
+  * find its combinator. It is not possible to find B given A.
+  */
++/* (OSSys) Sibling dependencies: a selector such as ".open + .panel" makes
++ * the style of an element's following siblings depend on the element's own
++ * classes, id and attributes. What the compounds before a sibling combinator
++ * test is noted, so that a program that changes one element's attributes
++ * can tell whether its siblings' styles may change too. */
++
++static void sibling_note_name(css_stylesheet *sheet, css_sibling_dep_kind kind,
++		lwc_string *name)
++{
++	uint32_t i;
++	bool match;
++	if (name == NULL)
++		return;
++	for (i = 0; i < sheet->sibling_n; i++) {
++		if (sheet->sibling_kinds[i] == kind &&
++				lwc_string_caseless_isequal(sheet->sibling_names[i],
++					name, &match) == lwc_error_ok && match)
++			return;
++	}
++	if (sheet->sibling_n == sheet->sibling_cap) {
++		uint32_t cap = sheet->sibling_cap == 0 ? 16 :
++				sheet->sibling_cap * 2;
++		lwc_string **names = realloc(sheet->sibling_names,
++				cap * sizeof *names);
++		uint8_t *kinds;
++		if (names == NULL) {
++			sheet->sibling_flags |= CSS_SIBLING_DEP_ANY;
++			return;
++		}
++		sheet->sibling_names = names;
++		kinds = realloc(sheet->sibling_kinds, cap);
++		if (kinds == NULL) {
++			sheet->sibling_flags |= CSS_SIBLING_DEP_ANY;
++			return;
++		}
++		sheet->sibling_kinds = kinds;
++		sheet->sibling_cap = cap;
++	}
++	sheet->sibling_names[sheet->sibling_n] = lwc_string_ref(name);
++	sheet->sibling_kinds[sheet->sibling_n] = kind;
++	sheet->sibling_n++;
++}
++
++static bool sibling_name_is(lwc_string *s, const char *name)
++{
++	size_t len = strlen(name);
++	return s != NULL && lwc_string_length(s) == len &&
++			strncasecmp(lwc_string_data(s), name, len) == 0;
++}
++
++static void sibling_note_chain(css_stylesheet *sheet, const css_selector *s,
++		int depth);
++
++/* What one compound tests. */
++static void sibling_note_compound(css_stylesheet *sheet,
++		const css_selector *s, int depth)
++{
++	static const char *const structural[] = { "first-child", "last-child",
++		"only-child", "nth-child", "nth-last-child", "first-of-type",
++		"last-of-type", "only-of-type", "nth-of-type",
++		"nth-last-of-type", "root", "scope", NULL };
++	const css_selector_detail *det;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL) {
++		switch (det->type) {
++		case CSS_SELECTOR_CLASS:
++			sibling_note_name(sheet, CSS_SIBLING_DEP_CLASS,
++					det->qname.name);
++			break;
++		case CSS_SELECTOR_ID:
++			sibling_note_name(sheet, CSS_SIBLING_DEP_ID,
++					det->qname.name);
++			break;
++		case CSS_SELECTOR_ATTRIBUTE:
++		case CSS_SELECTOR_ATTRIBUTE_EQUAL:
++		case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
++		case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
++		case CSS_SELECTOR_ATTRIBUTE_PREFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
++			sibling_note_name(sheet, CSS_SIBLING_DEP_ATTRIBUTE,
++					det->qname.name);
++			break;
++		case CSS_SELECTOR_PSEUDO_CLASS:
++			if (det->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_SELECTORS &&
++					det->value.list != NULL) {
++				/* (every compound of the list's selectors) */
++				uint32_t i;
++				if (det->value.list->kind ==
++						CSS_SELECTOR_LIST_HAS)
++					sheet->sibling_flags |=
++							CSS_SIBLING_DEP_HAS;
++				for (i = 0; i < det->value.list->n; i++)
++					sibling_note_chain(sheet,
++						det->value.list->sel[i],
++						depth + 1);
++			} else if (sibling_name_is(det->qname.name, "empty")) {
++				sheet->sibling_flags |= CSS_SIBLING_DEP_EMPTY;
++			} else {
++				int k;
++				for (k = 0; structural[k] != NULL; k++)
++					if (sibling_name_is(det->qname.name,
++							structural[k]))
++						break;
++				/* (another: by name, for the program to
++				 * say what it depends on) */
++				if (structural[k] == NULL)
++					sibling_note_name(sheet,
++						CSS_SIBLING_DEP_PSEUDO,
++						det->qname.name);
++			}
++			break;
++		default:
++			break;
++		}
++	}
++}
++
++static void sibling_note_chain(css_stylesheet *sheet, const css_selector *s,
++		int depth)
++{
++	if (depth > 8) {
++		sheet->sibling_flags |= CSS_SIBLING_DEP_ANY;
++		return;
++	}
++	for (; s != NULL; s = s->combinator)
++		sibling_note_compound(sheet, s, depth);
++}
++
++/* (OSSys) What :has()'s selectors test: their compounds' names, and
++ * whether one tests none (it may match any element). The compound each is
++ * anchored at, ":scope", stands for the element asked about. */
++static void has_note_chain(css_stylesheet *sheet, const css_selector *s,
++		int depth);
++
++static void has_note_compound(css_stylesheet *sheet, const css_selector *s,
++		int depth)
++{
++	static const char *const structural[] = { "first-child", "last-child",
++		"only-child", "nth-child", "nth-last-child", "first-of-type",
++		"last-of-type", "only-of-type", "nth-of-type",
++		"nth-last-of-type", "root", "empty", NULL };
++	const css_selector_detail *det;
++	bool named = false;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL)
++		if (det->type == CSS_SELECTOR_PSEUDO_CLASS &&
++				sibling_name_is(det->qname.name, "scope"))
++			return;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL) {
++		if (det->negate) {
++			/* (an element without it matches) */
++			sheet->sibling_flags |= CSS_SIBLING_DEP_HAS_STRUCTURE |
++					CSS_SIBLING_DEP_HAS_ANY;
++			continue;
++		}
++		switch (det->type) {
++		case CSS_SELECTOR_ELEMENT:
++			if (det->qname.name != NULL &&
++					!sibling_name_is(det->qname.name, "*")) {
++				sibling_note_name(sheet,
++						CSS_SIBLING_DEP_HAS_ELEMENT,
++						det->qname.name);
++				named = true;
++			}
++			break;
++		case CSS_SELECTOR_CLASS:
++			sibling_note_name(sheet, CSS_SIBLING_DEP_HAS_CLASS,
++					det->qname.name);
++			named = true;
++			break;
++		case CSS_SELECTOR_ID:
++			sibling_note_name(sheet, CSS_SIBLING_DEP_HAS_ID,
++					det->qname.name);
++			named = true;
++			break;
++		case CSS_SELECTOR_ATTRIBUTE:
++		case CSS_SELECTOR_ATTRIBUTE_EQUAL:
++		case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
++		case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
++		case CSS_SELECTOR_ATTRIBUTE_PREFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
++			sibling_note_name(sheet, CSS_SIBLING_DEP_HAS_ATTRIBUTE,
++					det->qname.name);
++			named = true;
++			break;
++		case CSS_SELECTOR_PSEUDO_CLASS:
++			if (det->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_SELECTORS &&
++					det->value.list != NULL) {
++				uint32_t i;
++				/* (a negation of a list: anything else
++				 * matches) */
++				if (det->value.list->kind ==
++						CSS_SELECTOR_LIST_NOT)
++					sheet->sibling_flags |=
++						CSS_SIBLING_DEP_HAS_STRUCTURE |
++						CSS_SIBLING_DEP_HAS_ANY;
++				for (i = 0; i < det->value.list->n; i++)
++					has_note_chain(sheet,
++						det->value.list->sel[i],
++						depth + 1);
++			} else {
++				int k;
++				for (k = 0; structural[k] != NULL; k++)
++					if (sibling_name_is(det->qname.name,
++							structural[k]))
++						break;
++				if (structural[k] != NULL)
++					/* (what siblings or children an
++					 * element has) */
++					sheet->sibling_flags |=
++						CSS_SIBLING_DEP_HAS_STRUCTURE;
++				else
++					/* (another: by name, for the program
++					 * to say what it depends on) */
++					sibling_note_name(sheet,
++						CSS_SIBLING_DEP_HAS_PSEUDO,
++						det->qname.name);
++			}
++			break;
++		default:
++			break;
++		}
++	}
++	if (!named)
++		sheet->sibling_flags |= CSS_SIBLING_DEP_HAS_STRUCTURE;
++}
++
++static void has_note_chain(css_stylesheet *sheet, const css_selector *s,
++		int depth)
++{
++	if (depth > 8) {
++		sheet->sibling_flags |= CSS_SIBLING_DEP_HAS_STRUCTURE |
++				CSS_SIBLING_DEP_HAS_ANY;
++		return;
++	}
++	for (; s != NULL; s = s->combinator)
++		has_note_compound(sheet, s, depth);
++}
++
++/* exported (internally) interface documented in stylesheet.h */
++void css__stylesheet_note_has(css_stylesheet *sheet,
++		const css_selector_list *list)
++{
++	uint32_t i;
++	sheet->sibling_flags |= CSS_SIBLING_DEP_HAS;
++	for (i = 0; i < list->n; i++)
++		has_note_chain(sheet, list->sel[i], 0);
++}
++
+ css_error css__stylesheet_selector_combine(css_stylesheet *sheet,
+ 		css_combinator type, css_selector *a, css_selector *b)
+ {
+@@ -1127,6 +1419,22 @@
+ 	b->combinator = a;
+ 	b->data.comb = type;
+ 
++	/* (OSSys) A sibling combinator: what the compound before it tests,
++	 * and those before that joined to it by sibling combinators too. */
++	if (type == CSS_COMBINATOR_SIBLING ||
++			type == CSS_COMBINATOR_GENERIC_SIBLING) {
++		const css_selector *s = a;
++		for (;;) {
++			sibling_note_compound(sheet, s, 0);
++			if (s->combinator == NULL ||
++					(s->data.comb != CSS_COMBINATOR_SIBLING &&
++					 s->data.comb !=
++					 CSS_COMBINATOR_GENERIC_SIBLING))
++				break;
++			s = s->combinator;
++		}
++	}
++
+ 	/* And propagate A's specificity to B */
+ 	b->specificity += a->specificity;
+ 
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -238,10 +238,23 @@
+ 	lwc_string **keyframes;			/**< (OSSys) @keyframes: name, text,
+ 						 * ... */
+ 	uint32_t keyframes_n;			/**< (OSSys) how many */
++	/** (OSSys) What a change to one element may change in its
++	 * following siblings' styles, by selectors with a sibling
++	 * combinator: CSS_SIBLING_DEP_* flags, and the class names, ids and
++	 * attribute names the compounds before such a combinator test
++	 * (css_stylesheet_sibling_dependencies). */
++	uint32_t sibling_flags;
++	lwc_string **sibling_names;
++	uint8_t *sibling_kinds;
++	uint32_t sibling_n, sibling_cap;
+ };
+ 
+ css_error css__stylesheet_style_create(css_stylesheet *sheet,
+ 		css_style **style);
++/** (OSSys) Notes what a :has()'s selectors test
++ * (css_stylesheet_sibling_dependencies). */
++void css__stylesheet_note_has(css_stylesheet *sheet,
++		const css_selector_list *list);
+ css_error css__stylesheet_add_keyframes(css_stylesheet *sheet,
+ 		lwc_string *name, lwc_string *text);
+ css_error css__stylesheet_style_append(css_style *style, css_code_t code);

@@ -1,0 +1,507 @@
+--- a/include/svgtiny.h
++++ b/include/svgtiny.h
+@@ -29,9 +29,16 @@
+ 	float text_x, text_y;
+ 	svgtiny_colour fill;
+ 	svgtiny_colour stroke;
+-	int stroke_width;
++	float stroke_width;
++	/* (OSSys) how it is filled and stroked */
++	int fill_rule;		/**< svgtiny_FILL_NONZERO or _EVENODD */
++	int stroke_linecap;	/**< svgtiny_CAP_BUTT, _ROUND or _SQUARE */
++	float fill_opacity, stroke_opacity;	/**< 0 to 1 */
+ };
+ 
++enum { svgtiny_FILL_NONZERO, svgtiny_FILL_EVENODD };
++enum { svgtiny_CAP_BUTT, svgtiny_CAP_ROUND, svgtiny_CAP_SQUARE };
++
+ struct svgtiny_diagram {
+ 	int width, height;
+ 
+@@ -40,6 +47,13 @@
+ 
+ 	unsigned short error_line;
+ 	const char *error_message;
++
++	/* (OSSys) preserveAspectRatio="none": stretched to the box drawn in,
++	 * not scaled the same both ways and centred; and whether the svg
++	 * element gives its width and height (else its size is the
++	 * viewport's, and it is stretched as before) */
++	int stretch;
++	int sized;
+ };
+ 
+ typedef enum {
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -13,6 +13,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ 
+ #include <dom/dom.h>
+ #include <dom/bindings/xml/xmlparser.h>
+@@ -68,6 +69,264 @@
+ static void _svgtiny_parse_color(const char *s, svgtiny_colour *c,
+ 		struct svgtiny_parse_state_gradient *grad,
+ 		struct svgtiny_parse_state *state);
++static float _svgtiny_parse_length(const char *s, int viewport_size,
++		const struct svgtiny_parse_state state);
++
++/* (OSSys) A property's value in a style attribute ("a: b; c: d"): the text
++ * after its colon, or NULL. */
++static const char *svgtiny_style_value(const char *style, const char *name)
++{
++	size_t n = strlen(name);
++	const char *s = style;
++	while ((s = strstr(s, name)) != NULL) {
++		const char *e = s + n;
++		bool start = s == style || s[-1] == ';' || s[-1] == ' ' ||
++				s[-1] == '\t' || s[-1] == '\n' || s[-1] == '{';
++		while (*e == ' ' || *e == '\t')
++			e++;
++		if (start && *e == ':') {
++			e++;
++			while (*e == ' ' || *e == '\t')
++				e++;
++			return e;
++		}
++		s += n;
++	}
++	return NULL;
++}
++
++/* (OSSys) Takes off spaces at the end, and "!important". */
++static void svgtiny_trim(char *s)
++{
++	char *bang = strchr(s, '!');
++	size_t n;
++	if (bang != NULL)
++		*bang = 0;
++	n = strlen(s);
++	while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t'))
++		s[--n] = 0;
++}
++
++/* (OSSys) rgb(r, g, b), rgba(r, g, b, a), rgb(r g b / a), numbers or
++ * percentages: true if it was one. */
++static bool svgtiny_parse_rgb(const char *s, svgtiny_colour *c)
++{
++	float v[4];
++	int n = 0;
++	const char *p;
++	if (strncasecmp(s, "rgba(", 5) == 0)
++		p = s + 5;
++	else if (strncasecmp(s, "rgb(", 4) == 0)
++		p = s + 4;
++	else
++		return false;
++	while (n < 4) {
++		char *end;
++		while (*p == ' ' || *p == ',' || *p == '/' || *p == '\t')
++			p++;
++		if (*p == ')' || *p == 0)
++			break;
++		v[n] = strtof(p, &end);
++		if (end == p)
++			return false;
++		if (*end == '%') {
++			v[n] = v[n] * (n < 3 ? 255 : 1) / 100;
++			end++;
++		}
++		n++;
++		p = end;
++	}
++	if (n < 3)
++		return false;
++	for (int i = 0; i < 3; i++)
++		v[i] = v[i] < 0 ? 0 : v[i] > 255 ? 255 : v[i];
++	*c = svgtiny_RGB((unsigned int) (v[0] + 0.5f),
++			(unsigned int) (v[1] + 0.5f), (unsigned int) (v[2] + 0.5f));
++	return true;
++}
++
++/* (OSSys) A colour's own alpha, 0 to 1 (1 for one with none). */
++static float svgtiny_colour_alpha(const char *s, size_t len)
++{
++	unsigned int a;
++	char buf[64];
++	float v[4];
++	int n = 0;
++	const char *p;
++	if (len >= sizeof buf)
++		return 1;
++	memcpy(buf, s, len);
++	buf[len] = 0;
++	svgtiny_trim(buf);
++	len = strlen(buf);
++	if (len == 5 && buf[0] == '#' && sscanf(buf + 4, "%1x", &a) == 1)
++		return (a | a << 4) / 255.0f;
++	if (len == 9 && buf[0] == '#' && sscanf(buf + 7, "%2x", &a) == 1)
++		return a / 255.0f;
++	if (strcasecmp(buf, "transparent") == 0)
++		return 0;
++	if (strncasecmp(buf, "rgba(", 5) == 0)
++		p = buf + 5;
++	else if (strncasecmp(buf, "rgb(", 4) == 0)
++		p = buf + 4;
++	else
++		return 1;
++	while (n < 4) {
++		char *end;
++		while (*p == ' ' || *p == ',' || *p == '/' || *p == '\t')
++			p++;
++		if (*p == ')' || *p == 0)
++			break;
++		v[n] = strtof(p, &end);
++		if (end == p)
++			return 1;
++		if (*end == '%') {
++			if (n == 3)
++				v[n] /= 100;
++			end++;
++		}
++		n++;
++		p = end;
++	}
++	if (n < 4)
++		return 1;
++	return v[3] < 0 ? 0 : v[3] > 1 ? 1 : v[3];
++}
++
++/* (OSSys) Whether an element has a mask, a clipping path or a filter (as
++ * an attribute, or in its style attribute), other than none. */
++static bool svgtiny_has_effect(dom_element *node,
++		struct svgtiny_parse_state *state)
++{
++	static const char *names[] = { "mask", "clip-path", "filter" };
++	dom_string *interned[3];
++	dom_string *attr;
++	bool has = false;
++	interned[0] = state->interned_mask;
++	interned[1] = state->interned_clip_path;
++	interned[2] = state->interned_filter;
++	for (int i = 0; i < 3 && !has; i++) {
++		if (dom_element_get_attribute(node, interned[i], &attr) ==
++				DOM_NO_ERR && attr != NULL) {
++			const char *d = dom_string_data(attr);
++			while (*d == ' ')
++				d++;
++			has = *d != 0 && strncmp(d, "none", 4) != 0;
++			dom_string_unref(attr);
++		}
++	}
++	if (!has && dom_element_get_attribute(node, state->interned_style,
++			&attr) == DOM_NO_ERR && attr != NULL) {
++		char *style = strndup(dom_string_data(attr),
++				dom_string_byte_length(attr));
++		for (int i = 0; style != NULL && i < 3 && !has; i++) {
++			const char *v = svgtiny_style_value(style, names[i]);
++			has = v != NULL && *v != 0 && *v != ';' &&
++					strncmp(v, "none", 4) != 0;
++		}
++		free(style);
++		dom_string_unref(attr);
++	}
++	return has;
++}
++
++/* (OSSys) A number, or a percentage, clamped to 0 to 1. */
++static float svgtiny_parse_fraction(const char *s, float otherwise)
++{
++	char *end;
++	float v = strtof(s, &end);
++	if (end == s)
++		return otherwise;
++	if (*end == '%')
++		v /= 100;
++	return v < 0 ? 0 : v > 1 ? 1 : v;
++}
++
++/* (OSSys) One property of those svgtiny_parse_paint_extra reads. */
++static void svgtiny_paint_extra(struct svgtiny_parse_state *state,
++		const char *name, const char *value)
++{
++	if (strcmp(name, "fill-rule") == 0) {
++		if (strncmp(value, "evenodd", 7) == 0)
++			state->fill_rule = svgtiny_FILL_EVENODD;
++		else if (strncmp(value, "nonzero", 7) == 0)
++			state->fill_rule = svgtiny_FILL_NONZERO;
++	} else if (strcmp(name, "stroke-linecap") == 0) {
++		if (strncmp(value, "round", 5) == 0)
++			state->stroke_linecap = svgtiny_CAP_ROUND;
++		else if (strncmp(value, "square", 6) == 0)
++			state->stroke_linecap = svgtiny_CAP_SQUARE;
++		else if (strncmp(value, "butt", 4) == 0)
++			state->stroke_linecap = svgtiny_CAP_BUTT;
++	} else if (strcmp(name, "fill-opacity") == 0) {
++		state->fill_opacity = svgtiny_parse_fraction(value, state->fill_opacity);
++	} else if (strcmp(name, "stroke-opacity") == 0) {
++		state->stroke_opacity = svgtiny_parse_fraction(value, state->stroke_opacity);
++	} else if (strcmp(name, "opacity") == 0) {
++		/* (a group's, multiplied into what it holds) */
++		state->opacity *= svgtiny_parse_fraction(value, 1);
++	} else if (strcmp(name, "color") == 0) {
++		svgtiny_colour c = state->color;
++		_svgtiny_parse_color(value, &c, NULL, state);
++		if (c != svgtiny_TRANSPARENT)
++			state->color = c;
++	}
++}
++
++/* (OSSys) color, fill-rule, stroke-linecap and the opacities of an element,
++ * from its attributes and then its style attribute. */
++static void svgtiny_parse_paint_extra(dom_element *node,
++		struct svgtiny_parse_state *state, bool unused)
++{
++	static const char *names[] = { "color", "fill-rule", "stroke-linecap",
++			"fill-opacity", "stroke-opacity", "opacity" };
++	dom_string *interned[6];
++	dom_string *attr;
++	dom_exception exc;
++	(void) unused;
++	interned[0] = state->interned_color;
++	interned[1] = state->interned_fill_rule;
++	interned[2] = state->interned_stroke_linecap;
++	interned[3] = state->interned_fill_opacity;
++	interned[4] = state->interned_stroke_opacity;
++	interned[5] = state->interned_opacity;
++	for (int i = 0; i < 6; i++) {
++		exc = dom_element_get_attribute(node, interned[i], &attr);
++		if (exc == DOM_NO_ERR && attr != NULL) {
++			char *v = strndup(dom_string_data(attr),
++					dom_string_byte_length(attr));
++			if (v != NULL) {
++				char *t = v;
++				while (*t == ' ')
++					t++;
++				svgtiny_trim(t);
++				svgtiny_paint_extra(state, names[i], t);
++				free(v);
++			}
++			dom_string_unref(attr);
++		}
++	}
++	exc = dom_element_get_attribute(node, state->interned_style, &attr);
++	if (exc == DOM_NO_ERR && attr != NULL) {
++		char *style = strndup(dom_string_data(attr),
++				dom_string_byte_length(attr));
++		if (style != NULL) {
++			for (int i = 0; i < 6; i++) {
++				const char *s = svgtiny_style_value(style, names[i]);
++				if (s != NULL) {
++					char *v = strndup(s, strcspn(s, ";"));
++					if (v != NULL) {
++						svgtiny_trim(v);
++						svgtiny_paint_extra(state, names[i], v);
++						free(v);
++					}
++				}
++			}
++			free(style);
++		}
++		dom_string_unref(attr);
++	}
++}
+ 
+ /**
+  * rotate midpoint vector
+@@ -708,6 +967,32 @@
+ 	svgtiny_parse_position_attributes(svg, state, &x, &y, &width, &height);
+ 	diagram->width = width;
+ 	diagram->height = height;
++	{
++		/* (OSSys) */
++		dom_string *par = NULL, *w = NULL, *h = NULL;
++		diagram->stretch = 0;
++		diagram->sized = 0;
++		if (dom_element_get_attribute(svg, state.interned_width, &w) ==
++				DOM_NO_ERR && w != NULL &&
++				dom_element_get_attribute(svg, state.interned_height,
++				&h) == DOM_NO_ERR && h != NULL)
++			diagram->sized = memchr(dom_string_data(w), '%',
++					dom_string_byte_length(w)) == NULL &&
++					memchr(dom_string_data(h), '%',
++					dom_string_byte_length(h)) == NULL;
++		if (w != NULL)
++			dom_string_unref(w);
++		if (h != NULL)
++			dom_string_unref(h);
++		if (dom_element_get_attribute(svg, state.interned_preserveAspectRatio,
++				&par) == DOM_NO_ERR && par != NULL) {
++			const char *d = dom_string_data(par);
++			while (*d == ' ')
++				d++;
++			diagram->stretch = strncmp(d, "none", 4) == 0;
++			dom_string_unref(par);
++		}
++	}
+ 
+ 	/* set up parsing state */
+ 	state.viewport_width = width;
+@@ -723,6 +1008,11 @@
+ 	state.fill = 0x000000;
+ 	state.stroke = svgtiny_TRANSPARENT;
+ 	state.stroke_width = 1;
++	state.fill_rule = svgtiny_FILL_NONZERO;
++	state.stroke_linecap = svgtiny_CAP_BUTT;
++	state.fill_alpha = state.stroke_alpha = 1;
++	state.fill_opacity = state.stroke_opacity = state.opacity = 1;
++	state.color = 0x000000;
+ 
+ 	/* parse tree */
+ 	code = svgtiny_parse_svg(svg, state);
+@@ -800,7 +1090,12 @@
+ 			dom_node_unref(child);
+ 			return svgtiny_LIBDOM_ERROR;
+ 		}
+-		if (nodetype == DOM_ELEMENT_NODE) {
++		if (nodetype == DOM_ELEMENT_NODE &&
++				svgtiny_has_effect(child, &state)) {
++			/* (OSSys) a mask, a clipping path or a filter is not
++			 * drawn here: what has one is left out, as drawing it
++			 * without would show what it hides */
++		} else if (nodetype == DOM_ELEMENT_NODE) {
+ 			dom_string *nodename;
+ 			exc = dom_node_get_node_name(child, &nodename);
+ 			if (exc != DOM_NO_ERR) {
+@@ -1867,15 +2162,23 @@
+ 	dom_string *attr;
+ 	dom_exception exc;
+ 
++	/* (OSSys) color (for currentColor), opacities, fill-rule and
++	 * stroke-linecap, as attributes and in the style attribute */
++	svgtiny_parse_paint_extra(node, state, false);
++
+ 	exc = dom_element_get_attribute(node, state->interned_fill, &attr);
+ 	if (exc == DOM_NO_ERR && attr != NULL) {
+ 		svgtiny_parse_color(attr, &state->fill, &state->fill_grad, state);
++		state->fill_alpha = svgtiny_colour_alpha(dom_string_data(attr),
++				dom_string_byte_length(attr));
+ 		dom_string_unref(attr);
+ 	}
+ 
+ 	exc = dom_element_get_attribute(node, state->interned_stroke, &attr);
+ 	if (exc == DOM_NO_ERR && attr != NULL) {
+ 		svgtiny_parse_color(attr, &state->stroke, &state->stroke_grad, state);
++		state->stroke_alpha = svgtiny_colour_alpha(dom_string_data(attr),
++				dom_string_byte_length(attr));
+ 		dom_string_unref(attr);
+ 	}
+ 
+@@ -1892,26 +2195,21 @@
+ 				      dom_string_byte_length(attr));
+ 		const char *s;
+ 		char *value;
+-		if ((s = strstr(style, "fill:"))) {
+-			s += 5;
+-			while (*s == ' ')
+-				s++;
+-			value = strndup(s, strcspn(s, "; "));
++		if ((s = svgtiny_style_value(style, "fill"))) {
++			value = strndup(s, strcspn(s, ";"));
++			svgtiny_trim(value);
+ 			_svgtiny_parse_color(value, &state->fill, &state->fill_grad, state);
++			state->fill_alpha = svgtiny_colour_alpha(value, strlen(value));
+ 			free(value);
+ 		}
+-		if ((s = strstr(style, "stroke:"))) {
+-			s += 7;
+-			while (*s == ' ')
+-				s++;
+-			value = strndup(s, strcspn(s, "; "));
++		if ((s = svgtiny_style_value(style, "stroke"))) {
++			value = strndup(s, strcspn(s, ";"));
++			svgtiny_trim(value);
+ 			_svgtiny_parse_color(value, &state->stroke, &state->stroke_grad, state);
++			state->stroke_alpha = svgtiny_colour_alpha(value, strlen(value));
+ 			free(value);
+ 		}
+-		if ((s = strstr(style, "stroke-width:"))) {
+-			s += 13;
+-			while (*s == ' ')
+-				s++;
++		if ((s = svgtiny_style_value(style, "stroke-width"))) {
+ 			value = strndup(s, strcspn(s, "; "));
+ 			state->stroke_width = _svgtiny_parse_length(value,
+ 						state->viewport_width, *state);
+@@ -1936,7 +2234,19 @@
+ 	size_t len = strlen(s);
+ 	char *id = 0, *rparen;
+ 
+-	if (len == 4 && s[0] == '#') {
++	if ((len == 5 || len == 9) && s[0] == '#') {
++		/* (OSSys) with alpha: the alpha is svgtiny_colour_alpha's */
++		if (len == 5 && sscanf(s + 1, "%1x%1x%1x", &r, &g, &b) == 3)
++			*c = svgtiny_RGB(r | r << 4, g | g << 4, b | b << 4);
++		else if (len == 9 && sscanf(s + 1, "%2x%2x%2x", &r, &g, &b) == 3)
++			*c = svgtiny_RGB(r, g, b);
++	} else if (svgtiny_parse_rgb(s, c)) {
++		/* (OSSys) rgb() and rgba(), commas or spaces */
++	} else if (strcasecmp(s, "transparent") == 0) {
++		*c = svgtiny_TRANSPARENT;
++	} else if (strcasecmp(s, "currentColor") == 0) {
++		*c = state->color;
++	} else if (len == 4 && s[0] == '#') {
+ 		if (sscanf(s + 1, "%1x%1x%1x", &r, &g, &b) == 3)
+ 			*c = svgtiny_RGB(r | r << 4, g | g << 4, b | b << 4);
+ 
+@@ -2179,10 +2489,18 @@
+ 	shape->text = 0;
+ 	shape->fill = state->fill;
+ 	shape->stroke = state->stroke;
+-	shape->stroke_width = lroundf((float) state->stroke_width *
+-			(state->ctm.a + state->ctm.d) / 2.0);
+-	if (0 < state->stroke_width && shape->stroke_width == 0)
+-		shape->stroke_width = 1;
++	/* (OSSys) the width as the current transformation scales it (by the
++	 * square root of its determinant), not rounded */
++	shape->stroke_width = state->stroke_width * sqrtf(fabsf(
++			state->ctm.a * state->ctm.d - state->ctm.b * state->ctm.c));
++	if (shape->stroke_width < 0)
++		shape->stroke_width = 0;
++	shape->fill_rule = state->fill_rule;
++	shape->stroke_linecap = state->stroke_linecap;
++	shape->fill_opacity = state->fill_alpha * state->fill_opacity *
++			state->opacity;
++	shape->stroke_opacity = state->stroke_alpha * state->stroke_opacity *
++			state->opacity;
+ 
+ 	return shape;
+ }
+--- a/src/svgtiny_internal.h
++++ b/src/svgtiny_internal.h
+@@ -51,7 +51,12 @@
+ 	/* paint attributes */
+ 	svgtiny_colour fill;
+ 	svgtiny_colour stroke;
+-	int stroke_width;
++	float stroke_width;
++	/* (OSSys) */
++	int fill_rule, stroke_linecap;
++	float fill_alpha, stroke_alpha;	/* of the colour given */
++	float fill_opacity, stroke_opacity, opacity;
++	svgtiny_colour color;	/* currentColor */
+ 
+ 	/* gradients */
+ 	struct svgtiny_parse_state_gradient fill_grad;
+--- a/src/svgtiny_strings.h
++++ b/src/svgtiny_strings.h
+@@ -50,6 +50,16 @@
+ SVGTINY_STRING_ACTION(gradientTransform)
+ SVGTINY_STRING_ACTION(userSpaceOnUse)
+ SVGTINY_STRING_ACTION2(stroke_width,stroke-width)
++SVGTINY_STRING_ACTION2(fill_rule,fill-rule)
++SVGTINY_STRING_ACTION2(stroke_linecap,stroke-linecap)
++SVGTINY_STRING_ACTION2(fill_opacity,fill-opacity)
++SVGTINY_STRING_ACTION2(stroke_opacity,stroke-opacity)
++SVGTINY_STRING_ACTION(opacity)
++SVGTINY_STRING_ACTION(color)
++SVGTINY_STRING_ACTION(mask)
++SVGTINY_STRING_ACTION(filter)
++SVGTINY_STRING_ACTION2(clip_path,clip-path)
++SVGTINY_STRING_ACTION(preserveAspectRatio)
+ SVGTINY_STRING_ACTION2(stop_color,stop-color)
+ SVGTINY_STRING_ACTION2(zero_percent,0%)
+ SVGTINY_STRING_ACTION2(hundred_percent,100%)

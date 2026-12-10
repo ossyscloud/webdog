@@ -1,0 +1,588 @@
+--- a/frontends/framebuffer/fbtk/text.c
++++ b/frontends/framebuffer/fbtk/text.c
+@@ -21,6 +21,11 @@
+ #include <stdbool.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
++#include <stdint.h>
++#include <ctype.h>
++
++#include <ossys/abi.h>
+ 
+ #include <libnsfb.h>
+ #include <libnsfb_plot.h>
+@@ -30,8 +35,10 @@
+ #include "utils/log.h"
+ #include "netsurf/browser_window.h"
+ #include "netsurf/plotters.h"
++#include "netsurf/clipboard.h"
+ 
+ #include "framebuffer/gui.h"
++#include "framebuffer/clipboard.h"
+ #include "framebuffer/fbtk.h"
+ #include "framebuffer/font.h"
+ #include "framebuffer/framebuffer.h"
+@@ -49,6 +56,10 @@
+ 	 ((((7 * ((c1 >> 8) & 0xff)) >> 3) + 32) << 8) |	\
+ 	 ((((7 * (c1 & 0xff)) >> 3) + 32) << 0))
+ 
++/* OSSys: the colour selected text is drawn on (light blue) when the theme's
++ * cannot be read. */
++#define TEXT_SELECTION_COLOUR 0xFFFED5B4
++
+ /* Convert pixels to points, assuming a DPI of 90 */
+ #define px_to_pt(x) (((x) * 72) / FBTK_DPI)
+ 
+@@ -78,6 +89,144 @@
+ 	font_style->foreground = widget->fg;
+ }
+ 
++/* OSSys: a colour as the desktop gives its theme's values (CSS's computed
++ * colour, "rgb(r, g, b)" or "rgba(r, g, b, a)", commas or spaces and "/ a"),
++ * or "#rgb" or "#rrggbb", as nsfb's 0xAABBGGRR. False for anything else
++ * (another of CSS's colour functions, a keyword) and for a colour that is
++ * wholly transparent. */
++static bool text_parse_colour(const char *s, uint32_t *out)
++{
++	double v[4] = { 0, 0, 0, 1 };
++	unsigned int c[4];
++	int n, i;
++	char *end;
++
++	if (s == NULL)
++		return false;
++	while (isspace((unsigned char)*s))
++		s++;
++	if (*s == '#') {
++		unsigned long x;
++		size_t len;
++
++		s++;
++		len = strspn(s, "0123456789abcdefABCDEF");
++		if ((len != 3 && len != 6) || (s[len] != '\0' &&
++				!isspace((unsigned char)s[len])))
++			return false;
++		x = strtoul(s, NULL, 16);
++		if (len == 3)
++			x = ((x & 0xf00) * 0x1100) | ((x & 0xf0) * 0x110) |
++				((x & 0xf) * 0x11);
++		*out = 0xFF000000 | ((x & 0xff) << 16) | (x & 0xff00) |
++			((x >> 16) & 0xff);
++		return true;
++	}
++	if (strncmp(s, "rgba(", 5) == 0)
++		s += 5;
++	else if (strncmp(s, "rgb(", 4) == 0)
++		s += 4;
++	else
++		return false;
++	for (n = 0; n < 4; n++) {
++		while (isspace((unsigned char)*s) || *s == ',' || *s == '/')
++			s++;
++		if (*s == ')')
++			break;
++		v[n] = strtod(s, &end);
++		if (end == s)
++			return false;
++		s = end;
++		if (*s == '%') {
++			v[n] = n < 3 ? v[n] * 2.55 : v[n] / 100;
++			s++;
++		}
++	}
++	while (isspace((unsigned char)*s))
++		s++;
++	if (n < 3 || *s != ')')
++		return false;
++	for (i = 0; i < 4; i++) {
++		double most = i < 3 ? 255 : 1;
++		double d = v[i] < 0 ? 0 : v[i] > most ? most : v[i];
++
++		c[i] = (unsigned int)(i < 3 ? d + 0.5 : d * 255 + 0.5);
++	}
++	if (c[3] == 0)
++		return false;
++	*out = (c[3] << 24) | (c[2] << 16) | (c[1] << 8) | c[0];
++	return true;
++}
++
++/* OSSys: a colour with its alpha mixed over another (opaque) one. */
++static uint32_t text_mix_colour(uint32_t c, uint32_t under)
++{
++	unsigned int a = c >> 24, i;
++	uint32_t out = 0xFF000000;
++
++	for (i = 0; i < 24; i += 8) {
++		unsigned int top = (c >> i) & 0xff, bottom = (under >> i) & 0xff;
++
++		out |= ((top * a + bottom * (255 - a) + 127) / 255) << i;
++	}
++	return out;
++}
++
++/* OSSys: the colours of a selection: the theme's highlight (the Wimp's
++ * read-only options theme.highlight-bg and theme.highlight-text, which the
++ * desktop gives as CSS computes them), read when first wanted and again
++ * after the window has taken the keyboard (libnsfb's SDL surface counts
++ * those), so that another theme chosen meanwhile shows when WebDog is next
++ * used. Without the theme's text colour, black or white, whichever stands
++ * out more; without its background colour, light blue and the widget's
++ * own text colour. */
++extern unsigned int nsfb_sdl2_focus_gained;
++
++static void text_selection_colours(fbtk_widget_t *widget, uint32_t *bg,
++		uint32_t *fg)
++{
++	static bool looked, read, have_bg, have_fg;
++	static unsigned int focus_seen;
++	static ossys_handle wimp;
++	static uint32_t theme_bg, theme_fg;
++	uint32_t under = widget->bg | 0xFF000000;
++
++	if (!looked) {
++		looked = true;
++		if (ossys_lookup(OSSYS_DESKTOP_WIMP, &wimp) != 0)
++			wimp = 0;
++	}
++	if (!read || focus_seen != nsfb_sdl2_focus_gained) {
++		const char *value = NULL;
++
++		read = true;
++		focus_seen = nsfb_sdl2_focus_gained;
++		have_bg = have_fg = false;
++		if (wimp != 0 && ossys_desktop_wimp_get_option(wimp,
++				"theme.highlight-bg", &value) == 0)
++			have_bg = text_parse_colour(value, &theme_bg);
++		value = NULL;
++		if (have_bg && ossys_desktop_wimp_get_option(wimp,
++				"theme.highlight-text", &value) == 0)
++			have_fg = text_parse_colour(value, &theme_fg);
++	}
++	if (!have_bg) {
++		*bg = TEXT_SELECTION_COLOUR;
++		*fg = widget->fg;
++		return;
++	}
++	*bg = text_mix_colour(theme_bg, under);
++	if (have_fg) {
++		*fg = text_mix_colour(theme_fg, *bg);
++	} else {
++		unsigned int r = *bg & 0xff, g = (*bg >> 8) & 0xff,
++			b = (*bg >> 16) & 0xff;
++
++		*fg = 299 * r + 587 * g + 114 * b >= 128000 ?
++			0xFF000000 : 0xFFFFFFFF;
++	}
++}
++
+ /** Text redraw callback.
+  *
+  * Called when a text widget requires redrawing.
+@@ -98,6 +247,10 @@
+ 	int padding;
+ 	int scroll = 0;
+ 	bool caret = false;
++	/* OSSys: the selection's place and colours */
++	nsfb_bbox_t sel;
++	bool selected = false;
++	uint32_t sel_bg = 0, sel_fg = 0;
+ 	struct redraw_context ctx = {
+ 		.interactive = true,
+ 		.background_images = true,
+@@ -146,12 +299,61 @@
+ 			x +=  scroll;
+ 		}
+ 
++		/* OSSys: the selection, drawn under its text in the theme's
++		 * highlight colours. */
++		if (widget->u.text.sel_end > widget->u.text.sel_start &&
++		    widget->u.text.sel_end <= widget->u.text.len) {
++			int s = 0, e = 0;
++
++			text_selection_colours(widget, &sel_bg, &sel_fg);
++			fb_font_width(&font_style, widget->u.text.text,
++					widget->u.text.sel_start, &s);
++			fb_font_width(&font_style, widget->u.text.text,
++					widget->u.text.sel_end, &e);
++			sel.x0 = x + s;
++			sel.x1 = x + e;
++			sel.y0 = bbox.y0 + padding;
++			sel.y1 = bbox.y1 - padding;
++			if (sel.x0 < bbox.x0 + padding)
++				sel.x0 = bbox.x0 + padding;
++			if (sel.x1 > bbox.x1 - padding)
++				sel.x1 = bbox.x1 - padding;
++			if (sel.x1 > sel.x0 && sel.y1 > sel.y0) {
++				nsfb_plot_rectangle_fill(root->u.root.fb, &sel,
++						sel_bg);
++				selected = true;
++			}
++		}
++
+ 		/* Call the fb text plotting, baseline is 3/4 down the font */
+ 		ctx.plot->text(&ctx,
+ 			       &font_style,
+ 			       x, y,
+ 			       widget->u.text.text,
+ 			       widget->u.text.len);
++
++		/* OSSys: the selected text again in its own colour, clipped
++		 * to the selection. */
++		if (selected && sel_fg != font_style.foreground) {
++			nsfb_bbox_t was, in;
++
++			if (nsfb_plot_get_clip(root->u.root.fb, &was)) {
++				in.x0 = sel.x0 > was.x0 ? sel.x0 : was.x0;
++				in.y0 = sel.y0 > was.y0 ? sel.y0 : was.y0;
++				in.x1 = sel.x1 < was.x1 ? sel.x1 : was.x1;
++				in.y1 = sel.y1 < was.y1 ? sel.y1 : was.y1;
++				if (in.x1 > in.x0 && in.y1 > in.y0 &&
++				    nsfb_plot_set_clip(root->u.root.fb, &in)) {
++					font_style.foreground = sel_fg;
++					font_style.background = sel_bg;
++					ctx.plot->text(&ctx, &font_style, x, y,
++						       widget->u.text.text,
++						       widget->u.text.len);
++					nsfb_plot_set_clip(root->u.root.fb,
++							   &was);
++				}
++			}
++		}
+ 	}
+ 
+ 	if (caret) {
+@@ -292,6 +494,87 @@
+ 	}
+ }
+ 
++/* OSSys: a selection in a writable text widget (the address bar): made by
++ * a double or triple click or Ctrl-A, replaced by what is typed or pasted,
++ * cleared by Backspace or Delete, copied by Ctrl-C and cut by Ctrl-X. */
++static bool text_has_selection(fbtk_widget_t *widget)
++{
++	return widget->u.text.sel_end > widget->u.text.sel_start &&
++		widget->u.text.sel_end <= widget->u.text.len;
++}
++
++static void text_clear_selection(fbtk_widget_t *widget)
++{
++	widget->u.text.sel_start = 0;
++	widget->u.text.sel_end = 0;
++}
++
++static void text_select_all(fbtk_widget_t *widget)
++{
++	widget->u.text.sel_start = 0;
++	widget->u.text.sel_end = widget->u.text.len;
++	widget->u.text.idx = widget->u.text.len;
++}
++
++static void text_delete_selection(fbtk_widget_t *widget)
++{
++	int s = widget->u.text.sel_start, e = widget->u.text.sel_end;
++
++	if (text_has_selection(widget)) {
++		memmove(widget->u.text.text + s, widget->u.text.text + e,
++				widget->u.text.len - e + 1);
++		widget->u.text.len -= e - s;
++		widget->u.text.idx = s;
++	}
++	text_clear_selection(widget);
++}
++
++static void text_copy_selection(fbtk_widget_t *widget)
++{
++	if (text_has_selection(widget))
++		framebuffer_clipboard_table->set(
++				widget->u.text.text + widget->u.text.sel_start,
++				widget->u.text.sel_end - widget->u.text.sel_start,
++				NULL, 0);
++}
++
++/* Puts n bytes at the caret (the selection replaced): what is not printable
++ * becomes a space, and line ends are left out. */
++static void text_insert(fbtk_widget_t *widget, const char *s, size_t n)
++{
++	char *temp;
++	size_t i, m = 0;
++
++	text_delete_selection(widget);
++	temp = realloc(widget->u.text.text, widget->u.text.len + n + 1);
++	if (temp == NULL)
++		return;
++	widget->u.text.text = temp;
++	for (i = 0; i < n; i++)
++		if (s[i] != '\r' && s[i] != '\n')
++			m++;
++	memmove(widget->u.text.text + widget->u.text.idx + m,
++			widget->u.text.text + widget->u.text.idx,
++			widget->u.text.len - widget->u.text.idx);
++	for (i = 0; i < n; i++) {
++		unsigned char c = s[i];
++		if (c == '\r' || c == '\n')
++			continue;
++		widget->u.text.text[widget->u.text.idx++] =
++				(c < 0x20 || c == 0x7f) ? ' ' : (char)c;
++	}
++	widget->u.text.len += m;
++	widget->u.text.text[widget->u.text.len] = '\0';
++}
++
++static long long text_now_ms(void)
++{
++	struct timespec ts;
++
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
+ /** Routine called when text events occour in writeable widget.
+  *
+  * @param widget The widget reciving input events.
+@@ -303,7 +586,6 @@
+ {
+ 	int value;
+ 	static fbtk_modifier_type modifier = FBTK_MOD_CLEAR;
+-	char *temp;
+ 	plot_font_style_t font_style;
+ 	int fh;
+ 	int border;
+@@ -347,6 +629,12 @@
+ 
+ 	switch (value) {
+ 	case NSFB_KEY_BACKSPACE:
++		if (text_has_selection(widget)) {
++			/* OSSys: the selection cleared */
++			text_delete_selection(widget);
++			caret_moved = true;
++			break;
++		}
+ 		if (widget->u.text.idx <= 0)
+ 			break;
+ 		memmove(widget->u.text.text + widget->u.text.idx - 1,
+@@ -362,11 +650,35 @@
+ 		caret_moved = true;
+ 		break;
+ 
++	case NSFB_KEY_DELETE:
++		/* OSSys: Delete clears the selection, else the character
++		 * after the caret. */
++		if (text_has_selection(widget)) {
++			text_delete_selection(widget);
++		} else if (widget->u.text.idx < widget->u.text.len) {
++			memmove(widget->u.text.text + widget->u.text.idx,
++					widget->u.text.text + widget->u.text.idx + 1,
++					widget->u.text.len - widget->u.text.idx);
++			widget->u.text.len--;
++		}
++		caret_moved = true;
++		break;
++
+ 	case NSFB_KEY_RETURN:
++		text_clear_selection(widget);
+ 		widget->u.text.enter(widget->u.text.pw, widget->u.text.text);
+ 		break;
+ 
+ 	case NSFB_KEY_RIGHT:
++		if (text_has_selection(widget) && modifier == FBTK_MOD_CLEAR) {
++			/* OSSys: the caret to the selection's end */
++			widget->u.text.idx = widget->u.text.sel_end;
++			text_clear_selection(widget);
++			caret_moved = true;
++			break;
++		}
++		text_clear_selection(widget);
++		caret_moved = true;
+ 		if (widget->u.text.idx < widget->u.text.len) {
+ 			if (modifier == FBTK_MOD_CLEAR)
+ 				widget->u.text.idx++;
+@@ -378,6 +690,15 @@
+ 		break;
+ 
+ 	case NSFB_KEY_LEFT:
++		if (text_has_selection(widget) && modifier == FBTK_MOD_CLEAR) {
++			/* OSSys: the caret to the selection's start */
++			widget->u.text.idx = widget->u.text.sel_start;
++			text_clear_selection(widget);
++			caret_moved = true;
++			break;
++		}
++		text_clear_selection(widget);
++		caret_moved = true;
+ 		if (widget->u.text.idx > 0) {
+ 			if (modifier == FBTK_MOD_CLEAR)
+ 				widget->u.text.idx--;
+@@ -389,6 +710,8 @@
+ 		break;
+ 
+ 	case NSFB_KEY_HOME:
++		text_clear_selection(widget);
++		caret_moved = true;
+ 		if (widget->u.text.idx > 0) {
+ 			widget->u.text.idx = 0;
+ 
+@@ -397,6 +720,8 @@
+ 		break;
+ 
+ 	case NSFB_KEY_END:
++		text_clear_selection(widget);
++		caret_moved = true;
+ 		if (widget->u.text.idx < widget->u.text.len) {
+ 			widget->u.text.idx = widget->u.text.len;
+ 
+@@ -437,34 +762,56 @@
+ 				widget->u.text.len = 0;
+ 				widget->u.text.text[widget->u.text.len] = '\0';
+ 				widget->u.text.width = 0;
++				text_clear_selection(widget);
++				caret_moved = true;
++			} else if (value == NSFB_KEY_a) {
++				/* OSSys: CTRL+A: select all */
++				text_select_all(widget);
++				caret_moved = true;
++			} else if (value == NSFB_KEY_c) {
++				/* OSSys: CTRL+C: copy the selection to the
++				 * desktop's clipboard */
++				text_copy_selection(widget);
++			} else if (value == NSFB_KEY_x) {
++				/* OSSys: CTRL+X: cut it */
++				text_copy_selection(widget);
++				text_delete_selection(widget);
+ 				caret_moved = true;
++			} else if (value == NSFB_KEY_v) {
++				/* OSSys: CTRL+V: paste, in place of the
++				 * selection */
++				char *buffer = NULL;
++				size_t length = 0;
++
++				framebuffer_clipboard_table->get(&buffer, &length);
++				if (buffer != NULL) {
++					text_insert(widget, buffer, length);
++					free(buffer);
++					caret_moved = true;
++				}
+ 			}
+ 			break;
+ 		}
+ 
+-		/* allow for new character and null */
+-		temp = realloc(widget->u.text.text, widget->u.text.len + 2);
+-		if (temp == NULL) {
+-			break;
++		{
++			/* OSSys: only what is printable is put in (keys
++			 * such as Tab and Escape put in nothing), and it
++			 * replaces the selection. */
++			int ucs4 = fbtk_keycode_to_ucs4(value, modifier);
++			char c = (char)ucs4;
++
++			if (ucs4 < 0x20 || ucs4 > 0x7e)
++				break;
++			text_insert(widget, &c, 1);
+ 		}
+-
+-		widget->u.text.text = temp;
+-		memmove(widget->u.text.text + widget->u.text.idx + 1,
+-				widget->u.text.text + widget->u.text.idx,
+-				widget->u.text.len - widget->u.text.idx);
+-		widget->u.text.text[widget->u.text.idx] =
+-				fbtk_keycode_to_ucs4(value, modifier);
+-		widget->u.text.idx++;
+-		widget->u.text.len++;
+-		widget->u.text.text[widget->u.text.len] = '\0';
+-
+-		fb_font_width(&font_style, widget->u.text.text,
+-				widget->u.text.len, &widget->u.text.width);
+ 		caret_moved = true;
+ 		break;
+ 	}
+ 
+ 	if (caret_moved) {
++		/* OSSys: the width kept with the text */
++		fb_font_width(&font_style, widget->u.text.text,
++				widget->u.text.len, &widget->u.text.width);
+ 		fb_font_width(&font_style, widget->u.text.text,
+ 				widget->u.text.idx, &widget->u.text.idx_offset);
+ 		fbtk_set_caret(widget, true,
+@@ -495,6 +842,43 @@
+ 
+ 	fb_text_font_style(widget, &fh, &border, &font_style);
+ 
++	/* OSSys: a button pressed (not let go, nor the wheel) places the caret;
++	 * a second press of the first button soon after and near the first
++	 * (or a third) selects the whole text, so that typing replaces it. */
++	if (cbi->event == NULL || widget->u.text.text == NULL)
++		return 0;
++	if (cbi->event->type != NSFB_EVENT_KEY_DOWN ||
++	    cbi->event->value.keycode == NSFB_KEY_MOUSE_4 ||
++	    cbi->event->value.keycode == NSFB_KEY_MOUSE_5)
++		return 0;
++	if (cbi->event->value.keycode == NSFB_KEY_MOUSE_1) {
++		long long now = text_now_ms();
++
++		if (widget->u.text.clicks > 0 &&
++		    now - widget->u.text.last_press <= 500 &&
++		    abs(cbi->x - widget->u.text.last_x) <= 4)
++			widget->u.text.clicks++;
++		else
++			widget->u.text.clicks = 1;
++		widget->u.text.last_press = now;
++		widget->u.text.last_x = cbi->x;
++	} else {
++		widget->u.text.clicks = 0;
++	}
++	if (widget->u.text.clicks >= 2) {
++		text_select_all(widget);
++		fb_font_width(&font_style, widget->u.text.text,
++				widget->u.text.idx, &widget->u.text.idx_offset);
++		fbtk_set_caret(widget, true,
++				widget->u.text.idx_offset + border,
++				border,
++				widget->height - border - border,
++				fb_text_input_remove_caret_cb);
++		fbtk_request_redraw(widget);
++		return 0;
++	}
++	text_clear_selection(widget);
++
+ 	widget->u.text.idx = widget->u.text.len;
+ 
+ 	fb_font_position(&font_style, widget->u.text.text,
+@@ -522,6 +906,11 @@
+ static int
+ text_input_strip_focus(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ {
++	/* OSSys: the selection goes with the keyboard */
++	if (text_has_selection(widget)) {
++		text_clear_selection(widget);
++		fbtk_request_redraw(widget);
++	}
+ 	fbtk_set_caret(widget, false, 0, 0, 0, NULL);
+ 
+ 	return 0;
+@@ -556,6 +945,7 @@
+ 	widget->u.text.text = strdup(text);
+ 	widget->u.text.len = strlen(text);
+ 	widget->u.text.idx = widget->u.text.len;
++	text_clear_selection(widget); /* OSSys */
+ 
+ 
+ 	fb_text_font_style(widget, &fh, &border, &font_style);
+--- a/frontends/framebuffer/fbtk/widget.h
++++ b/frontends/framebuffer/fbtk/widget.h
+@@ -187,6 +187,14 @@
+ 			int len; /* text length */
+ 			int width; /* text width in px */
+ 			int idx_offset; /* caret pos in pixels */
++			/* OSSys: the selection, bytes sel_start to sel_end
++			 * (none when they are equal), and the presses
++			 * counted for a double click. */
++			int sel_start;
++			int sel_end;
++			int clicks;
++			long long last_press; /* ms */
++			int last_x;
+ 		} text;
+ 
+ 		/* application driven widget */

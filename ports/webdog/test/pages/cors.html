@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html><head><title>Methods and CORS</title><script src="check.js"></script></head>
+<body><h1>Methods, and requests to another origin</h1>
+<script>
+// The runner serves this page with ?other=<port>: the same server on another port, so another origin, whose
+// /cors/allow answers a preflight (PUT, DELETE, PATCH; the headers x-test and content-type), whose /cors/deny
+// answers one without allowing anything, and whose /cors/count?u=<path> says how many preflights a path has had.
+var other = "http://127.0.0.1:" + /other=(\d+)/.exec(location.search)[1];
+function text(r) { return r.text().then(function (t) { return [r, t]; }); }
+function C(name, p, ok) {
+  p.then(function (v) { var why = ok(v[0], v[1]); R(name, why === true, why === true ? "" : String(why)); },
+    function (e) { R(name, false, "threw " + e); });
+}
+// The same origin: any method, and HEAD's answer has no body.
+C("cors.put", fetch("/method", { method: "PUT", body: "abc" }).then(text), function (r, t) { return t === "PUT text/plain;charset=UTF-8 abc" || t; });
+C("cors.delete", fetch("/method", { method: "delete" }).then(text), function (r, t) { return t === "DELETE - " || t; });
+C("cors.patch", fetch("/method", { method: "PATCH", body: "{}", headers: { "content-type": "application/json" } }).then(text), function (r, t) { return t === "PATCH application/json {}" || t; });
+C("cors.head", fetch("/method", { method: "HEAD" }).then(text), function (r, t) { return (r.headers.get("x-method") === "HEAD" && t === "") || (r.headers.get("x-method") + " " + t); });
+C("cors.options", fetch("/method", { method: "OPTIONS" }).then(text), function (r, t) { return t === "OPTIONS - " || t; });
+var x = new XMLHttpRequest();
+x.open("PUT", "/method");
+x.onload = function () { R("cors.xhr-put", x.responseText === "PUT text/plain xhr", x.responseText); };
+x.onerror = function () { R("cors.xhr-put", false, "error"); };
+x.setRequestHeader("Content-Type", "text/plain");
+x.send("xhr");
+fetch("/method", { method: "TRACE" }).then(function () { R("cors.trace-refused", false, "sent"); }, function (e) { R("cors.trace-refused", e instanceof TypeError || /Security/.test(e), String(e)); });
+// Another origin: a PUT with a header of the page's own is preflighted, then sent; only the headers the
+// server exposes are seen; a second within the preflight's max-age is not preflighted again.
+var first = fetch(other + "/cors/allow?k=cache", { method: "PUT", body: "one", headers: { "X-Test": "1" } }).then(text);
+C("cors.preflight-put", first, function (r, t) { return t === "PUT one" || t; });
+C("cors.exposed-only", first, function (r) { return (r.headers.get("x-shown") === "yes" && r.headers.get("x-secret") === null && r.headers.get("content-type") === "text/plain") || [r.headers.get("x-shown"), r.headers.get("x-secret")].join(); });
+first.then(function () {
+  return fetch(other + "/cors/allow?k=cache", { method: "PUT", body: "two", headers: { "X-Test": "2" } }).then(text);
+}).then(function (v) {
+  return fetch(other + "/cors/count?u=" + encodeURIComponent("/cors/allow?k=cache")).then(text).then(function (c) { R("cors.preflight-cached", v[1] === "PUT two" && c[1] === "1", v[1] + "; preflights " + c[1]); });
+}).catch(function (e) { R("cors.preflight-cached", false, "threw " + e); });
+C("cors.preflight-json", fetch(other + "/cors/allow", { method: "POST", body: '{"a":1}', headers: { "Content-Type": "application/json" } }).then(text), function (r, t) { return t === 'POST {"a":1}' || t; });
+fetch(other + "/cors/deny", { method: "DELETE" }).then(function (r) { R("cors.preflight-denied", false, "status " + r.status); }, function (e) { R("cors.preflight-denied", e instanceof TypeError, String(e)); });
+fetch(other + "/cors/allow", { method: "PUT", headers: { "X-Other": "1" } }).then(function (r) { R("cors.header-denied", false, "status " + r.status); }, function (e) { R("cors.header-denied", e instanceof TypeError, String(e)); });
+// (A simple request needs no preflight, and is read if the server allows it.)
+C("cors.simple-get", fetch(other + "/cors/allow").then(text), function (r, t) { return t === "GET " || t; });
+</script>
+</body></html>

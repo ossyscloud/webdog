@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html><head><title>var() in style attributes</title><script src="check.js"></script>
+<style>body { margin: 0; background: #ffffff; } p { margin: 0; font-size: 10px; }</style>
+</head>
+<body>
+<!-- Many elements whose style attributes use var(). An element's style attribute is a style sheet of
+its own, made when its style is worked out and destroyed straight after; libcss kept, with each value
+it had parsed after substituting the variables, a pointer to that sheet, and looked into it again for
+the next element with the same text: memory freed and used again since, which now and then held a
+"pointer" past the end of memory (theguardian.com stopped with "memory access out of bounds"). The
+page is laid out several times over, with text and attributes of all lengths made and dropped in
+between, so that freed memory is soon used again. -->
+<div id="host"></div>
+<script>
+var host = document.getElementById("host");
+var junk = "";
+for (var k = 0; k < 64; k++) junk += String.fromCharCode(0x4100 + k * 37 % 256);
+function fill(round) {
+  host.innerHTML = "";
+  for (var i = 0; i < 240; i++) {
+    var d = document.createElement("div");
+    var w = 20 + (i % 5) * 10;
+    d.setAttribute("style", "--w: " + w + "px; --h: 2px; width: var(--w); height: var(--h, 9px); background: var(--c, #3060a0)");
+    d.className = "v" + (i % 5);
+    host.appendChild(d);
+    var p = document.createElement("p");
+    p.setAttribute("title", junk.slice(0, (i * 7 + round) % 64));
+    p.setAttribute("style", "color: #" + ((i * 4099 + round) % 0x1000000 + 0x1000000).toString(16).slice(1) + "; letter-spacing: " + (i % 3) + "px");
+    p.textContent = junk.slice(0, (i * 13 + round) % 64);
+    host.appendChild(p);
+  }
+}
+var round = 0;
+function step() {
+  fill(round);
+  // (asking where something is lays the page out at once: every element's style is worked out again)
+  var bad = 0, first = "";
+  var ds = host.getElementsByTagName("div");
+  for (var i = 0; i < ds.length; i++) {
+    var want = 20 + (i % 5) * 10;
+    if (ds[i].offsetWidth !== want || ds[i].offsetHeight !== 2) {
+      if (!bad) first = i + ": " + ds[i].offsetWidth + "x" + ds[i].offsetHeight;
+      bad++;
+    }
+  }
+  if (bad) { R("vars.inline-many", false, bad + " wrong, first " + first); return; }
+  if (++round < 6) setTimeout(step, 60);
+  else R("vars.inline-many", ds.length === 240, ds.length + " elements, " + round + " rounds");
+}
+// (geometry is there once the page has first been laid out)
+window.addEventListener("load", function () { setTimeout(step, 100); });
+</script>
+</body></html>

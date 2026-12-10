@@ -1,0 +1,90 @@
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -1312,6 +1312,7 @@
+ 		{ DISABLED, CSS_SELECTOR_PSEUDO_CLASS },
+ 		{ CHECKED, CSS_SELECTOR_PSEUDO_CLASS },
+ 		{ NOT, CSS_SELECTOR_PSEUDO_CLASS },
++		{ DEFINED, CSS_SELECTOR_PSEUDO_CLASS },
+ 
+ 		{ FIRST_LINE, CSS_SELECTOR_PSEUDO_ELEMENT },
+ 		{ FIRST_LETTER, CSS_SELECTOR_PSEUDO_ELEMENT },
+--- a/src/parse/propstrings.c
++++ b/src/parse/propstrings.c
+@@ -80,6 +80,7 @@
+ 	SMAP("disabled"),
+ 	SMAP("checked"),
+ 	SMAP("not"),
++	SMAP("defined"),
+ 
+ 	SMAP("first-line"),
+ 	SMAP("first-letter"),
+--- a/src/parse/propstrings.h
++++ b/src/parse/propstrings.h
+@@ -31,6 +31,7 @@
+ 	ROOT, NTH_CHILD, NTH_LAST_CHILD, NTH_OF_TYPE, NTH_LAST_OF_TYPE,
+ 	LAST_CHILD, FIRST_OF_TYPE, LAST_OF_TYPE, ONLY_CHILD,
+ 	ONLY_OF_TYPE, EMPTY, TARGET, ENABLED, DISABLED, CHECKED, NOT,
++	DEFINED,
+ 
+ 	/* Pseudo elements */
+ 	FIRST_LINE, FIRST_LETTER, BEFORE, AFTER,
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -2658,6 +2658,14 @@
+ 		} else if (detail->qname.name == ctx->str.checked) {
+ 			error = state->handler->node_is_checked(state->pw,
+ 					node, match);
++		} else if (detail->qname.name == ctx->str.defined) {
++			/* (:defined, asked of the handler as an attribute it
++			 * makes up, ":defined", which no attribute can be
++			 * named: a custom element is defined once it is
++			 * upgraded.) */
++			css_qname q = { NULL, ctx->str.defined_attr };
++			error = state->handler->node_has_attribute(state->pw,
++					node, &q, match);
+ 		} else {
+ 			*match = false;
+ 		}
+--- a/src/select/strings.c
++++ b/src/select/strings.c
+@@ -152,6 +152,18 @@
+ 	if (error != lwc_error_ok)
+ 		return css_error_from_lwc_error(error);
+ 
++	error = lwc_intern_string(
++			"defined", SLEN("defined"),
++			&str->defined);
++	if (error != lwc_error_ok)
++		return css_error_from_lwc_error(error);
++
++	error = lwc_intern_string(
++			":defined", SLEN(":defined"),
++			&str->defined_attr);
++	if (error != lwc_error_ok)
++		return css_error_from_lwc_error(error);
++
+ 	/* Pseudo elements */
+ 	error = lwc_intern_string(
+ 			"first-line", SLEN("first-line"),
+@@ -246,6 +258,10 @@
+ 		lwc_string_unref(str->disabled);
+ 	if (str->checked != NULL)
+ 		lwc_string_unref(str->checked);
++	if (str->defined != NULL)
++		lwc_string_unref(str->defined);
++	if (str->defined_attr != NULL)
++		lwc_string_unref(str->defined_attr);
+ 	if (str->first_line != NULL)
+ 		lwc_string_unref(str->first_line);
+ 	if (str->first_letter != NULL)
+--- a/src/select/strings.h
++++ b/src/select/strings.h
+@@ -35,6 +35,8 @@
+ 	lwc_string *enabled;
+ 	lwc_string *disabled;
+ 	lwc_string *checked;
++	lwc_string *defined;
++	lwc_string *defined_attr; /* ":defined", which no attribute is named */
+ 	lwc_string *first_line;
+ 	lwc_string *first_letter;
+ 	lwc_string *before;

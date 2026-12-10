@@ -1,0 +1,948 @@
+// WebDog, our browser based on NetSurf (components/webdog/ports/webdog, /apps/Internet/!WebDog), inside OSSys on the
+// whole stack in Node, with the Wimp module and the test host's stand-in screen. Run the recipe first. In the
+// build environment:
+//
+//   node components/webdog/ports/webdog/test/run.ts                  the smoke test and the suite
+//   node components/webdog/ports/webdog/test/run.ts --save after     ... also keeps the results as .cache/webdog-suite/after.json
+//   node components/webdog/ports/webdog/test/run.ts --table before,after   prints kept results side by side
+//   node components/webdog/ports/webdog/test/run.ts --sites URL...   loads real sites (needs the internet): pictures and notes
+//   node components/webdog/ports/webdog/test/run.ts --idle /page.html...   what a settled page costs over 10 s (processor, screen)
+//                                                              (a path, /page.html, is one of the suite's pages)
+//   node components/webdog/ports/webdog/test/run.ts --busy /tick.html?mode=clock...   what a page that goes on changing
+//                                                              costs over 10 s (processor, presents, and for
+//                                                              ?mode=flag the time from each change to its paint;
+//                                                              --settle S waits S seconds first, 5 by default)
+//   WEBDOG_PROGRAM=/path/to/program  runs that program in place of the application's !RunImage (for an A/B)
+//
+// The smoke test: WebDog opens its window (SDL's Wimp hop: a canvas showing a pixel surface) and shows a local
+// page fetched by file:. The page has a blue box of its own and writes a red one with JavaScript
+// (document.write), so both colours on the surface say that HTML, CSS and scripts worked; then it is run again
+// with --enable_javascript=0, and the red box must be missing.
+//
+// The suite: the pages in pages/, served over http by a server in this process (reached through the Net module
+// on a relay in this process, as `ossys run` has it), each page loaded by WebDog once. A page's checks print
+// "RESULT <name> PASS|FAIL" with console.log, which WebDog writes to its standard error (our framebuffer
+// front end's console); a check whose script never ran is a failure. layout.html is also judged by the
+// window's pixels: what its script showed, hid, restyled and added after load must be on the screen as such;
+// frames.html likewise (its page changed around an iframe kept, one removed and one added: frame.html), and
+// frameset.html (a frame's src, the columns, and in a nested frameset a frame removed, one added and the rows:
+// fsframe.html), and geometry.html (the window scrolled by its script), and elements.html (custom elements and
+// shadow trees: what they drew, how :defined, :host and their own style sheets styled them, slots), and css.html
+// (custom properties, gradients, :has()), and sticky.html (a sticky bar held at the top as the window scrolled in steps,
+// with no trace left behind), calc.html (a box of calc(100% - 100px)), webfonts.html (text hidden while a font with
+// font-display: block comes, then drawn), objects.html (object-fit), transforms.html (moved, scaled, turned boxes), anim.html (opacity drawn; a box an animation moved, held where it ended) and grid.html (CSS Grid: four
+// cells of a grid, each its own colour). vars.html (var() in many style attributes) and styles.html (style sheets
+// rewritten, added, removed and moved by a script) and rebuild.html (pictures in floats arriving while the box tree is
+// built again; both drawn after) check what once stopped the browser on real sites. partial.html (changes after load
+// that only part of the box tree is built again for: their checks by script, and by pixels a picture, a box shrunk and
+// one moved with nothing left behind, one hidden and one shown) checks building and drawing parts again.
+// console.html is judged by what the console wrote (formatted as browsers show it); cors.html and windows.html
+// are served with ?other=<port>, the same server on a second port, another origin (preflights, and a frame of
+// another origin); input.html is given the pointer and the keyboard by the desktop's raw input (userInput) and
+// checks the events its scripts heard; urlbar.html has the address bar worked the same way (addressBar: a double
+// click selects the whole address, drawn in Classic's highlight colours, and what is typed replaces it; Ctrl-A and Backspace; Ctrl-A,
+// Ctrl-C, and Ctrl-V into the page). Each page's output is kept in .cache/webdog-suite/pages/<page>.log;
+// WEBDOG_ARGS (-v) is passed to the suite's runs too.
+// webpack.html (a runtime as webpack 5 writes it, with chunks loaded by script elements and a style sheet by a link
+// element) and vite.html (what Vite 8 built from test/vite: module chunks by import(), a modulepreload link, a chunk's
+// style sheet) check that bundlers' chunk loaders work. svg.html is judged by pixels: SVG pictures drawn from http, from
+// data: URLs (percent-encoded, raw, ";utf8", base64) in img elements and CSS backgrounds, and inline; their paths filled
+// by both rules and stroked with their ends; opacity, currentColor, an aspect kept, what has a mask left out; colours
+// with alpha mixed with what is under them; the address in the toolbar drawn. atrules.html checks @layer, @supports,
+// @property, at-rules inside one another, inset and selectors that never match; jsonmodules.html JSON and CSS modules.
+// The server also makes fonts (/font/: DejaVu as TrueType, WOFF and WOFF2) and pictures (/img/rrggbb.png).
+// The checks named in pages/expected.txt must pass, or the run fails.
+import { createServer, type Server } from "node:http";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { brotliCompressSync, constants as zlibConstants, deflateSync, crc32 } from "node:zlib";
+import { bootStack, install, NodeRelay, root, runProgram, surfaceOf } from "@ossys/test-kit";
+
+const app = new URL(".cache/ports/out/apps/Internet/!WebDog/", root);
+const fonts = new URL(".cache/ports/out/usr/share/fonts/dejavu/", root);
+const pagesDir = new URL("pages/", import.meta.url);
+const keep = new URL(".cache/webdog-suite/", root);
+const argv = process.argv.slice(2);
+const opt = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
+/** The words after an option that are not other options or their values (--save x, --settle 40...). */
+const listAfter = (name: string) => {
+  const out: string[] = [];
+  for (let i = argv.indexOf(name) + 1; i < argv.length; i++) {
+    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table"].includes(argv[i]!)) i++; continue; }
+    out.push(argv[i]!);
+  }
+  return out;
+};
+
+type Results = Record<string, { ok: boolean; info: string }>;
+
+if (opt("--table")) {
+  printTable(opt("--table")!.split(",").map((label) => [label, JSON.parse(readFileSync(new URL(`${label}.json`, keep), "utf8")) as Results]));
+  process.exit(0);
+}
+
+// The stack: the browser's mounts, the image's /etc, and the network as `ossys run` has it. (The relay's address
+// must have a path starting /ossys-: NodeRelay's port takes only those as its own, and gives any other WebSocket
+// to Node, where nothing would answer and every fetch would be refused.)
+const token = crypto.randomUUID();
+const relay = new NodeRelay({ system: true, token });
+const s = await bootStack({}, {
+  net: relay.port(),
+  options: [["network.mode", "Relay only"], ["network.relay", "ws://127.0.0.1/ossys-webdog-test"], ["network.token", token]],
+}, { mounts: "/=memfs /dev=devfs /proc=procfs" });
+const loaded = await s.kernel.load("wimp");
+if (!loaded.ok) throw new Error(`could not load the Wimp: ${loaded.error}`);
+// (The theme's highlight colours as the page reports them under Classic, the desktop every test runs on: black, and
+// white text. WebDog's address bar draws its selection in them.)
+s.host.user({ type: "theme-values", values: [["highlight-bg", "rgb(0, 0, 0)"], ["highlight-text", "rgb(255, 255, 255)"]] });
+async function mkdirs(path: string): Promise<void> {
+  let at = "";
+  for (const part of path.split("/")) { at = at ? `${at}/${part}` : part; await s.root.createDirAtAsync(at, 0o755); }
+}
+for (const d of ["bin", "sys", "tmp", "home", "data", "usr/bin", "etc/ssl/certs", "apps/Internet/!WebDog/Resources", "apps/Internet/!WebDog/Fonts", "usr/share/fonts/dejavu"]) await mkdirs(d);
+const etc = new URL("packages/image/root/etc/", root);
+for (const f of readdirSync(etc)) if (statSync(new URL(f, etc)).isFile()) await install(s, `etc/${f}`, readFileSync(new URL(f, etc)), 0o644);
+const bundle = new URL(".cache/ports/out/etc/ssl/certs/ca-certificates.crt", root);
+if (existsSync(bundle)) await install(s, "etc/ssl/certs/ca-certificates.crt", readFileSync(bundle), 0o644);
+for (const dir of ["Resources", "Fonts"]) {
+  for (const f of readdirSync(new URL(`${dir}/`, app))) await install(s, `apps/Internet/!WebDog/${dir}/${f}`, readFileSync(new URL(`${dir}/${f}`, app)), 0o644);
+}
+for (const f of readdirSync(fonts)) await install(s, `usr/share/fonts/dejavu/${f}`, readFileSync(new URL(f, fonts)), 0o644);
+await install(s, "data/t.html", new TextEncoder().encode(`<!DOCTYPE html>
+<html><head><title>Test</title></head>
+<body style="margin: 0; background: #ffffff">
+<div style="background: #1060c0; width: 300px; height: 120px">HTML</div>
+<script>document.write('<div style="background: #c00000; width: 300px; height: 120px">script</div>');</script>
+</body></html>
+`), 0o644);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** The canvas's surface (0xRRGGBB pixels), or null. */
+function surface(id: number): { pixels: Uint8Array; width: number; height: number } | null {
+  const attached = s.host.displayed.filter((c) => c.type === "surface-attach" && c.id === id).pop();
+  return attached?.type === "surface-attach" ? surfaceOf(attached.buffer) : null;
+}
+/** The colours of the canvas's surface, counted. */
+function colours(id: number): Map<number, number> {
+  const seen = new Map<number, number>();
+  const sf = surface(id);
+  if (!sf) return seen;
+  const { pixels, width, height } = sf;
+  for (let i = 0; i < width * height; i++) {
+    const v = (pixels[i * 4]! << 16) | (pixels[i * 4 + 1]! << 8) | pixels[i * 4 + 2]!;
+    seen.set(v, (seen.get(v) ?? 0) + 1);
+  }
+  return seen;
+}
+/** WebDog's window, once it has opened. */
+async function windowOf(since: number, ms = 120_000): Promise<number> {
+  const t0 = performance.now();
+  while (performance.now() - t0 < ms) {
+    const open = s.host.displayed.slice(since).find((c) => c.type === "window-open" && c.kind === "canvas");
+    if (open && open.type === "window-open") return open.id;
+    await sleep(100);
+  }
+  return -1;
+}
+/** Runs WebDog on `args` while `watch` looks on; `watch` closes the window when it has seen enough. */
+async function webdog(args: string, watch: (since: number, out: () => string) => Promise<string[]>): Promise<{ problems: string[]; ms: number; output: string }> {
+  const since = s.host.displayed.length, from = s.host.output().length;
+  const user = watch(since, () => s.host.output().slice(from));
+  const program = process.env.WEBDOG_PROGRAM ? new URL(`file://${process.env.WEBDOG_PROGRAM}`) : new URL("!RunImage", app);
+  const { result } = await runProgram(s, program, "webdog", Number(process.env.WEBDOG_TIMEOUT ?? 300_000), args);
+  const problems = await user.catch((e: Error) => [e.message]);
+  if (result.status !== "pass") problems.push(`${result.status}, exit ${result.exit}`);
+  return { problems, ms: result.ms, output: result.output };
+}
+
+// The smoke test.
+let failed = 0;
+for (const [args, js] of (opt("--pages") ? [] : [["file:///data/t.html", true], ["--enable_javascript=0 file:///data/t.html", false]]) as [string, boolean][]) {
+  const r = await webdog(args, async (since) => {
+    const id = await windowOf(since);
+    if (id < 0) return ["no window was opened"];
+    let seen = new Map<number, number>();
+    const blue = () => seen.get(0x1060c0) ?? 0, red = () => seen.get(0xc00000) ?? 0;
+    const t1 = performance.now();
+    while (performance.now() - t1 < 120_000) {
+      seen = colours(id);
+      if (blue() > 20_000 && (!js || red() > 20_000)) break;
+      await sleep(200);
+    }
+    await sleep(800);
+    seen = colours(id);
+    console.log(`  page drawn after ${Math.round(performance.now() - t1)} ms: ${seen.size} colours, blue ${blue()}, red ${red()} pixels`);
+    const problems: string[] = [];
+    if (blue() < 20_000) problems.push(`the page's blue box is not there (${blue()} pixels)`);
+    if (js && red() < 20_000) problems.push(`the box the script wrote is not there (${red()} pixels)`);
+    if (!js && red() > 0) problems.push("the script ran with JavaScript off");
+    if (seen.size < 8) problems.push("the toolbar and text are not drawn");
+    s.host.user({ type: "window-close-request", id });
+    return problems;
+  });
+  if (r.problems.length) failed++;
+  console.log(`${r.problems.length ? "FAIL" : "pass"} webdog ${args} (${r.ms} ms)${r.problems.length ? `: ${r.problems.join("; ")}` : ""}`);
+  if (r.problems.length) console.log(r.output.split("\n").slice(-30).map((l) => `  | ${l}`).join("\n"));
+}
+
+// Fonts for webfonts.html: DejaVu Sans Mono, Sans and Sans Bold as TrueType, WOFF and WOFF2 (made here from the
+// TrueType files: WOFF's tables deflated; WOFF2's brotli'd, every table untransformed).
+function sfntTables(ttf: Buffer): { flavor: number; tables: { tag: string; data: Buffer; checksum: number }[] } {
+  const n = ttf.readUInt16BE(4), tables = [];
+  for (let i = 0; i < n; i++) {
+    const at = 12 + i * 16, offset = ttf.readUInt32BE(at + 8), length = ttf.readUInt32BE(at + 12);
+    tables.push({ tag: ttf.toString("latin1", at, at + 4), checksum: ttf.readUInt32BE(at + 4), data: ttf.subarray(offset, offset + length) });
+  }
+  return { flavor: ttf.readUInt32BE(0), tables };
+}
+const pad4 = (n: number) => (n + 3) & ~3;
+function woff(ttf: Buffer): Buffer {
+  const { flavor, tables } = sfntTables(ttf);
+  const parts = tables.map((t) => { const z = deflateSync(t.data); return z.length < t.data.length ? z : t.data; });
+  let at = 44 + 20 * tables.length;
+  const head = Buffer.alloc(at);
+  head.write("wOFF", 0, "latin1"); head.writeUInt32BE(flavor, 4); head.writeUInt16BE(tables.length, 12);
+  head.writeUInt32BE(12 + 16 * tables.length + tables.reduce((a, t) => a + pad4(t.data.length), 0), 16);
+  head.writeUInt16BE(1, 20);
+  const body: Buffer[] = [];
+  tables.forEach((t, i) => {
+    const e = 44 + 20 * i;
+    head.write(t.tag, e, "latin1"); head.writeUInt32BE(at, e + 4); head.writeUInt32BE(parts[i]!.length, e + 8);
+    head.writeUInt32BE(t.data.length, e + 12); head.writeUInt32BE(t.checksum, e + 16);
+    body.push(parts[i]!, Buffer.alloc(pad4(parts[i]!.length) - parts[i]!.length));
+    at += pad4(parts[i]!.length);
+  });
+  head.writeUInt32BE(at, 8);
+  return Buffer.concat([head, ...body]);
+}
+function woff2(ttf: Buffer): Buffer {
+  const { flavor, tables: all } = sfntTables(ttf);
+  // (loca follows glyf; glyf and loca untransformed is transform 3, every other table's untransformed is 0)
+  const tables = all.filter((t) => t.tag !== "loca");
+  const loca = all.find((t) => t.tag === "loca");
+  if (loca) tables.splice(tables.findIndex((t) => t.tag === "glyf") + 1, 0, loca);
+  const base128 = (v: number) => { const out = [v & 0x7f]; while ((v >>>= 7) > 0) out.unshift(0x80 | (v & 0x7f)); return Buffer.from(out); };
+  const dir = Buffer.concat(tables.map((t) => Buffer.concat([Buffer.from([63 | ((t.tag === "glyf" || t.tag === "loca") ? 0xc0 : 0)]), Buffer.from(t.tag, "latin1"), base128(t.data.length)])));
+  const stream = brotliCompressSync(Buffer.concat(tables.map((t) => t.data)), { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 11 } });
+  const head = Buffer.alloc(48);
+  head.write("wOF2", 0, "latin1"); head.writeUInt32BE(flavor, 4); head.writeUInt16BE(tables.length, 12);
+  head.writeUInt32BE(12 + 16 * tables.length + tables.reduce((a, t) => a + pad4(t.data.length), 0), 16);
+  head.writeUInt32BE(stream.length, 20); head.writeUInt16BE(1, 24);
+  const body = Buffer.concat([head, dir, stream]);
+  const out = Buffer.concat([body, Buffer.alloc(pad4(body.length) - body.length)]);
+  out.writeUInt32BE(out.length, 8);
+  return out;
+}
+const fontFiles: Record<string, Buffer> = {};
+for (const [name, file] of [["mono", "DejaVuSansMono.ttf"], ["sans", "DejaVuSans.ttf"], ["bold", "DejaVuSans-Bold.ttf"]]) {
+  const ttf = readFileSync(new URL(file!, fonts));
+  fontFiles[`${name}.ttf`] = ttf; fontFiles[`${name}.woff`] = woff(ttf); fontFiles[`${name}.woff2`] = woff2(ttf);
+}
+fontFiles["broken.woff2"] = Buffer.from("Sorry: what you asked for is not here (a page, not a font).");
+
+// The suite's server: the pages, and what the network checks ask for. It listens on two ports, two origins
+// (cors.html asks the other one).
+const preflights = new Map<string, number>();
+const handler = (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => {
+  const url = new URL(req.url ?? "/", "http://x");
+  // (/method: the method, the type and the body it was sent; /cors/...: what cors.html asks of the other origin)
+  if (url.pathname === "/method" || url.pathname.startsWith("/cors/")) {
+    const parts: Buffer[] = [];
+    req.on("data", (d: Buffer) => parts.push(d));
+    req.on("end", () => {
+      const body = Buffer.concat(parts).toString(), m = req.method ?? "";
+      if (url.pathname === "/method") {
+        res.writeHead(200, { "content-type": "text/plain", "x-method": m });
+        res.end(`${m} ${req.headers["content-type"] ?? "-"} ${body}`);
+      } else if (url.pathname === "/cors/count") {
+        res.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*" });
+        res.end(String(preflights.get(url.searchParams.get("u") ?? "") ?? 0));
+      } else if (m === "OPTIONS") {
+        const key = url.pathname + url.search;
+        preflights.set(key, (preflights.get(key) ?? 0) + 1);
+        res.writeHead(204, url.pathname === "/cors/allow" ? {
+          "access-control-allow-origin": req.headers.origin ?? "", "access-control-allow-methods": "PUT, DELETE, PATCH",
+          "access-control-allow-headers": "x-test, content-type", "access-control-max-age": "60",
+        } : { "access-control-allow-origin": req.headers.origin ?? "" });
+        res.end();
+      } else {
+        res.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*", "x-shown": "yes", "x-secret": "no", "access-control-expose-headers": "x-shown" });
+        res.end(`${m} ${body}`);
+      }
+    });
+    return;
+  }
+  // (/img/rrggbb.png: a picture of one colour, 80 by 40, for objects.html)
+  const img = /^\/img\/([0-9a-f]{6})\.png$/.exec(url.pathname);
+  if (img) {
+    const c = parseInt(img[1]!, 16), pixels = new Uint8Array(80 * 40 * 4);
+    for (let i = 0; i < pixels.length; i += 4) { pixels[i] = c >> 16; pixels[i + 1] = (c >> 8) & 0xff; pixels[i + 2] = c & 0xff; pixels[i + 3] = 255; }
+    res.writeHead(200, { "content-type": "image/png" }); res.end(png({ pixels, width: 80, height: 40 }));
+    return;
+  }
+  if (url.pathname.startsWith("/font/")) {
+    const f = fontFiles[url.pathname.slice(6)];
+    setTimeout(() => {
+      if (!f) { res.writeHead(404, { "content-type": "text/plain" }); res.end("not found"); return; }
+      res.writeHead(200, { "content-type": "font/" + url.pathname.split(".").pop() }); res.end(f);
+    }, Number(url.searchParams.get("delay") ?? 0));
+    return;
+  }
+  if (url.pathname === "/data.json") { res.writeHead(200, { "content-type": "application/json" }); res.end('{"hello":"world","n":3}'); return; }
+  if (url.pathname === "/echo") {
+    const parts: Buffer[] = [];
+    req.on("data", (d: Buffer) => parts.push(d));
+    req.on("end", () => { res.writeHead(200, { "content-type": "text/plain", "x-echo": "ok" }); res.end(Buffer.concat(parts)); });
+    return;
+  }
+  const name = url.pathname.slice(1);
+  if (/^[a-z0-9]+\.(html|js|css|svg|json)$/.test(name) && existsSync(new URL(name, pagesDir))) {
+    // (A script whose name says "plain" is served as text, which a module may not be; one whose name
+    // starts "modcors" may be read by other origins; ?delay=ms holds the answer back.)
+    const type = name.endsWith(".js") ? (name.includes("plain") ? "text/plain" : "text/javascript") : name.endsWith(".css") ? "text/css"
+      : name.endsWith(".svg") ? "image/svg+xml" : name.endsWith(".json") ? "application/json" : "text/html; charset=utf-8";
+    setTimeout(() => {
+      res.writeHead(200, { "content-type": type, ...(name.startsWith("modcors") ? { "access-control-allow-origin": "*" } : {}) });
+      res.end(readFileSync(new URL(name, pagesDir)));
+    }, Number(url.searchParams.get("delay") ?? 0));
+    return;
+  }
+  res.writeHead(404, { "content-type": "text/plain" }); res.end("not found");
+};
+const server: Server = createServer(handler), otherServer: Server = createServer(handler);
+await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+await new Promise<void>((r) => otherServer.listen(0, "127.0.0.1", r));
+const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+const otherPort = (otherServer.address() as { port: number }).port;
+
+if (argv.includes("--idle")) {
+  await idle(listAfter("--idle"));
+  server.close(); otherServer.close();
+  process.exit(0);
+}
+
+if (argv.includes("--busy")) {
+  await busy(listAfter("--busy"));
+  server.close(); otherServer.close();
+  process.exit(0);
+}
+
+if (argv.includes("--sites")) {
+  await sites(listAfter("--sites"));
+  server.close(); otherServer.close();
+  process.exit(0);
+}
+
+/** The checks a page names (R("name", T("name" and C("name"), in order. */
+function checksOf(page: string): string[] {
+  const text = readFileSync(new URL(page, pagesDir), "utf8");
+  return [...new Set([...text.matchAll(/\b[RTC]\("([a-zA-Z0-9.-]+)"/g)].map((m) => m[1]!))];
+}
+/** RESULT lines in WebDog's output. */
+function resultsIn(out: string): Results {
+  const r: Results = {};
+  for (const m of out.matchAll(/RESULT ([a-zA-Z0-9.-]+) (PASS|FAIL) ?([^\r\n]*)/g)) if (!(m[1]! in r) || !m[2]!.startsWith("P")) r[m[1]!] = { ok: m[2] === "PASS", info: m[3]!.slice(0, 120) };
+  return r;
+}
+
+const results: Results = {};
+const timing: Record<string, number> = {};
+const only = opt("--pages")?.split(",");
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []]] as const) {
+  if (only && !only.includes(page)) continue;
+  const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
+  const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
+    : page === "frames.html" ? ["frames.restyled", "frames.added", "frames.kept-resized", "frames.removed", "frames.added-shown"]
+    : page === "frameset.html" ? ["frameset.src-shown", "frameset.cols", "frameset.added-shown", "frameset.removed", "frameset.nested"]
+    : page === "geometry.html" ? ["geometry.scrolled-shown"]
+    : page === "css.html" ? ["css.var-root-shown", "css.var-inherit-shown", "css.var-fallback-shown", "css.var-cycle-shown", "css.var-short-shown", "css.var-script-shown",
+      "css.gradient-hard-stop", "css.gradient-down", "css.gradient-angle", "css.gradient-radial", "css.gradient-repeating", "css.gradient-var", "css.selector-has-shown"]
+    : page === "sticky.html" ? ["sticky.held", "sticky.gone", "sticky.no-trails"]
+    : page === "calc.html" ? ["calc.painted"]
+    : page === "rebuild.html" ? ["rebuild.drawn"]
+    : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-left-out"]
+    : page === "partial.html" ? ["partial.picture-drawn", "partial.shrunk-no-trail", "partial.moved-no-trail", "partial.hidden-gone", "partial.shown-drawn"]
+    : page === "grid.html" ? ["grid.painted"]
+    : page === "urlbar.html" ? ["urlbar.selected-drawn", "urlbar.selection-replaced"]
+    : page === "webfonts.html" ? ["webfonts.block-hidden", "webfonts.block-shown"]
+    : page === "transforms.html" ? ["transform.drawn-moved", "transform.drawn-scaled", "transform.drawn-rotated", "transform.drawn-rotated-shape", "transform.drawn-nested"]
+    : page === "anim.html" ? ["anim.opacity-drawn", "anim.opacity-zero-hidden", "anim.moved-drawn"]
+    : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped"]
+    : page === "elements.html" ? ["ce.drawn", "ce.defined-css", "ce.not-defined-css", "shadow.shown", "shadow.host-styled", "shadow.style-own", "shadow.changed-shown", "shadow.fallback-shown", "shadow.unassigned-hidden", "shadow.adopted-shown", "dom.template-hidden"] : [];
+  const t0 = performance.now();
+  const r = await webdog(`${process.env.WEBDOG_ARGS ?? ""} ${base}${page}${page === "cors.html" || page === "windows.html" ? `?other=${otherPort}` : ""}`.trim(), async (since, out) => {
+    const id = await windowOf(since);
+    if (id < 0) return ["no window was opened"];
+    const t1 = performance.now();
+    let early = -1;
+    if (page === "input.html") await userInput(id, out);
+    if (page === "urlbar.html") await addressBar(id, out);
+    if (page === "anim.html") await motion(id, out);
+    while (performance.now() - t1 < 20_000) {
+      const got = resultsIn(out());
+      // (webfonts.html: while its block font is coming, its red text is not drawn)
+      if (page === "webfonts.html" && early < 0 && "webfonts.block-early" in got) early = colours(id).get(0xd02020) ?? 0;
+      if (want.every((w) => w in got)) break;
+      await sleep(200);
+    }
+    if (page === "frames.html") {
+      await sleep(1500);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      const box = 200 * 60 * 0.8;
+      results["frames.restyled"] = { ok: at(0xf08000) > box && at(0x808080) < box, info: `${at(0xf08000)} orange, ${at(0x808080)} grey pixels` };
+      results["frames.added"] = { ok: at(0x00c0c0) > box, info: `${at(0x00c0c0)} cyan pixels` };
+      // (The kept frame, 200 by 60 at first, is 300 by 100 now.)
+      results["frames.kept-resized"] = { ok: at(0x2050e0) > 300 * 100 * 0.8, info: `${at(0x2050e0)} blue pixels` };
+      results["frames.removed"] = { ok: at(0xe02050) === 0, info: `${at(0xe02050)} red pixels` };
+      results["frames.added-shown"] = { ok: at(0x20c040) > box, info: `${at(0x20c040)} green pixels` };
+    } else if (page === "frameset.html") {
+      await sleep(1000);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      // (Along a row through the frames, how wide each frame's colour is; down a column through the nested
+      // frameset, how high.)
+      const sf = surface(id);
+      const row = new Map<number, number>(), column = new Map<number, number>();
+      const pixel = (x: number, y: number) => { const i = (y * sf!.width + x) * 4; return (sf!.pixels[i]! << 16) | (sf!.pixels[i + 1]! << 8) | sf!.pixels[i + 2]!; };
+      if (sf) {
+        for (let x = 0; x < sf.width; x++) { const v = pixel(x, Math.floor(sf.height / 2)); row.set(v, (row.get(v) ?? 0) + 1); }
+        for (let y = 0; y < sf.height; y++) { const v = pixel(sf.width - 60, y); column.set(v, (column.get(v) ?? 0) + 1); }
+      }
+      const wide = (c: number) => row.get(c) ?? 0, high = (c: number) => column.get(c) ?? 0;
+      results["frameset.src-shown"] = { ok: at(0x20b0b0) > 0 && at(0xe0e020) === 0, info: `${at(0x20b0b0)} of c's, ${at(0xe0e020)} of a's pixels` };
+      results["frameset.cols"] = { ok: Math.abs(wide(0x20b0b0) - 150) <= 4 && Math.abs(wide(0x3070d0) - 300) <= 4, info: `c ${wide(0x20b0b0)}, b ${wide(0x3070d0)} pixels wide` };
+      results["frameset.added-shown"] = { ok: wide(0x60c060) > 50 && at(0xb040c0) === 0, info: `f ${wide(0x60c060)} pixels wide, ${at(0xb040c0)} of d's pixels` };
+      results["frameset.removed"] = { ok: at(0xe04040) === 0, info: `${at(0xe04040)} of e's pixels` };
+      results["frameset.nested"] = { ok: Math.abs(high(0xc08030) - 100) <= 4, info: `g ${high(0xc08030)} pixels high` };
+    } else if (page === "geometry.html") {
+      // (The script scrolled the window down by 400 pixels: the blue box, 40 from the top, is gone.)
+      await sleep(1500);
+      const blue = colours(id).get(0x0000ff) ?? 0;
+      results["geometry.scrolled-shown"] = { ok: blue === 0, info: `${blue} blue pixels` };
+    } else if (page === "elements.html") {
+      // (A custom element drew an orange box when connected; a defined one is styled by :defined, one
+      // never defined hidden by :not(:defined); the card's shadow tree, a box on the host's green, styled
+      // by its own style element and :host, its colour changed after load (blue, then yellow); the
+      // document's red .box rule reaches nothing in it; a slot with nothing assigned shows its purple
+      // fallback, and a child assigned to no slot (cyan) is not shown; nor is a template's content; a
+      // shadow tree styled by an adopted sheet shows its red-orange box.)
+      await sleep(2000);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      const box = 200 * 60 * 0.8;
+      results["ce.drawn"] = { ok: at(0xe0a020) > box, info: `${at(0xe0a020)} orange pixels` };
+      results["ce.defined-css"] = { ok: at(0x60a0e0) > box, info: `${at(0x60a0e0)} light blue pixels` };
+      results["ce.not-defined-css"] = { ok: at(0xc04080) === 0, info: `${at(0xc04080)} pink pixels` };
+      results["shadow.shown"] = { ok: at(0x3050d0) + at(0xc0c040) > box, info: `${at(0x3050d0)} blue, ${at(0xc0c040)} yellow pixels` };
+      results["shadow.host-styled"] = { ok: at(0x20c0a0) > 2000, info: `${at(0x20c0a0)} green pixels` };
+      results["shadow.style-own"] = { ok: at(0xff0000) === 0, info: `${at(0xff0000)} red pixels` };
+      results["shadow.changed-shown"] = { ok: at(0xc0c040) > box && at(0x3050d0) === 0, info: `${at(0xc0c040)} yellow, ${at(0x3050d0)} blue pixels` };
+      results["shadow.fallback-shown"] = { ok: at(0xa040e0) > box, info: `${at(0xa040e0)} purple pixels` };
+      results["shadow.unassigned-hidden"] = { ok: at(0x40e0e0) === 0, info: `${at(0x40e0e0)} cyan pixels` };
+      results["shadow.adopted-shown"] = { ok: at(0xd06030) > box, info: `${at(0xd06030)} red-orange pixels` };
+      results["dom.template-hidden"] = { ok: at(0x80ff80) === 0, info: `${at(0x80ff80)} pale green pixels (a template's content)` };
+    } else if (page === "sticky.html") {
+      // (Scrolled down 800: the orange bar stuck 10 pixels below the top of the page's area, which is
+      // under NetSurf's 30-pixel toolbar; the blue one gone with its section.)
+      await sleep(1500);
+      const sf = surface(id);
+      const pixel = (x: number, y: number) => { const i = (y * sf!.width + x) * 4; return (sf!.pixels[i]! << 16) | (sf!.pixels[i + 1]! << 8) | sf!.pixels[i + 2]!; };
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      const top = sf ? [pixel(100, 30 + 5), pixel(100, 30 + 12), pixel(100, 30 + 48)] : [];
+      results["sticky.held"] = { ok: top[0] !== 0xf0a030 && top[1] === 0xf0a030 && top[2] === 0xf0a030, info: `at 5, 12, 48: ${top.map((v) => v.toString(16)).join(", ")}` };
+      results["sticky.gone"] = { ok: at(0x30a0f0) === 0, info: `${at(0x30a0f0)} blue pixels` };
+      // (Only the bar is orange: 40 rows of it, as wide as it is.)
+      let wide = 0;
+      if (sf) for (let x = 0; x < sf.width; x++) if (pixel(x, 30 + 12) === 0xf0a030) wide++;
+      results["sticky.no-trails"] = { ok: wide > 100 && at(0xf0a030) === 40 * wide, info: `${at(0xf0a030)} orange pixels, the bar ${wide} wide` };
+    } else if (page === "transforms.html") {
+      // (Under NetSurf's 30-pixel toolbar. The blue box moved to 170, 40 in its row; the orange one, 50 by 20,
+      // drawn twice the size; the green square of 60 turned 45 degrees about its centre (130, 50 in the fourth
+      // row, which is at 300): as much green as before, its top corner 42 above the centre and its own corner
+      // gone.)
+      await sleep(1000);
+      const sf = surface(id);
+      const seen = colours(id);
+      const c = (v: number) => seen.get(v) ?? 0;
+      const pixel = (x: number, y: number) => { if (!sf) return -1; const i = (y * sf.width + x) * 4; return (sf.pixels[i]! << 16) | (sf.pixels[i + 1]! << 8) | sf.pixels[i + 2]!; };
+      results["transform.drawn-moved"] = { ok: pixel(220, 30 + 60) === 0x2050e0 && pixel(40, 30 + 30) !== 0x2050e0, info: `${pixel(220, 90).toString(16)} at the new place, ${pixel(40, 60).toString(16)} at the old` };
+      results["transform.drawn-scaled"] = { ok: Math.abs(c(0xf08020) - 4000) < 200, info: `${c(0xf08020)} orange pixels` };
+      results["transform.drawn-rotated"] = { ok: Math.abs(c(0x20b040) - 3600) < 300, info: `${c(0x20b040)} green pixels` };
+      results["transform.drawn-nested"] = { ok: Math.abs(c(0xb0b0f0) - 1000) < 40, info: `${c(0xb0b0f0)} pixels of the box moved inside a moved box` };
+      results["transform.drawn-rotated-shape"] = { ok: pixel(130, 30 + 300 + 50 - 38) === 0x20b040 && pixel(130 - 28, 30 + 300 + 50 - 28) === 0xffffff, info: `${pixel(130, 342).toString(16)} near the top corner, ${pixel(102, 352).toString(16)} where its own corner was` };
+    } else if (page === "anim.html") {
+      // (A red box at opacity 0.5 over white: pink; a green one at opacity 0: not drawn; a blue box
+      // slid by its animation 300 pixels to the right, and held there.)
+      await sleep(500);
+      const sf = surface(id);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      let minx = -1;
+      if (sf) for (let y = 0; y < sf.height && minx < 0; y++) for (let x = 0; x < sf.width; x++) {
+        const i = (y * sf.width + x) * 4;
+        if (((sf.pixels[i]! << 16) | (sf.pixels[i + 1]! << 8) | sf.pixels[i + 2]!) === 0x3070f0) { minx = x; break; }
+      }
+      results["anim.opacity-drawn"] = { ok: at(0xff8080) > 200 * 60 * 0.8 && at(0xff0000) === 0, info: `${at(0xff8080)} pink, ${at(0xff0000)} red pixels` };
+      results["anim.opacity-zero-hidden"] = { ok: at(0x20c020) === 0, info: `${at(0x20c020)} green pixels` };
+      results["anim.moved-drawn"] = { ok: minx >= 298 && minx <= 302 && Math.abs(at(0x3070f0) - 4000) < 200, info: `left edge at ${minx}, ${at(0x3070f0)} blue pixels` };
+    } else if (page === "objects.html") {
+      // (Pictures of 80 by 40, each its own colour, in boxes of 100 by 100: filled, the whole box; contained,
+      // 100 by 50; covering, the whole box and no more; at their own size, 80 by 40.)
+      await sleep(1000);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      const near = (n: number, want: number) => Math.abs(n - want) <= want * 0.03 + 20;
+      results["objects.fit-fill"] = { ok: near(at(0x2080f0), 10000), info: `${at(0x2080f0)} pixels` };
+      results["objects.fit-contain"] = { ok: near(at(0xf08020), 5000), info: `${at(0xf08020)} pixels` };
+      results["objects.fit-cover"] = { ok: near(at(0x20c060), 10000), info: `${at(0x20c060)} pixels` };
+      results["objects.fit-none"] = { ok: near(at(0xc020c0), 3200), info: `${at(0xc020c0)} pixels` };
+      results["objects.fit-scale-down"] = { ok: near(at(0x808000), 3200), info: `${at(0x808000)} pixels` };
+      results["objects.fit-cover-clipped"] = { ok: near(at(0x30d0d0), 20 * 100), info: `${at(0x30d0d0)} pixels (a box 100 by 20)` };
+    } else if (page === "webfonts.html") {
+      await sleep(500);
+      const red = colours(id).get(0xd02020) ?? 0;
+      results["webfonts.block-hidden"] = { ok: early === 0, info: `${early} red pixels while the font was coming` };
+      results["webfonts.block-shown"] = { ok: red > 300, info: `${red} red pixels once it came` };
+    } else if (page === "grid.html") {
+      // (Its last grid: four cells of 60 by 40 pixels, each its own colour.)
+      await sleep(500);
+      const seen = colours(id);
+      const cells = [0x1fa055, 0xa0551f, 0x551fa0, 0xa01f55].map((c) => seen.get(c) ?? 0);
+      results["grid.painted"] = { ok: cells.every((n) => Math.abs(n - 2400) <= 24), info: `${cells.join(", ")} pixels of the four cells` };
+    } else if (page === "svg.html") {
+      // (SVG pictures of 100 by 50, each its own colour: one fetched over http, then the same given as data:
+      // URLs, percent-encoded, raw, with ";utf8" and in base64, in img elements and as CSS backgrounds.)
+      await sleep(1000);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      const whole = (c: number) => ({ ok: Math.abs(at(c) - 5000) <= 100, info: `${at(c)} pixels of ${c.toString(16)}` });
+      results["svg.ref-drawn"] = whole(0x3080e0);
+      results["svg.data-pct-drawn"] = whole(0x20a0c0);
+      results["svg.data-raw-drawn"] = whole(0xc04020);
+      results["svg.data-utf8-drawn"] = whole(0x40c040);
+      results["svg.data-base64-drawn"] = whole(0xa040c0);
+      results["svg.css-data-raw-drawn"] = whole(0xe0c020);
+      results["svg.css-data-base64-drawn"] = whole(0x20c0a0);
+      results["svg.css-data-quoted-drawn"] = whole(0xc02080);
+      // (Paths: a square of 60 with a hole of 20 by the even-odd rule, and none by nonzero; lines 80 long and 10
+      // wide, ends butt and square; a line in currentColor; a rectangle at half opacity, red over white; a
+      // circle of radius 20, its edge smoothed.)
+      const near = (c: number, want: number, by: number) => ({ ok: Math.abs(at(c) - want) <= by, info: `${at(c)} pixels of ${c.toString(16)}` });
+      results["svg.path-evenodd"] = near(0x3060a0, 3200, 10);
+      results["svg.path-nonzero"] = near(0xa06030, 3600, 10);
+      results["svg.stroke-butt"] = near(0x208040, 800, 4);
+      results["svg.stroke-square"] = near(0x804020, 900, 4);
+      results["svg.stroke-current-color"] = near(0x4020a0, 800, 4);
+      let pink = 0;
+      for (const [c, n] of seen) if (c >> 16 === 0xff && Math.abs(((c >> 8) & 0xff) - 0x80) <= 1 && Math.abs((c & 0xff) - 0x80) <= 1) pink += n;
+      results["svg.fill-opacity"] = { ok: Math.abs(pink - 1600) <= 4, info: `${pink} pink pixels` };
+      let edge = 0;
+      for (const [c, n] of seen) {
+        const t = ((c >> 16) - 16) / 239, tg = (((c >> 8) & 0xff) - 128) / 127, tb = ((c & 0xff) - 112) / 143;
+        if (t > 0.02 && t < 0.98 && Math.abs(t - tg) < 0.04 && Math.abs(t - tb) < 0.04) edge += n;
+      }
+      // (Colours with alpha, mixed with the white under them: a fill at half, one at 0.06 (as many sites
+      // draw a faint grey), and a border at half.)
+      const around = (r: number, g: number, b: number, by = 1) => { let n = 0; for (const [c, k] of seen) if (Math.abs((c >> 16) - r) <= by && Math.abs(((c >> 8) & 0xff) - g) <= by && Math.abs((c & 0xff) - b) <= by) n += k; return n; };
+      // (Inline SVG: an svg element drawn as a picture of its own; currentColor its color; one not shown.)
+      results["svg.inline-drawn"] = near(0x5080a0, 5000, 10);
+      results["svg.inline-current-color"] = near(0xa02050, 1600, 10);
+      results["svg.inline-hidden"] = near(0xe0e030, 0, 0);
+      // (An SVG of 100 by 50 in a box of 100 by 100: drawn 100 by 50, centred, not stretched; what has a mask
+      // or a clipping path, which are not drawn, left out.)
+      results["svg.aspect-kept"] = near(0x70a030, 5000, 10);
+      results["svg.masked-left-out"] = { ok: at(0x30e0a0) === 0 && at(0x30a0e0) === 0, info: `${at(0x30e0a0)} and ${at(0x30a0e0)} pixels of what had a mask or a clipping path` };
+      results["colour.alpha-fill"] = { ok: Math.abs(around(127, 127, 255) - 5000) <= 10, info: `${around(127, 127, 255)} pixels of the half-blue fill` };
+      results["colour.alpha-faint"] = { ok: around(240, 240, 240) >= 4990 && around(240, 240, 240) <= 5040 && at(0) < 3000, info: `${around(240, 240, 240)} faint grey pixels, ${at(0)} black` };
+      results["colour.alpha-border"] = { ok: around(127, 191, 127, 2) >= 2650 && around(127, 191, 127, 2) <= 2810, info: `${around(127, 191, 127, 2)} pixels of the half-green border` };
+      // (The front end's own widgets give their colours alpha first: the address in the toolbar is drawn.)
+      let dark = 0;
+      const sfu = surface(id);
+      if (sfu) for (let y = 4; y < 26; y++) for (let x = 140; x < 600; x++) { const i = (y * sfu.width + x) * 4; if (sfu.pixels[i]! < 100 && sfu.pixels[i + 1]! < 100) dark++; }
+      results["toolbar.address-drawn"] = { ok: dark > 150, info: `${dark} dark pixels in the address bar` };
+      results["svg.circle-smoothed"] = { ok: at(0x108070) > 1100 && at(0x108070) < 1260 && edge > 60, info: `${at(0x108070)} pixels inside, ${edge} on the edge` };
+    } else if (page === "rebuild.html") {
+      // (After the tree was built again eight times, both pictures drawn, 40 by 40: green and blue.)
+      await sleep(1000);
+      const seen = colours(id), green = seen.get(0x20a040) ?? 0, blue = seen.get(0x2040c0) ?? 0;
+      results["rebuild.drawn"] = { ok: green >= 1500 && blue >= 1500, info: `${green} green, ${blue} blue pixels` };
+    } else if (page === "partial.html") {
+      // (What its last changes show, each built again alone and drawn where it was and is: the picture of a
+      // part built again, 80 by 40; a box shrunk from 200 by 100 to 50 by 50 and one of 60 by 40 moved
+      // 300 pixels, nothing left where they were; a box hidden; two green ones of 100 by 20, one shown.)
+      await sleep(1000);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      results["partial.picture-drawn"] = { ok: at(0xe0a020) === 3200, info: `${at(0xe0a020)} yellow pixels` };
+      results["partial.shrunk-no-trail"] = { ok: at(0xd04010) === 2500, info: `${at(0xd04010)} red pixels` };
+      results["partial.moved-no-trail"] = { ok: at(0x2080d0) === 2400, info: `${at(0x2080d0)} blue pixels` };
+      results["partial.hidden-gone"] = { ok: at(0x9050c0) === 0, info: `${at(0x9050c0)} purple pixels` };
+      results["partial.shown-drawn"] = { ok: at(0x30b050) === 4000, info: `${at(0x30b050)} green pixels` };
+    } else if (page === "calc.html") {
+      // (A box 100 pixels narrower than its 500-pixel parent, 40 high: 400 by 40 of pink.)
+      await sleep(1000);
+      const pink = colours(id).get(0xd02090) ?? 0;
+      results["calc.painted"] = { ok: Math.abs(pink - 16000) <= 80, info: `${pink} pink pixels` };
+    } else if (page === "css.html") {
+      // (Custom properties: each box in the colour its var() gave it; the cycle's grey not shown.)
+      await sleep(1500);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      const box = 200 * 60 * 0.8;
+      results["css.var-root-shown"] = { ok: at(0x20a060) > box, info: `${at(0x20a060)} green pixels` };
+      results["css.var-inherit-shown"] = { ok: at(0x6020a0) > box, info: `${at(0x6020a0)} purple pixels` };
+      results["css.var-fallback-shown"] = { ok: at(0xa06020) > box, info: `${at(0xa06020)} brown pixels` };
+      results["css.var-cycle-shown"] = { ok: at(0xc3c1c2) === 0, info: `${at(0xc3c1c2)} grey pixels` };
+      results["css.var-short-shown"] = { ok: at(0x2080c0) > box, info: `${at(0x2080c0)} blue pixels` };
+      results["css.var-script-shown"] = { ok: at(0xa02020) > box, info: `${at(0xa02020)} dark red pixels` };
+      // (Gradients, in a column 220 pixels from the left, under the 30 of NetSurf's toolbar: a hard stop halves its box exactly; top to bottom, red above and blue below; at an
+      // angle, the pink half below the diagonal; a magenta disc of radius 10 in cyan; stripes 10 pixels
+      // wide; a custom property's.)
+      const sf = surface(id);
+      const pixel = (x: number, y: number) => { const i = (y * sf!.width + x) * 4; return (sf!.pixels[i]! << 16) | (sf!.pixels[i + 1]! << 8) | sf!.pixels[i + 2]!; };
+      results["css.gradient-hard-stop"] = { ok: Math.abs(at(0x00ff00) - 6000) <= 120 && Math.abs(at(0xffff00) - 6000) <= 120, info: `${at(0x00ff00)} green, ${at(0xffff00)} yellow pixels` };
+      const top = sf ? pixel(320, 30 + 60 + 1) : 0, bottom = sf ? pixel(320, 30 + 120 - 2) : 0, middle = sf ? pixel(320, 30 + 60 + 30) : 0;
+      results["css.gradient-down"] = { ok: top >> 16 > 0xf0 && (top & 0xff) < 0x10 && (bottom & 0xff) > 0xf0 && bottom >> 16 < 0x10 && Math.abs((middle >> 16) - (middle & 0xff)) < 12, info: `top ${top.toString(16)}, middle ${middle.toString(16)}, bottom ${bottom.toString(16)}` };
+      const bl = sf ? pixel(225, 30 + 180 - 3) : 0, tr = sf ? pixel(415, 30 + 120 + 2) : 0;
+      results["css.gradient-angle"] = { ok: bl === 0xe01090 && tr === 0xffffff && at(0xe01090) > 5000 && at(0xe01090) < 7000, info: `bottom left ${bl.toString(16)}, top right ${tr.toString(16)}, ${at(0xe01090)} pink pixels` };
+      results["css.gradient-radial"] = { ok: at(0xff00ff) > 280 && at(0xff00ff) < 350 && at(0x00ffff) > 11000, info: `${at(0xff00ff)} magenta, ${at(0x00ffff)} cyan pixels` };
+      results["css.gradient-repeating"] = { ok: Math.abs(at(0x102030) - 6000) <= 120 && Math.abs(at(0xf0e0d0) - 6000) <= 120, info: `${at(0x102030)} dark, ${at(0xf0e0d0)} light pixels` };
+      results["css.gradient-var"] = { ok: at(0x3060f0) > box, info: `${at(0x3060f0)} blue pixels` };
+      results["css.selector-has-shown"] = { ok: at(0xe07010) > 200 * 40 * 0.8, info: `${at(0xe07010)} orange pixels (:has())` };
+    } else if (page === "urlbar.html") {
+      // (Its pixel checks were made by addressBar, as it worked the address bar.)
+    } else if (pixelChecks.length) {
+      // (The page changes itself 100 ms after load: give the screen time to follow.)
+      await sleep(2500);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      const box = 200 * 60 * 0.8;
+      results["layout.shown"] = { ok: at(0x00a000) > box, info: `${at(0x00a000)} green pixels` };
+      results["layout.hidden"] = { ok: at(0xa000a0) === 0, info: `${at(0xa000a0)} purple pixels` };
+      results["layout.restyled"] = { ok: at(0xf08000) > box && at(0x808080) < box, info: `${at(0xf08000)} orange, ${at(0x808080)} grey pixels` };
+      results["layout.added"] = { ok: at(0x00c0c0) > box, info: `${at(0x00c0c0)} cyan pixels` };
+      // ("Changed by script" in black: the text the script added, below the boxes.)
+      const sf = surface(id);
+      let dark = 0;
+      if (sf) for (let y = 200; y < Math.min(sf.height, 600); y++) for (let x = 0; x < Math.min(sf.width, 400); x++) {
+        const i = (y * sf.width + x) * 4;
+        if (sf.pixels[i]! < 80 && sf.pixels[i + 1]! < 80 && sf.pixels[i + 2]! < 80) dark++;
+      }
+      results["layout.text-added"] = { ok: dark > 100, info: `${dark} dark pixels where the text goes` };
+    }
+    s.host.user({ type: "window-close-request", id });
+    return [];
+  });
+  timing[page] = Math.round(performance.now() - t0);
+  if (page === "anim.html") s.host.user({ type: "theme-values", values: [["reduced-motion", "off"]] });
+  // (What WebDog said, kept for looking at: .cache/webdog-suite/pages/<page>.log)
+  mkdirSync(new URL("pages/", keep), { recursive: true });
+  writeFileSync(new URL(`pages/${page}.log`, keep), r.output);
+  const got = resultsIn(r.output);
+  for (const w of want) results[w] = got[w] ?? { ok: false, info: "no result (the script did not run)" };
+  if (page === "console.html") {
+    // (What the console wrote for each line, as browsers show it.)
+    const lines = new Map<string, string>();
+    for (const m of r.output.matchAll(/console \w+: ([^\r\n]*)/g)) { const n = /CONSOLE (\d+):/.exec(m[1]!); if (n) lines.set(n[1]!, m[1]!); }
+    for (const [name, n, wanted, whole] of [
+      ["console.args", "1", "CONSOLE 1: a 1 true null undefined", true], ["console.substitutions", "2", "CONSOLE 2: cart has 3 items costing 2.5", true],
+      ["console.object", "3", "CONSOLE 3: {a: 1, b: 'x', c: [1, 2, {…}]}", true], ["console.o-and-O", "4", "CONSOLE 4: [1, 'two'] and {k: 'v'}", true],
+      ["console.c-dropped", "5", "CONSOLE 5: styled", true], ["console.map-set", "6", "CONSOLE 6: Map(1) {'k' => 1} Set(2) {1, 2}", true],
+      ["console.element", "7", 'CONSOLE 7: <div id="x" class="c">', true], ["console.percent", "8", "CONSOLE 8: 100% done", true],
+      ["console.error-object", "9", "CONSOLE 9: Error: boom", false], ["console.class-instance", "10", "CONSOLE 10: Point {x: 1, y: 2}", true],
+      ["console.assert", "11", "Assertion failed: CONSOLE 11: broken", true], ["console.primitives", "12", "CONSOLE 12: [1, empty, 3] -0 12n Symbol(s) ƒ named()", true],
+      ["console.depth", "13", "CONSOLE 13: info {nested: {deeper: {…}}}", true], ["console.extra-args", "14", "CONSOLE 14: extra and more args 5", true],
+      ["console.later-strings", "15", "CONSOLE 15: %s is left as it is", true],
+    ] as [string, string, string, boolean][]) {
+      const got = lines.get(n) ?? "";
+      results[name] = { ok: whole ? got === wanted : got.startsWith(wanted), info: JSON.stringify(got) };
+      pixelChecks.push(name);
+    }
+  }
+  for (const w of pixelChecks) results[w] ??= { ok: false, info: "not looked at" };
+  const errors = [...r.output.matchAll(/console script error[^\r\n]*/g)].map((m) => m[0]);
+  const passed = [...want, ...pixelChecks].filter((w) => results[w]!.ok).length;
+  console.log(`${page}: ${passed}/${want.length + pixelChecks.length} passed (${timing[page]} ms)${r.problems.length ? `; ${r.problems.join("; ")}` : ""}`);
+  for (const e of errors.slice(0, 5)) console.log(`  | ${e.slice(0, 200)}`);
+  if (argv.includes("--verbose")) console.log(r.output.split("\n").filter((l) => !l.includes("RESULT")).slice(-60).map((l) => `  > ${l.slice(0, 240)}`).join("\n"));
+}
+server.close(); otherServer.close();
+
+const label = opt("--save");
+if (label) { mkdirSync(keep, { recursive: true }); writeFileSync(new URL(`${label}.json`, keep), JSON.stringify(results, null, 1)); }
+const old = existsSync(new URL("before.json", keep)) && label !== "before" ? JSON.parse(readFileSync(new URL("before.json", keep), "utf8")) as Results : null;
+printTable(old ? [["before", old], ["now", results]] : [["now", results]]);
+const expected = readFileSync(new URL("expected.txt", pagesDir), "utf8").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter(Boolean);
+const missing = expected.filter((e) => (!only || e in results) && !results[e]?.ok);
+if (missing.length) { failed++; console.log(`FAIL: expected to pass but did not: ${missing.join(", ")}`); }
+const total = Object.keys(results).length, ok = Object.values(results).filter((r) => r.ok).length;
+console.log(`${failed ? "FAIL" : "pass"} webdog suite: ${ok}/${total} checks pass`);
+process.exit(failed ? 1 : 0);
+
+function printTable(columns: [string, Results][]): void {
+  const names = [...new Set(columns.flatMap(([, r]) => Object.keys(r)))];
+  const w = Math.max(...names.map((n) => n.length));
+  console.log(`${"check".padEnd(w)}  ${columns.map(([l]) => l.padEnd(6)).join("  ")}  detail`);
+  for (const n of names) {
+    const cells = columns.map(([, r]) => (r[n] ? (r[n]!.ok ? "pass" : "FAIL") : "-").padEnd(Math.max(6, 0)));
+    const last = columns[columns.length - 1]![1][n];
+    console.log(`${n.padEnd(w)}  ${cells.join("  ")}  ${last && !last.ok ? last.info : ""}`);
+  }
+  console.log(`${"total".padEnd(w)}  ${columns.map(([, r]) => `${Object.values(r).filter((x) => x.ok).length}/${names.length}`.padEnd(6)).join("  ")}`);
+}
+
+/** anim.html: once its first media checks are in, the browser's reduced-motion preference turns on (as the page
+ * reports it to the Wimp: system.reduced-motion follows it) and WebDog's window takes the keyboard again, when it
+ * reads the setting anew. Turned off again once the page is done (below). */
+async function motion(id: number, out: () => string): Promise<void> {
+  const t0 = performance.now();
+  while (!out().includes("RESULT anim.matchmedia") && performance.now() - t0 < 20_000) await sleep(100);
+  s.host.user({ type: "theme-values", values: [["reduced-motion", "on"]] });
+  for (const kind of ["focus-out", "focus-in"]) {
+    s.host.user({ type: "input", id, kind, x: 0, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "" } as never);
+    await sleep(100);
+  }
+}
+
+/** input.html: once it is ready, the pointer moved, buttons pressed and keys typed at its places (in the
+ * window, under NetSurf's 30-pixel toolbar), as the desktop's raw input gives them to SDL. */
+async function userInput(id: number, out: () => string): Promise<void> {
+  const t0 = performance.now();
+  while (!out().includes("RESULT input.ready") && performance.now() - t0 < 20_000) await sleep(100);
+  await sleep(300);
+  const act = async (kind: string, more: Record<string, unknown> = {}, wait = 120) => {
+    s.host.user({ type: "input", id, kind, x: 0, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", ...more } as never);
+    await sleep(wait);
+  };
+  const at = (x: number, y: number) => ({ x, y: y + 30 });
+  const click = async (x: number, y: number, button = 1, wait = 120) => {
+    await act("pointer-move", at(x, y));
+    await act("pointer-down", { ...at(x, y), button, buttons: button === 3 ? 4 : 1, clicks: 1 });
+    await act("pointer-up", { ...at(x, y), button }, wait);
+  };
+  const key = async (code: string, k: string, mods = 0) => {
+    await act("key-down", { code, key: k, mods });
+    await act("key-up", { code, key: k, mods });
+  };
+  await act("focus-in");
+  await act("pointer-move", at(100, 50));
+  await act("pointer-move", at(150, 60));
+  await act("key-down", { code: "ShiftLeft", key: "Shift", location: 1, mods: 1 });
+  await click(150, 60);
+  await act("key-up", { code: "ShiftLeft", key: "Shift", location: 1 }, 700);
+  await click(300, 60, 1, 60);
+  await click(300, 60, 1, 700);
+  await click(100, 50, 3, 700);
+  await click(30, 130, 1, 700);
+  await click(70, 130, 1, 700);
+  await click(100, 172, 1, 300);
+  await key("KeyH", "h");
+  await key("KeyI", "i");
+  await key("Backspace", "Backspace");
+  await click(300, 172, 1, 300);
+  await key("KeyX", "x");
+  await click(40, 220, 1, 700);
+  await click(60, 265);
+}
+
+/** urlbar.html: WebDog's address bar (in its 30-pixel toolbar, 140 to 600 pixels across) worked by the desktop's
+ * raw input: a double click there selects the whole address, drawn in the theme's highlight colours (Classic's, as
+ * given above: black, with the text white; not the light blue, 0xb4d5fe, used when the theme's cannot be read: the
+ * address's own text is black too, so the black is counted against what the text alone gives), and the page's own
+ * address typed with "?typed" replaces it (the page says so when it arrives); a click, Ctrl-A and Backspace clear it
+ * for the address with "?ctrla"; then Ctrl-A and Ctrl-C copy it, pasted by Ctrl-V into the page's field. */
+async function addressBar(id: number, out: () => string): Promise<void> {
+  const until = async (name: string) => {
+    const t0 = performance.now();
+    while (!out().includes(`RESULT ${name}`) && performance.now() - t0 < 20_000) await sleep(100);
+    await sleep(400);
+  };
+  const act = async (kind: string, more: Record<string, unknown> = {}, wait = 40) => {
+    s.host.user({ type: "input", id, kind, x: 0, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", ...more } as never);
+    await sleep(wait);
+  };
+  const bar = { x: 300, y: 15 };
+  const press = async (x: number, y: number, clicks: number, wait = 40) => {
+    await act("pointer-down", { x, y, button: 1, buttons: 1, clicks });
+    await act("pointer-up", { x, y, button: 1 }, wait);
+  };
+  const key = async (code: string, k: string, mods = 0) => {
+    await act("key-down", { code, key: k, mods }, 20);
+    await act("key-up", { code, key: k, mods }, 20);
+  };
+  const ctrl = async (code: string, k: string) => {
+    await act("key-down", { code: "ControlLeft", key: "Control", location: 1, mods: 2 }, 20);
+    await key(code, k, 2);
+    await act("key-up", { code: "ControlLeft", key: "Control", location: 1 }, 60);
+  };
+  const type = async (text: string) => {
+    const shifted: Record<string, string> = { ":": "Semicolon", "?": "Slash" };
+    const plain: Record<string, string> = { ".": "Period", "/": "Slash", "-": "Minus", "=": "Equal" };
+    for (const ch of text) {
+      if (ch in shifted) {
+        await act("key-down", { code: "ShiftLeft", key: "Shift", location: 1, mods: 1 }, 20);
+        await key(shifted[ch]!, ch, 1);
+        await act("key-up", { code: "ShiftLeft", key: "Shift", location: 1 }, 20);
+      } else if (/[a-z]/.test(ch)) await key(`Key${ch.toUpperCase()}`, ch);
+      else if (/[0-9]/.test(ch)) await key(`Digit${ch}`, ch);
+      else await key(plain[ch]!, ch);
+    }
+  };
+  const count = (r: number, g: number, b: number) => {
+    const sf = surface(id);
+    let n = 0;
+    if (sf) for (let y = 2; y < 28; y++) for (let x = 140; x < Math.min(sf.width, 600); x++) {
+      const i = (y * sf.width + x) * 4;
+      if (sf.pixels[i] === r && sf.pixels[i + 1] === g && sf.pixels[i + 2] === b) n++;
+    }
+    return n;
+  };
+  const black = () => count(0, 0, 0), blue = () => count(0xb4, 0xd5, 0xfe);
+  await until("urlbar.ready");
+  await act("focus-in");
+  await act("pointer-move", bar);
+  await press(bar.x, bar.y, 1, 300);
+  const text = black();
+  await press(bar.x, bar.y, 2, 500);
+  const selected = black(), lightBlue = blue();
+  results["urlbar.selected-drawn"] = { ok: selected - text > 1000 && lightBlue === 0, info: `${selected} black pixels in the address bar after a double click (${text} before it: its outline and text), ${lightBlue} light blue` };
+  await type(`${base}urlbar.html?typed`);
+  await sleep(300);
+  const left = black();
+  results["urlbar.selection-replaced"] = { ok: left - text < (selected - text) / 3, info: `${left} black pixels in the address bar after typing (${selected} while selected)` };
+  await key("Enter", "Enter");
+  await until("urlbar.typed-replaces");
+  await press(bar.x, bar.y, 1, 600);
+  await ctrl("KeyA", "a");
+  await key("Backspace", "Backspace");
+  await type(`${base}urlbar.html?ctrla`);
+  await key("Enter", "Enter");
+  await until("urlbar.ctrl-a-replaces");
+  await press(bar.x, bar.y, 1, 600);
+  await ctrl("KeyA", "a");
+  await ctrl("KeyC", "c");
+  await act("pointer-move", { x: 100, y: 30 + 32 });
+  await press(100, 30 + 32, 1, 300);
+  await ctrl("KeyV", "v");
+}
+
+/** Real sites: each loaded for a while; a picture of the window and what the console said are kept. */
+async function sites(urls: string[]): Promise<void> {
+  const dir = new URL("sites/", keep);
+  mkdirSync(dir, { recursive: true });
+  const wait = Number(opt("--wait") ?? 25) * 1000;
+  for (const given of urls) {
+    // (A path is a page of the suite's.)
+    const url = given.startsWith("/") ? `${base}${given.slice(1)}` : given;
+    const name = given.startsWith("/") ? given.slice(1).replace(/\W/g, "-") : new URL(url).hostname.replace(/^www\./, "");
+    const t0 = performance.now();
+    // (WEBDOG_ARGS: more of its options, -v for its log among them.)
+    const r = await webdog(`${process.env.WEBDOG_ARGS ?? ""} ${url}`.trim(), async (since) => {
+      const id = await windowOf(since);
+      if (id < 0) return ["no window was opened"];
+      await sleep(wait);
+      const sf = surface(id);
+      if (sf) writeFileSync(new URL(`${name}${opt("--save") ? `-${opt("--save")}` : ""}.png`, dir), png(sf));
+      s.host.user({ type: "window-close-request", id });
+      return [];
+    });
+    const out = r.output;
+    const errors = [...out.matchAll(/console script error[^\r\n]*/g)].map((m) => m[0]);
+    const logs = [...out.matchAll(/console (log|info|warn|error|debug):[^\r\n]*/g)].length;
+    writeFileSync(new URL(`${name}${opt("--save") ? `-${opt("--save")}` : ""}.log`, dir), out);
+    console.log(`${name}: ${Math.round(performance.now() - t0)} ms; ${errors.length} script errors, ${logs} console lines${r.problems.length ? `; ${r.problems.join("; ")}` : ""}`);
+    for (const e of errors.slice(0, 4)) console.log(`  | ${e.slice(0, 220)}`);
+  }
+}
+
+/** Idle pages: once a page has settled (5 s), the processor time the system spends and what is sent to
+ * the screen over the next 10 s (a page on which nothing moves should cost neither). */
+async function idle(urls: string[]): Promise<void> {
+  for (const given of urls) {
+    const url = given.startsWith("/") ? `${base}${given.slice(1)}` : given;
+    await webdog(url, async (since) => {
+      const id = await windowOf(since);
+      if (id < 0) return ["no window was opened"];
+      await sleep(5000);
+      const a = s.kernel.stats(), d0 = s.host.displayed.length, t0 = performance.now();
+      // (the picture, looked at ten times: how many different ones were seen)
+      const pictures = new Set<number>();
+      for (let i = 0; i < 10; i++) {
+        const sf = surface(id);
+        if (sf) { let h = 0; for (let k = 0; k < sf.pixels.length; k += 4) h = (Math.imul(h, 31) + sf.pixels[k]! + (sf.pixels[k + 1]! << 8) + (sf.pixels[k + 2]! << 16)) | 0; pictures.add(h); }
+        await sleep(1000);
+      }
+      const b = s.kernel.stats(), d1 = s.host.displayed.length, ms = performance.now() - t0;
+      const user = Number(b.userTime - a.userTime) / 1000, kern = Number(b.kernelTime - a.kernelTime) / 1000;
+      console.log(`idle ${given}: ${(100 * (user + kern) / ms).toFixed(2)}% of a processor (user ${user.toFixed(0)} ms, kernel ${kern.toFixed(0)} ms in ${ms.toFixed(0)} ms), ${d1 - d0} display messages, ${pictures.size} different pictures in 10 looks`);
+      s.host.user({ type: "window-close-request", id });
+      return [];
+    });
+  }
+}
+
+/** Busy pages (tick.html): once the page has settled (5 s), the processor time the system spends over the next
+ * 10 s, the presents of WebDog's surface, and, where the page writes "FLAG <a|b> <ms>" as it changes #flag's
+ * colour (?mode=flag), the time from each change to the first present that shows it. */
+async function busy(urls: string[]): Promise<void> {
+  for (const given of urls) {
+    const url = given.startsWith("/") ? `${base}${given.slice(1)}` : given;
+    await webdog(url, async (since, out) => {
+      const id = await windowOf(since);
+      if (id < 0) return ["no window was opened"];
+      await sleep(Number(opt("--settle") ?? 5) * 1000);
+      const sf = surface(id);
+      if (!sf) return ["no surface"];
+      const px = (i: number) => (sf.pixels[i * 4]! << 16) | (sf.pixels[i * 4 + 1]! << 8) | sf.pixels[i * 4 + 2]!;
+      // (the flag: the first pixel of either colour, looked at every 2 ms)
+      let flag = -1;
+      for (let i = 0; i < sf.width * sf.height && flag < 0; i++) if (px(i) === 0x1060c0 || px(i) === 0xc00000) flag = i + 4 * sf.width + 4;
+      const a = s.kernel.stats(), seq0 = sf.header[3]!, t0 = performance.now(), from = out().length;
+      const lags: number[] = [];
+      let last = flag >= 0 ? px(flag) : 0, lastLine = 0;
+      const pending: number[] = [];
+      while (performance.now() - t0 < 10_000) {
+        if (flag >= 0) {
+          const text = out().slice(from);
+          const lines = [...text.matchAll(/FLAG ([ab]) (\d+)/g)];
+          for (; lastLine < lines.length; lastLine++) pending.push(Number(lines[lastLine]![2]));
+          const now = px(flag);
+          if (now !== last) { last = now; const at = pending.shift(); if (at !== undefined) lags.push(Date.now() - at); }
+          await sleep(2);
+        } else await sleep(200);
+      }
+      const b = s.kernel.stats(), ms = performance.now() - t0, presents = sf.header[3]! - seq0;
+      const user = Number(b.userTime - a.userTime) / 1000, kern = Number(b.kernelTime - a.kernelTime) / 1000;
+      lags.sort((x, y) => x - y);
+      const lag = lags.length ? `; change to paint: ${lags.length} changes, mean ${(lags.reduce((x, y) => x + y, 0) / lags.length).toFixed(1)} ms, median ${lags[lags.length >> 1]} ms, worst ${lags[lags.length - 1]} ms` : "";
+      mkdirSync(keep, { recursive: true });
+      writeFileSync(new URL(`busy-${given.slice(1).replace(/\W/g, "-")}.log`, keep), out());
+      console.log(`busy ${given}: ${(100 * (user + kern) / ms).toFixed(2)}% of a processor (user ${user.toFixed(0)} ms, kernel ${kern.toFixed(0)} ms in ${ms.toFixed(0)} ms), ${presents} presents (${(presents * 1000 / ms).toFixed(1)} a second)${lag}`);
+      s.host.user({ type: "window-close-request", id });
+      return [];
+    });
+  }
+}
+
+/** A PNG of a surface (RGBX). */
+function png(sf: { pixels: Uint8Array; width: number; height: number }): Buffer {
+  const { pixels, width, height } = sf;
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) {
+    raw[y * (width * 3 + 1)] = 0;
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4, o = y * (width * 3 + 1) + 1 + x * 3;
+      raw[o] = pixels[i]!; raw[o + 1] = pixels[i + 1]!; raw[o + 2] = pixels[i + 2]!;
+    }
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td) >>> 0);
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}

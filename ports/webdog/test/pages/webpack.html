@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html><head><title>Webpack</title><script src="check.js"></script>
+<!-- Built as webpack 5 builds a page: a vendors chunk put in the page before the runtime (it pushes into
+     self.webpackChunksuite before the runtime is there), then the runtime with the entry (wpmain.js), which
+     loads further chunks on demand by inserting script elements (JSONP: each chunk pushes itself) and a
+     style sheet by a link element, as mini-css-extract-plugin does, waiting for its load event. -->
+<script defer src="wpvendors.js"></script>
+<script defer src="wpmain.js"></script>
+</head>
+<body>
+<div id="wpbox">box</div>
+</body></html>

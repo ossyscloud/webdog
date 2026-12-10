@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html><head><title>Events</title><script src="check.js"></script>
+<script>
+var dclSeen = false;
+document.addEventListener("DOMContentLoaded", function () { dclSeen = true; R("events.DOMContentLoaded", true); });
+window.addEventListener("load", function () { R("events.load", true); R("events.DOMContentLoaded-before-load", dclSeen); });
+</script></head>
+<body>
+<div id="outer"><div id="inner"><button id="btn">Button</button><input id="field" value=""></div></div>
+<script>
+T("events.addEventListener", function () {
+  var n = 0, b = document.getElementById("btn");
+  b.addEventListener("custom", function () { n++; });
+  b.dispatchEvent(new Event("custom"));
+  return n === 1;
+});
+T("events.capture-bubble-order", function () {
+  var order = [], outer = document.getElementById("outer"), inner = document.getElementById("inner"), b = document.getElementById("btn");
+  outer.addEventListener("ping", function () { order.push("outer-capture"); }, true);
+  outer.addEventListener("ping", function () { order.push("outer-bubble"); });
+  inner.addEventListener("ping", function () { order.push("inner-capture"); }, { capture: true });
+  inner.addEventListener("ping", function () { order.push("inner-bubble"); });
+  b.addEventListener("ping", function (e) { order.push("target:" + (e.target === b) + ":" + e.eventPhase); });
+  b.dispatchEvent(new Event("ping", { bubbles: true }));
+  return order.join() === "outer-capture,inner-capture,target:true:2,inner-bubble,outer-bubble" || order.join();
+});
+T("events.no-bubble", function () {
+  var seen = false; document.getElementById("outer").addEventListener("quiet", function () { seen = true; });
+  document.getElementById("btn").dispatchEvent(new Event("quiet"));
+  return seen === false;
+});
+T("events.stopPropagation", function () {
+  var seen = false, b = document.getElementById("btn");
+  document.getElementById("outer").addEventListener("stop", function () { seen = true; });
+  b.addEventListener("stop", function (e) { e.stopPropagation(); });
+  b.dispatchEvent(new Event("stop", { bubbles: true }));
+  return seen === false;
+});
+T("events.preventDefault", function () {
+  var b = document.getElementById("btn");
+  b.addEventListener("cancelme", function (e) { e.preventDefault(); });
+  var r = b.dispatchEvent(new Event("cancelme", { cancelable: true }));
+  return r === false;
+});
+T("events.once-remove", function () {
+  var n = 0, m = 0, b = document.getElementById("btn"); function f() { m++; }
+  b.addEventListener("o", function () { n++; }, { once: true });
+  b.addEventListener("o", f); b.removeEventListener("o", f);
+  b.dispatchEvent(new Event("o")); b.dispatchEvent(new Event("o"));
+  return n === 1 && m === 0;
+});
+T("events.click", function () {
+  var n = 0, b = document.getElementById("btn");
+  document.getElementById("outer").addEventListener("click", function (e) { if (e.target === b) n++; });
+  b.click();
+  return n === 1;
+});
+T("events.onclick-property", function () { var n = 0, b = document.getElementById("btn"); b.onclick = function () { n++; }; b.click(); return n === 1; });
+T("events.input", function () {
+  var f = document.getElementById("field"), got = "";
+  f.addEventListener("input", function (e) { got = e.target.value; });
+  f.value = "typed"; f.dispatchEvent(new Event("input", { bubbles: true }));
+  return got === "typed";
+});
+T("events.keydown", function () {
+  var k = "", f = document.getElementById("field");
+  document.addEventListener("keydown", function (e) { k = e.key; });
+  f.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  return k === "Enter";
+});
+T("events.CustomEvent", function () {
+  var d = null, b = document.getElementById("btn");
+  b.addEventListener("cev", function (e) { d = e.detail; });
+  b.dispatchEvent(new CustomEvent("cev", { detail: { x: 1 } }));
+  return d !== null && d.x === 1;
+});
+T("events.window-listener", function () { var n = 0; window.addEventListener("wtest", function () { n++; }); window.dispatchEvent(new Event("wtest")); return n === 1; });
+</script>
+</body></html>

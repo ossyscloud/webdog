@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html><head><title>calc()</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+/* calc(), min(), max() and clamp() whose terms are of different units: worked out as the page is
+ * laid out, against what a percentage is of there. */
+.wrap { width: 400px; position: relative; }
+.narrow { width: 200px; }
+.tall { height: 100px; }
+.b { height: 10px; background: #8090a0; }
+#w-sub { width: calc(100% - 40px); }
+#w-rem { width: calc(50% + 2rem); }
+#rem { width: 2rem; }
+#w-min { width: min(100%, 300px); }
+#w-min2 { width: min(100%, 300px); }
+#w-max { width: max(50%, 100px); }
+#w-clamp { width: clamp(100px, 50%, 150px); }
+#w-nested { width: calc((100% - 3 * 20px) / 4); }
+#w-vw { width: calc(10vw + 10px); }
+#w-vh { width: 50vh; }
+#w-em { font-size: 20px; width: calc(100% - 5em); }
+#em5 { font-size: 20px; width: 5em; }
+#em1 { font-size: 20px; width: 1em; }
+#fs-vw1 { font-size: 1vw; }
+#m-left { margin-left: calc(10% + 5px); width: 50px; }
+#p-left { padding-left: calc(5% + 2px); width: 50px; }
+#bs { box-sizing: border-box; width: calc(50% + 20px); padding: 0 calc(5% - 10px); }
+#abs { position: absolute; left: calc(50% - 25px); top: calc(10px + 1em); width: 50px; font-size: 10px; }
+#h-sub { height: calc(100% - 20px); background: #a08090; }
+#maxw { width: 300px; max-width: calc(50% + 10px); }
+#minw { width: 10px; min-width: calc(25% - 10px); }
+#fs-rem { font-size: calc(1rem + 4px); }
+#fs-one { font-size: 1rem; }
+#fs-pct { font-size: 10px; }
+#fs-pct span { font-size: calc(150% - 2px); }
+#fs-clamp { font-size: clamp(10px, 1vw, 12px); }
+#fs-mixed { font-size: calc(10px + 1vw); }
+.flex { display: flex; width: 400px; gap: calc(1em + 4px); font-size: 20px; }
+.flex > div { flex: 0 0 calc(25% - 18px); height: 10px; background: #60a060; }
+#bad { width: 77px; width: calc(100% * 2px); }
+#bad2 { width: 78px; width: calc(100% + 2); }
+#painted { width: calc(100% - 100px); height: 40px; background: #d02090; }
+</style></head>
+<body>
+<div class="wrap">
+<div id="w-sub" class="b"></div>
+<div id="w-rem" class="b"></div>
+<div id="rem" class="b"></div>
+<div id="w-min" class="b"></div>
+<div class="narrow"><div id="w-min2" class="b"></div></div>
+<div id="w-max" class="b"></div>
+<div id="w-clamp" class="b"></div>
+<div id="w-nested" class="b"></div>
+<div id="w-vw" class="b"></div>
+<div id="w-vh" class="b"></div>
+<div id="w-em" class="b"></div>
+<div id="em5" class="b"></div>
+<div id="em1" class="b"></div>
+<div id="m-left" class="b"></div>
+<div id="p-left" class="b"></div>
+<div id="bs" class="b"></div>
+<div id="maxw" class="b"></div>
+<div id="minw" class="b"></div>
+<div class="tall"><div id="h-sub"></div></div>
+<div id="abs" class="b"></div>
+<div id="fs-rem">x</div>
+<div id="fs-one">x</div>
+<div id="fs-pct"><span>x</span></div>
+<div id="fs-clamp">x</div>
+<div id="fs-mixed">x</div>
+<div id="fs-vw1">x</div>
+<div class="flex" id="flex"><div></div><div></div><div></div><div></div></div>
+<div id="bad" class="b"></div>
+<div id="bad2" class="b"></div>
+</div>
+<div style="width: 500px"><div id="painted"></div></div>
+<script>
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+function cs(id) { return getComputedStyle(document.getElementById(id)); }
+function near(a, b) { return Math.abs(a - b) <= 1; }
+function wantw(id, w) { var g = r(id).width; return near(g, w) || "width " + g + " not " + w; }
+window.addEventListener("load", function () { setTimeout(checks, 100); });
+function checks() {
+  var wrap = r("w-sub").left, rem = r("rem").width;
+  T("calc.sub-pct", function () { return wantw("w-sub", 360); });
+  T("calc.pct-rem", function () { return wantw("w-rem", 200 + rem); });
+  T("calc.min", function () { return wantw("w-min", 300); });
+  T("calc.min-pct", function () { return wantw("w-min2", 200); });
+  T("calc.max", function () { return wantw("w-max", 200); });
+  T("calc.clamp", function () { return wantw("w-clamp", 150); });
+  T("calc.nested", function () { return wantw("w-nested", 85); });
+  T("calc.vw", function () { return wantw("w-vw", innerWidth / 10 + 10); });
+  T("calc.vh", function () { return wantw("w-vh", innerHeight / 2); });
+  T("calc.em", function () { return wantw("w-em", 400 - r("em5").width); });
+  T("calc.margin", function () { var g = r("m-left").left - wrap; return near(g, 45) || "left " + g; });
+  T("calc.padding", function () { var g = r("p-left").width; return near(g, 72) || "width " + g; });
+  T("calc.border-box", function () { return wantw("bs", 220); });
+  T("calc.max-width", function () { return wantw("maxw", 210); });
+  T("calc.min-width", function () { return wantw("minw", 90); });
+  T("calc.height", function () { var g = r("h-sub").height; return near(g, 80) || "height " + g; });
+  T("calc.position", function () { var a = r("abs"); return (near(a.left - wrap, 175) && near(a.top - r("w-sub").top, 20)) || "left " + (a.left - wrap) + " top " + (a.top - r("w-sub").top); });
+  T("calc.font-size-rem", function () { return Math.abs(parseFloat(cs("fs-rem").fontSize) - parseFloat(cs("fs-one").fontSize) - 4) < 0.1 || cs("fs-rem").fontSize + " " + cs("fs-one").fontSize; });
+  T("calc.font-size-pct-parent", function () { var s = getComputedStyle(document.querySelector("#fs-pct span")).fontSize; return s === "13px" || s; });
+  T("calc.font-size-clamp", function () { var w = Math.min(12, Math.max(10, innerWidth / 100)); return Math.abs(parseFloat(cs("fs-clamp").fontSize) - w) < 0.6 || cs("fs-clamp").fontSize + " not " + w; });
+  T("calc.font-size-vw", function () { var w = 10 + parseFloat(cs("fs-vw1").fontSize); return Math.abs(parseFloat(cs("fs-mixed").fontSize) - w) < 0.6 || cs("fs-mixed").fontSize + " not " + w; });
+  T("calc.flex", function () {
+    var f = document.getElementById("flex"), out = [];
+    for (var i = 0; i < 4; i++) { var b = f.children[i].getBoundingClientRect(); out.push(Math.round(b.left - wrap) + ":" + Math.round(b.width)); }
+    var g = r("em1").width + 4, w = 100 - 18, want = [0, 1, 2, 3].map(function (i) { return Math.round(i * (w + g)) + ":" + w; }).join(" ");
+    return out.join(" ") === want || out.join(" ") + " not " + want;
+  });
+  T("calc.invalid-dropped", function () { return wantw("bad", 77); });
+  T("calc.number-length-dropped", function () { return wantw("bad2", 78); });
+}
+</script>
+</body></html>

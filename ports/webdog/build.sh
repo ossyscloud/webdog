@@ -1,0 +1,671 @@
+#!/usr/bin/env bash
+# WebDog, OSSys's web browser: NetSurf 3.11 (GPL-2.0-only; its libraries MIT) with our changes, as
+# /apps/Internet/!WebDog: the program is the application's !RunImage, with its resources beside it. It ships
+# under a name of its own because it has changed a great deal and nothing of it goes upstream, so that nobody
+# takes it for NetSurf as its developers release it (or reports its faults to them); inside, it is NetSurf, and
+# NetSurf's names inside it (its sources' identifiers and files, its build options, its libraries) stay, while
+# what a user or a developer of OSSys meets is WebDog's: this recipe (components/webdog/ports/webdog), ~/.webdog (Choices,
+# Cookies), WEBDOG_LOG, WEBDOG_DOWNLOADS, WEBDOG_TITLE, /tmp/webdog-fonts. A separate program, shipped with its
+# licence and those of the libraries in it in /usr/share/doc/webdog, with SOURCE there naming exactly what it was
+# built from (the release tarball by URL and SHA-256, and our changes, copies of which are beside it) and CHANGES
+# the files our changes touch (GPL-2.0 section 2a). Its version is webdog_version below; it is in the About page
+# (about:credits) and in the User-Agent, which keeps NetSurf's own token so that sites that look for it serve
+# the same pages: "Mozilla/5.0 (<system>) NetSurf/3.11 WebDog/<version>".
+#
+# The front end is NetSurf's own framebuffer front end (TARGET=framebuffer: its toolkit, fbtk, draws the
+# toolbar, the address bar, the scroll bars and the status line into a framebuffer), on libnsfb's "sdl"
+# surface. That surface is written for SDL 1.2; ours, nsfb-sdl2.c (written for OSSys after it; MIT), is SDL 2
+# (toolchains/ports/sdl2: a pixel surface in a desktop window and raw input; no X server, and the window opens
+# with its first frame). Our changes to the front end (patches/framebuffer-ossys.patch): the pointer is the
+# desktop's own, in NetSurf's shapes; the clipboard is the desktop's; downloads are saved (the front end had
+# none) in $WEBDOG_DOWNLOADS, else $HOME; what it says goes to the file $WEBDOG_LOG names, and $WEBDOG_TITLE
+# titles its window. The address bar (fbtk's writable text, patches/framebuffer-urlbar.patch) has a selection:
+# a double or triple click or Ctrl-A selects the whole address, drawn in the theme's highlight colours (the Wimp's
+# read-only options theme.highlight-bg and theme.highlight-text, CSS's computed rgb() or rgba(), read when a selection
+# is first drawn and again after the window has taken the keyboard; without the text colour black or white by
+# contrast; without the background colour light blue, as before); typing or Ctrl-V replaces
+# it, Backspace or Delete clears it, Ctrl-C and Ctrl-X put it on the desktop's clipboard; a single click places
+# the caret, as before. Keys that are not printable (Tab, Escape) no longer put a stray byte in it.
+#
+# Fetching: libcurl (curl 8.23.0, as toolchains/ports/curl configures it, but over the threaded OpenSSL, so
+# that NetSurf can show a page's certificates: built here, threaded, into this recipe's own prefix), the file:
+# and data: schemes NetSurf's own. https needs the relay helper (ossys-netd), as for every TLS client in OSSys.
+# JavaScript: QuickJS-ng 0.18.0 (ES2023 and more; libs.sh's ns_quickjs, the release /bin/qjs is built from) in
+# place of the Duktape 2 (ES5) NetSurf bundles. NetSurf's bindings (the .bnd files, and what nsgenbind generates
+# from them and the WebIDL) are written against Duktape's C API; they are kept as they are, and quickjs/
+# duk_quickjs.c gives them that part of Duktape's API over QuickJS (a value stack per page, Duktape's hidden
+# names as symbols, its errors by longjmp to the call that protects them). The switch is NetSurf's own kind,
+# NETSURF_USE_QUICKJS (patches/quickjs.patch), with NETSURF_USE_DUKTAPE still building the Duktape original.
+# What the bindings lack and pages expect (events with capture and bubbling, querySelector, dataset, style,
+# XMLHttpRequest and fetch, localStorage, the history API, timers' relatives, URL...) is quickjs/ossys.js, over
+# a few native helpers (quickjs/ossys_native.c: requests through NetSurf's own fetchers, storage kept for the
+# session); ossys.js goes into the program as bytecode, made by qjsc of the same release, which each page reads
+# instead of compiling the source. And what scripts change after a page was laid out now shows:
+# patches/dom-changes.patch builds the box tree again from the DOM when it changes (carrying a page's iframes,
+# with their contents and state, over to the new tree by their elements, so they are never loaded again for it;
+# a frameset document's frames likewise, matched to the frameset made anew, so a changed src, rows or cols, or a
+# frame added or removed, shows; a picture that arrives for the new tree while it is being built is given no place,
+# nor drawn, until the tree is complete and laid out, as its boxes have none yet), and fires DOMContentLoaded;
+# patches/webwhatchanged.patch (with css/restyle.c and .h copied into content/handlers/html) builds again only the
+# part of the box tree a change touches where that can be told apart from the rest (an element's own boxes and what
+# is under them, put in place of the old ones; the page laid out again, and only where the part was and is drawn
+# again when nothing else moved), and the whole tree otherwise, with patches/libcss-webwhatchanged.patch, by which
+# libcss says what its selectors with "+", "~" and :has() test;
+# patches/libdom-class-cache.patch makes libdom's element class cache follow a changed class attribute, and
+# patches/libdom-event-dispatch.patch calls a target's own listeners once (not again in the capture and bubbling
+# phases) and keeps an event that
+# does not bubble from the target's ancestors. Module scripts run (patches/scripts-modules.patch, and in ossys_native.c the
+# module loader: graphs fetched whole through NetSurf's fetchers, each module compiled once and evaluated once,
+# import(), import maps, and JSON and CSS modules: import ... with { type: "json" } gives the value the JSON holds,
+# with { type: "css" } a CSSStyleSheet, each known by its URL and its type); nomodule scripts do not; document.currentScript is exact; script elements hear load
+# and error; scripts made by scripts never hold the parser up, and run in order when their async was set false.
+# Scripts can ask where things are (patches/scripts-geometry.patch: the layout brought up to date at once when
+# the DOM changed; getBoundingClientRect, offset*, client*, scroll*, the window's size and scroll,
+# getComputedStyle from libcss's computed values and the boxes' used ones). Custom elements and shadow trees
+# (patches/webcomponents.patch, with shadow/shadow.c and .h copied into content/handlers/html, and in ossys.js
+# and ossys_native.c customElements and attachShadow): elements of a defined name upgraded however they were
+# made, with their callbacks; a shadow tree shown in place of its host's children, slots showing what is
+# assigned to them, styled by its own style elements and :host; patches/libcss-defined.patch gives libcss
+# :defined, and patches/libdom-parser-names.patch keeps the attributes HTML's parser makes whose names are not XML
+# names (as browsers do: Lit's templates are full of them). CSS (patches/libcss-webcss.patch in libcss, and
+# patches/webcss.patch with css/gradient.c and .h copied into content/handlers/html): custom properties and
+# var() (cascaded and inherited; a declaration with var() resolved once the element's are known, a cycle
+# invalid), linear and radial gradients and their repeating forms as backgrounds (kept by libcss as text in a
+# form of our own where an image's URL would be, drawn by NetSurf), row-gap and gap, flexbox's gaps,
+# justify-content and align-content, position: sticky (moved with the window's scroll as it is drawn; as the
+# page scrolls, what was drawn is moved and only where the sticky boxes were and what comes into view is drawn
+# again), :is(), :where(), :not() with lists and :has(), calc(), min(), max() and clamp() (folded when parsed
+# where their terms come to one unit; otherwise kept by libcss as a small program, css/calc.c in its tree,
+# worked out at layout against what a percentage is of: widths, heights and their limits, margins, padding,
+# offsets, flex bases, gaps, text-indent, font-size), aspect-ratio, object-fit, transform and transform-origin
+# (2D: translate, scale, rotate, skew, matrix; css/transform.c and .h: a translation or an even scale drawn by
+# NetSurf as it draws, anything else drawn twice into a picture of its own and drawn through the matrix by the
+# framebuffer front end; what is under the pointer found through the inverse; geometry and getComputedStyle
+# take it in), and web fonts (css/webfont.c and .h: @font-face's fonts fetched when text in their family is
+# first laid out, TrueType, OpenType, WOFF and WOFF2, with font-display's periods, weights as ranges and
+# unicode-range choosing a face for Latin text; a character a font lacks drawn in the fallback). libcss's vh and
+# vw were the wrong way round, and its flex shorthand took "flex: 0 0 50%" as invalid: both put right. CSS Grid
+# (patches/libcss-webgrid.patch in libcss: grid-template-columns, -rows and -areas, grid-auto-*, the lines an
+# item is placed by, justify-items and justify-self, their shorthands, kept as text in a form of libcss's own; and
+# patches/webgrid.patch with css/layout_grid.c and .h copied into content/handlers/html/: a grid container is a
+# box of the flex container's type, which layout_flex() hands to layout_grid(): placement by lines, names, spans,
+# areas and auto-placement, and the track sizing algorithm with fr, minmax(), repeat() and auto-fill/auto-fit). Style
+# sheets that change after the page was laid out (patches/webstyles.patch): a style element rewritten, a sheet
+# added or a style or link element removed by a script makes a new selection context, the old let go before the
+# sheets it holds are, and the box tree is built again (upstream ignored such changes and freed the old sheet
+# while the context still held it). Transitions and animations (patches/libcss-webtransitions.patch in libcss:
+# transition-* and animation-* and their shorthands kept as text in a form of libcss's own, @keyframes and
+# @-webkit-keyframes kept by the sheet as text, the (prefers-reduced-motion) media feature, and a computed style
+# of the caller's own to set animated values in; patches/webtransitions.patch with css/anim.c and .h copied into
+# content/handlers/html/): when a box tree is built, a property that changed where transition-* says so starts a
+# transition and an animation-name naming a @keyframes rule an animation; while any runs, NetSurf's scheduler
+# calls a tick about sixty times a second (never when nothing runs), which gives the element's boxes a style of
+# their own with the values of the moment and redraws only the element's area (colours, opacity, transform,
+# visibility) or lays the page out again (lengths); their events reach scripts. Opacity is drawn (it was
+# ignored): a box drawn as a picture of its own, as a transform is, mixed with what is under it. The windows of
+# frames: every page is a context of its own in one QuickJS runtime (duk_quickjs.c), so that a frame's window
+# of the page's origin is given out as itself (contentWindow, contentDocument, parent, top, frames,
+# frameElement), one of another origin as a stand-in that can only be posted messages and navigated
+# (ossys_native.c, ossys.js), and postMessage carries messages between them. Requests (patches/
+# webrequests.patch: the curl fetcher takes the method from an X-NetSurf-Method header it does not send): any
+# method, and a request to another origin that is not a simple one preflighted with OPTIONS (ossys_native.c).
+# The user's input (patches/webuserinput.patch, with input/webinput.c and .h copied into content/handlers/html/):
+# pointer, mouse, keyboard, input, change and focus events with what browsers give them, a default prevented
+# honoured; a text field keeps the keyboard when the box tree is built again; and a text field's value
+# attribute, which NetSurf sets as it makes the field, no longer has the tree built again and again. Images:
+# PNG, JPEG (IJG libjpeg 10, threaded, built here), GIF, BMP/ICO, SVG (libsvgtiny), RISC OS sprites. SVG is drawn
+# (patches/webdrawing.patch: the framebuffer front end drew no paths at all, so no SVG ever showed): each path's
+# curves flattened, filled by the nonzero or even-odd rule and stroked with smoothed edges, from <img>, CSS
+# backgrounds and data: URLs alike; colours with an alpha between none and all (rgba(0,0,0,.06)) are mixed with
+# what is under them in fills, outlines, lines and text, where libnsfb drew them opaque; and a picture's
+# shapes are no longer drawn once more at each reformat (svg.c parsed again into the same diagram).
+# patches/libsvgtiny-paint.patch gives libsvgtiny fill-rule, stroke-linecap, fill-opacity, stroke-opacity,
+# opacity, color and currentColor, rgba() and #rrggbbaa, unrounded stroke widths, preserveAspectRatio's
+# "none", and leaves out what has a mask, a clipping path or a filter, which it cannot draw. Inline SVG
+# (patches/webpages.patch): an svg element with a size, from its attributes or CSS, is written out as a document
+# of its own (its color for currentColor) and drawn as an img of it would be; one with no size stays undrawn.
+# The same patch has a block picture's width worked out from its CSS height and its proportions when its width
+# is auto (an SVG 1155 wide shown 16 high made its container that wide), and the fetches of a box tree let go
+# when it is built again no longer counted (a page stayed "Fetching" for ever). At-rules and selectors
+# (patches/libcss-webxrules.patch): @layer (its rules as if it were not there, in their order), @supports
+# (declarations held to what libcss reads, not, and, or, selector()), @property (its initial value, given to
+# every element when it is not inherited, outranked by any declaration), @media and these inside one another,
+# inset and its logical forms, and pseudo-classes and -elements browsers know that never match here (:host,
+# :focus-visible, ::backdrop, ::placeholder...) no longer making a whole rule invalid. Fonts:
+# FreeType (built here again, as toolchains/ports/sjlj-libs builds it but with Brotli 1.1.0's decoder, MIT, for
+# WOFF2), with the DejaVu fonts in /usr/share/fonts/dejavu and the four faces the image lacks (serif and
+# oblique) in the application's Fonts directory. Loaders of chunks (webpack's, Vite's, Next.js's Turbopack)
+# work: a link element hears load or error once its style sheet came or failed, and an element's onerror is a
+# handler like its onload (patches/websubresources.patch); text that is not ASCII reaches scripts whole
+# (patches/webstrings.patch: the bindings gave a string's length in characters where its length in bytes was
+# meant, cutting it short, and nsgenbind's generated getters did the same, changed below); streams, a decoder
+# that keeps a character cut between pieces, location's parts with their punctuation, an input's type and
+# relList are ossys.js's. Pages' (prefers-reduced-motion) and matchMedia follow the desktop's reduced-motion
+# setting (patches/webxmotion.patch: the front end reads the Wimp's read-only option system.reduced-motion at the
+# start and whenever its window takes the keyboard, which nsfb-sdl2.c counts; on a change every document's
+# styles are selected again and matchMedia's lists hear "change"); NetSurf's option prefers_reduced_motion
+# still reduces it whatever the desktop says.
+#
+# Intl (intl/: intl.c, intl_zone.cc and intl.js, OSSys's own): ECMAScript's Intl on ICU 79.1 (toolchains/ports/icu,
+# threaded; Unicode licence), whose code is linked in and whose data is a file of its own, Resources/icudt79l.dat,
+# made here from ICU's data sources by ICU's own tools (the build machine's, from that recipe) with the filter
+# intl/icu-filter.json: fifteen languages (en, de, fr, es, it, nl, pt, pl, ru, sv, ja, zh, ko, tr, ar), collation
+# with the root order and the tailorings of all but Chinese, Japanese and Korean (which sort in the root order),
+# no dictionaries for word breaking, line breaking, transliteration, character names, spelled-out numbers, or
+# the names of languages and regions. The program carries ICU's stub of its data (stubdata.cpp), so nothing of
+# the data is in it: the file is read when a page first uses Intl. intl.js (bytecode, by the same qjsc as
+# ossys.js) is the whole of Intl's interface, run on a page only when the page first uses Intl; intl.c its
+# natives, and the stand-ins put on every page (an accessor named Intl, and Date's, Number's, BigInt's, String's
+# and Array's locale methods), which run it. The default time zone is TZ's POSIX rule as such (intl_zone.cc),
+# named after the first zone of OSSys's own table with that rule (packages/desktop/src/zones.ts, made into
+# intl-zones.h here); the default locale is LC_ALL's or LANG's, else en-US.
+#
+# Threads (-pthread), as SDL has them. setjmp and longjmp (the bindings' errors, in duk_quickjs.c, and libpng's
+# and libjpeg's in NetSurf's image handlers) are WebAssembly exceptions (ossys-cc -ossys-sjlj, with the libpng and FreeType of
+# toolchains/ports/sjlj-libs): no Asyncify. NetSurf never forks.
+source "${OSSYS_ROOT:?the base checkout: pnpm ports sets it}/toolchains/ports/lib.sh"
+here="$(port webdog)"
+source "$here/libs.sh"
+"$(port sdl2)/build.sh"
+"$(port sjlj-libs)/build.sh"
+OSSYS_PORT_THREADS=1 "$(port zlib)/build.sh"
+OSSYS_PORT_THREADS=1 "$(port openssl)/build.sh"
+"$(port curl)/build.sh" # (for its CA bundle in the image)
+"$(port icu)/build.sh"
+
+webdog_version=1.0
+app="$out/apps/Internet/!WebDog"
+doc="$out/usr/share/doc/webdog"
+# (What was staged, and built, under NetSurf's own name before the program and this recipe were called WebDog.)
+rm -rf "$out/apps/Internet/!NetSurf" "$out/usr/share/doc/netsurf" "$ports/netsurf-build" "$ports/.netsurf.built" \
+  "$ports/netsurf-src/netsurf-all-netsurf" "$ports/netsurf-src/quickjs-$(printf %s "$ports/netsurf-build/deps" | sha256sum | cut -c1-8)" \
+  "$ports/netsurf-src/expat-$(printf %s "$ports/netsurf-build/deps" | sha256sum | cut -c1-8)"
+sjlj_c="$repo/toolchains/musl/dl/sjlj.c"
+dev="$ports/dev-threads" sjlj_dev="$ports/dev-threads-sjlj"
+# Its waits can be frozen for a suspended session: the program is linked keeping its
+# function names ($ports/webdog-build/webdog), and packages/cli/src/freeze-build.ts makes !RunImage of it with the
+# wait-path list webdog.freeze beside this file (ossys-cc gives no list to a program with threads or -ossys-sjlj). The
+# list is recorded again with packages/cli/src/freeze-list.ts on the linked program, as its header says; no rebuild.
+finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
+up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/resources/* "$sjlj_c" \
+  "$repo/.cache/sysroot-threads/.built-from" "$dev/lib/libSDL2.a" "$sjlj_dev/lib/libpng16.a" "$sjlj_dev/lib/libfreetype.a" \
+  "$ports/.openssl-threads.built" "$here"/intl/* "$dev/lib/libicuuc.a" "$dev/lib/libicui18n.a" "$repo/packages/desktop/src/zones.ts" \
+  && [ -x "$app/!RunImage" ] && [ -f "$app/Resources/icudt79l.dat" ] && [ -f "$ports/webdog-build/webdog" ] && { finish; exit 0; }
+
+ns_host_tools
+work="$ports/webdog-build"
+deps="$work/deps"
+rm -rf "$work" && mkdir -p "$deps/lib/pkgconfig" "$deps/include" "$work/pc"
+export OSSYS_CC_THREADS=1
+
+# curl, threaded, over the threaded OpenSSL and zlib (toolchains/ports/curl's configuration otherwise, less
+# its timeout of name lookups by alarm and sigsetjmp, which -ossys-sjlj cannot have: OSSys's lookups are the Net
+# module's, through /etc/resolv.conf, and not left hanging).
+cs="$(ns_unpack https://curl.se/download/curl-8.23.0.tar.gz e3de77cfa6367083c776a26647fc9f633b538c06c3baa73d931a252ac8f72b49 curl-threads)"
+# (And toolchains/ports/curl's one change, to a message: a TLS connection refused for want of the relay helper
+# says so, which NetSurf shows on its error page.)
+python3 -I - "$cs/lib/cf-socket.c" <<'PATCH'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+old = """      failf(data, "Recv failure: %s",
+            curlx_strerror(sockerr, buffer, sizeof(buffer)));"""
+new = """      failf(data, "Recv failure: %s%s",
+            curlx_strerror(sockerr, buffer, sizeof(buffer)),
+            sockerr == EOPNOTSUPP ? " (OSSys: this connection needs the ossys-netd helper;"
+                                    " see Configure > Network, or run netstatus)" : "");"""
+assert s.count(old) == 1
+open(p, "w").write(s.replace(old, new))
+PATCH
+(cd "$cs" && quietly configure.log env ac_cv_header_sys_eventfd_h=no ac_cv_func_eventfd=no ac_cv_func_memset_explicit=no ./configure "${host_args[@]}" \
+  --prefix="$deps" --enable-static --disable-shared --disable-docs --disable-manual \
+  --with-openssl="$dev" --with-zlib="$dev" \
+  --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt --without-ca-path --without-ca-fallback \
+  --disable-ftp --disable-ldap --disable-ldaps --disable-rtsp --disable-dict --disable-telnet \
+  --disable-tftp --disable-pop3 --disable-imap --disable-smtp --disable-gopher --disable-mqtt \
+  --disable-ipfs --disable-websockets --disable-ntlm --disable-kerberos-auth --disable-negotiate-auth \
+  --disable-unix-sockets --disable-doh --disable-threaded-resolver --disable-ares --disable-sspi \
+  --without-libpsl --without-libidn2 --without-brotli --without-zstd --without-nghttp2 \
+  --without-ngtcp2 --without-nghttp3 --without-quiche --without-libssh2 --without-libssh \
+  --without-libgsasl --without-zsh-functions-dir --without-fish-functions-dir \
+  CFLAGS="-O2 -pthread" CPPFLAGS="-I$dev/include" LDFLAGS="-L$dev/lib -pthread" LIBS="-lcrypto -lz" \
+  && { grep -q '^#define HAVE_SIGSETJMP 1' lib/curl_config.h || { echo "port: webdog: curl's configure is not as expected" >&2; exit 1; }; } \
+  && sed -i 's|^#define HAVE_SIGSETJMP 1|/* (not with -ossys-sjlj: sigsetjmp is not lowered) */|' lib/curl_config.h \
+  && quietly build.log nice make -j"$(nproc)" -C lib && quietly install.log make -C lib install \
+  && make -s -C include install >/dev/null && install -m 644 libcurl.pc "$deps/lib/pkgconfig/") || exit 1
+
+# libjpeg 10, threaded (toolchains/ports/libjpeg's configuration otherwise).
+js="$(ns_unpack https://www.ijg.org/files/jpegsrc.v10.tar.gz 8b9eaa13242690ebd03e1728ab1edf97a81a78ed6e83624d493655f31ac95ab5 jpeg-threads)"
+(cd "$js" && quietly configure.log ./configure "${host_args[@]}" --prefix="$deps" --enable-static --disable-shared CFLAGS="-O2 -pthread" \
+  && quietly build.log nice make -j4 libjpeg.la) || exit 1
+install -m 644 "$js/.libs/libjpeg.a" "$deps/lib/libjpeg.a"
+install -m 644 -t "$deps/include" "$js"/jpeglib.h "$js"/jconfig.h "$js"/jmorecfg.h "$js"/jerror.h
+
+# Brotli 1.1.0's decoder (MIT), for WOFF2 web fonts: the common and decoder sources only, as libbrotlidec.a
+# and libbrotlicommon.a. And FreeType 2.15.0 again, as toolchains/ports/sjlj-libs builds it (threaded, -ossys-sjlj,
+# over the threaded zlib and that recipe's libpng) but with Brotli, so that it reads WOFF2 as well as WOFF.
+bs="$(ns_unpack https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff brotli)"
+(cd "$bs/c" && mkdir -p obj && for f in common/*.c dec/*.c; do
+   "$CC" -O2 -pthread -ossys-sjlj -Iinclude -c "$f" -o "obj/$(basename "$(dirname "$f")")_$(basename "$f" .c).o" || exit 1
+ done && "$AR" rcs "$deps/lib/libbrotlicommon.a" obj/common_*.o && "$AR" rcs "$deps/lib/libbrotlidec.a" obj/dec_*.o \
+ && mkdir -p "$deps/include/brotli" && install -m 644 include/brotli/*.h "$deps/include/brotli/") || exit 1
+fts="$(ns_unpack https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.gz 9186627467a616d9a9e3e574748ac0c45fa77398e6364edef3041a8ba8d92f64 freetype-brotli)"
+(cd "$fts" && CC_BUILD=gcc quietly configure.log ./configure "${host_args[@]}" --prefix="$deps" --enable-static --disable-shared \
+    --with-zlib=yes --with-png=yes --without-bzip2 --with-brotli=yes --without-harfbuzz --without-librsvg \
+    ZLIB_CFLAGS="-I$dev/include" ZLIB_LIBS="-L$dev/lib -lz" LIBPNG_CFLAGS="-I$sjlj_dev/include" LIBPNG_LIBS="-L$sjlj_dev/lib -L$dev/lib -lpng16 -lz" \
+    BROTLI_CFLAGS="-I$deps/include" BROTLI_LIBS="-L$deps/lib -lbrotlidec -lbrotlicommon" CFLAGS="-O2 -pthread -ossys-sjlj" \
+  && { grep -q "^#define FT_CONFIG_OPTION_USE_BROTLI" builds/unix/ftoption.h || { echo "port: webdog: FreeType's configure left out Brotli" >&2; exit 1; }; } \
+  && quietly build.log nice make -j"$(nproc)" && quietly install.log make install \
+  && rm -f "$deps/lib/pkgconfig/freetype2.pc") || exit 1
+
+# What pkg-config finds for NetSurf: these, the libraries built here, and nothing of the build machine's.
+pc() { printf 'prefix=%s\nName: %s\nDescription: %s\nVersion: %s\nLibs: %s\nCflags: %s\n' "$2" "$1" "$1" "$3" "$4" "$5" > "$work/pc/$1.pc"; }
+pc sdl "$dev" 2.32.10 "-L$dev/lib -lSDL2 -lm" "-I$dev/include/SDL2 -D_REENTRANT"
+pc zlib "$dev" 1.4 "-L$dev/lib -lz" "-I$dev/include"
+pc openssl "$dev" 3.5.9 "-L$dev/lib -lssl -lcrypto" "-I$dev/include"
+pc libpng "$sjlj_dev" 1.6.59 "-L$sjlj_dev/lib -lpng16 -L$dev/lib -lz" "-I$sjlj_dev/include"
+pc freetype2 "$deps" 26.4.20 "-L$deps/lib -lfreetype -lbrotlidec -lbrotlicommon -L$sjlj_dev/lib -lpng16 -L$dev/lib -lz" "-I$deps/include/freetype2"
+cat > "$work/pkg-config" <<EOT
+#!/bin/sh
+PKG_CONFIG_LIBDIR='$deps/lib/pkgconfig:$work/pc' PKG_CONFIG_PATH= exec /usr/bin/pkg-config "\$@"
+EOT
+chmod +x "$work/pkg-config"
+
+# The NetSurf libraries (libs.sh), libnsfb with our SDL 2 surface, and nsgenbind for the build machine.
+src="$(ns_source webdog)"
+cp "$here/nsfb-sdl2.c" "$src/libnsfb/src/surface/sdl.c"
+cp "$work/pc/sdl.pc" "$deps/lib/pkgconfig/sdl.pc"
+(cd "$src/libdom" && for f in "$here"/patches/libdom-*.patch; do patch -p1 -s < "$f" || exit 1; done) || exit 1
+(cd "$src/libcss" && for f in "$here"/patches/libcss-*.patch; do patch -p1 -s < "$f" || exit 1; done) || exit 1
+(cd "$src/libsvgtiny" && for f in "$here"/patches/libsvgtiny-*.patch; do patch -p1 -s < "$f" || exit 1; done) || exit 1
+ns_libs "$src" "$deps" "-pthread" libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif \
+  libnsutils libutf8proc libnspsl libsvgtiny librosprite libnsfb
+grep -q 'SDL_GetWindowSurface' "$src/libnsfb/src/surface/sdl.c" && "$WASI_SDK_PATH/bin/llvm-nm" "$deps/lib/libnsfb.a" | grep sdl_register_surface >/dev/null \
+  || { echo "port: webdog: libnsfb was built without its SDL surface" >&2; exit 1; }
+# (NetSurf links libnsfb whole, for its surfaces' constructors: SDL is named apart, below, not pulled in whole with it.)
+sed -i 's/^Requires: sdl$/Requires.private: sdl/' "$deps/lib/pkgconfig/libnsfb.pc"
+# QuickJS-ng, threaded, as a library (libqjs.a, quickjs.h).
+qsrc="$(ns_quickjs "$deps" "-pthread -DNDEBUG")" || exit 1
+# Its qjsc for the build machine (one for each release): ossys.js goes into the program as bytecode, which each
+# page reads instead of compiling the source (patches/quickjs.patch).
+qjsc="$ns_host/bin/qjsc-$(basename "$ns_qjs_url" .tar.gz)"
+[ -x "$qjsc" ] || (cd "$qsrc" && mkdir -p "$ns_host/bin" && quietly "$work/qjsc.log" gcc -O2 -w -D_GNU_SOURCE -DQJS_BUILD_LIBC \
+  -o "$qjsc" qjsc.c quickjs.c dtoa.c libregexp.c libunicode.c quickjs-libc.c -lm -lpthread -ldl) || exit 1
+# (nsgenbind's generated getters gave a string's length in characters as its length in bytes: text that is not
+# ASCII was cut short.)
+sed -i 's|"\\t\\t\\tdom_string_length(str));\\n"|"\\t\\t\\tdom_string_byte_length(str));\\n"|' "$src/nsgenbind/src/duk-libdom-generated.c"
+grep -q 'dom_string_byte_length(str)' "$src/nsgenbind/src/duk-libdom-generated.c" || { echo "port: webdog: nsgenbind's string lengths were not set" >&2; exit 1; }
+(cd "$src/nsgenbind" && quietly build.log make install CC=gcc PREFIX="$ns_host" NSSHARED="$src/buildsystem" Q= VARIANT=release) || exit 1
+
+# Intl: ICU's data for it, as a file (the tools of toolchains/ports/icu's build-machine ICU, over the data sources
+# that recipe unpacked), and intl.c, intl_zone.cc and ICU's stub data compiled, linked into the program below.
+icusrc="$ports/icu4c-79.1-sources/source" icuhost="$ports/icu-host"
+iw="$work/intl"
+mkdir -p "$iw/out" "$iw/tmp"
+[ -f "$icusrc/data/locales/root.txt" ] && [ -x "$icuhost/bin/pkgdata" ] || { echo "port: webdog: ICU's data sources or tools are missing (toolchains/ports/icu)" >&2; exit 1; }
+(cd "$icusrc/python" && LD_LIBRARY_PATH="$icuhost/lib" quietly "$work/icu-data.log" python3 -m icutools.databuilder --mode unix-exec \
+  --src_dir "$icusrc/data" --filter_file "$here/intl/icu-filter.json" --out_dir "$iw/out" --tmp_dir "$iw/tmp" --tool_dir "$icuhost/bin") || exit 1
+(cd "$iw" && LD_LIBRARY_PATH="$icuhost/lib" quietly "$work/icu-pkgdata.log" "$icuhost/bin/pkgdata" -m common -p icudt79l -c \
+  -O "$icuhost/data/icupkg.inc" -s "$iw/out" -d "$iw/tmp" "$iw/tmp/icudata.lst") || exit 1
+[ -f "$iw/tmp/icudt79l.dat" ] || { echo "port: webdog: ICU's data file was not made" >&2; exit 1; }
+node --input-type=module -e '
+const { ZONES } = await import(process.argv[1]);
+const rows = Object.entries(ZONES).map(([name, rule]) => `\t{ ${JSON.stringify(rule)}, ${JSON.stringify(name)} },`);
+console.log("/* Made by components/webdog/ports/webdog/build.sh from packages/desktop/src/zones.ts: a rule, then its zone. */");
+console.log(`static const struct { const char *rule; const char *name; } intl_zones[] = {\n${rows.join("\n")}\n};`);
+' "$repo/packages/desktop/src/zones.ts" > "$iw/intl-zones.h" || exit 1
+"$qjsc" -C -s -n intl.js -N intl_js -o "$iw/intl.js.inc" "$here/intl/intl.js" || exit 1
+"$CC" -O2 -pthread -ossys-sjlj -Wall -Werror -I"$deps/include" -I"$dev/include" -I"$iw" -c "$here/intl/intl.c" -o "$iw/intl.o" || exit 1
+"$repo/toolchains/musl/ossys-c++" -O2 -pthread -Wall -Werror -I"$dev/include" -c "$here/intl/intl_zone.cc" -o "$iw/intl_zone.o" || exit 1
+"$repo/toolchains/musl/ossys-c++" -O2 -pthread -I"$icusrc/common" -c "$icusrc/stubdata/stubdata.cpp" -o "$iw/stubdata.o" || exit 1
+
+# NetSurf itself.
+cd "$src/netsurf"
+for f in "$here"/patches/*.patch; do
+  case "$f" in */libdom-*|*/libcss-*|*/libsvgtiny-*) continue ;; esac
+  patch -p1 -s < "$f" || exit 1
+done
+cp "$here"/quickjs/* content/handlers/javascript/duktape/
+cp "$here"/shadow/* content/handlers/html/
+cp "$here"/css/* content/handlers/html/
+cp "$here"/input/* content/handlers/html/
+# A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts
+# never finish holds the browser up for half as long.
+sed -i 's|^#define JS_EXEC_TIMEOUT_MS 10000 .*|#define JS_EXEC_TIMEOUT_MS 5000 /* 5 seconds (OSSys) */|' content/handlers/javascript/duktape/dukky.c
+grep -q 'JS_EXEC_TIMEOUT_MS 5000' content/handlers/javascript/duktape/dukky.c || { echo "port: webdog: the script timeout was not set" >&2; exit 1; }
+# Cookies are kept in ~/.webdog, where its Choices are looked for (NETSURF_FB_RESPATH below), not ~/.netsurf.
+sed -i 's|"~/.netsurf/Cookies"|"~/.webdog/Cookies"|g' frontends/framebuffer/gui.c
+[ "$(grep -c '"~/.webdog/Cookies"' frontends/framebuffer/gui.c)" = 2 ] || { echo "port: webdog: the cookie file was not named" >&2; exit 1; }
+# The titles of the about: pages the user opens from the home page name WebDog.
+sed -i 's|List of NetSurf pages|List of WebDog pages|g' content/fetchers/about/about.c
+sed -i 's|NetSurf Browser Certificate Viewer|WebDog Certificate Viewer|' content/fetchers/about/certificate.c
+sed -i 's|NetSurf Browser Config|WebDog Config|g' content/fetchers/about/config.c
+[ "$(cat content/fetchers/about/about.c content/fetchers/about/certificate.c content/fetchers/about/config.c | grep -c WebDog)" = 5 ] \
+  || { echo "port: webdog: the about: pages' titles were not set" >&2; exit 1; }
+appdir='/apps/Internet/!WebDog'
+cat > Makefile.config <<EOT
+# Written by components/webdog/ports/webdog/build.sh.
+override NETSURF_FB_FRONTEND := sdl
+override NETSURF_FB_FONTLIB := freetype
+override NETSURF_USE_DUKTAPE := NO
+override NETSURF_USE_QUICKJS := YES
+override NETSURF_USE_CURL := YES
+override NETSURF_USE_OPENSSL := YES
+override NETSURF_USE_JPEG := YES
+override NETSURF_USE_PNG := YES
+override NETSURF_USE_NSSVG := YES
+override NETSURF_USE_ROSPRITE := YES
+override NETSURF_USE_WEBP := NO
+override NETSURF_USE_JPEGXL := NO
+override NETSURF_USE_VIDEO := NO
+override NETSURF_USE_HARU_PDF := NO
+override NETSURF_STRIP_BINARY := NO
+override NETSURF_HOMEPAGE := "file://$appdir/Resources/home.html"
+override NETSURF_FB_RESPATH := \$\${HOME}/.webdog/:\$\${APP}/Resources:$appdir/Resources
+override NETSURF_FB_FONTPATH := /usr/share/fonts/dejavu:\$\${APP}/Fonts:$appdir/Fonts
+override NETSURF_FB_FONT_SERIF := DejaVuSerif.ttf
+override NETSURF_FB_FONT_SERIF_BOLD := DejaVuSerif-Bold.ttf
+override NETSURF_FB_FONT_CURSIVE := DejaVuSans.ttf
+override NETSURF_FB_FONT_FANTASY := DejaVuSans.ttf
+override NETSURF_FRAMEBUFFER_RESOURCES := $appdir/Resources
+# The User-Agent: NetSurf's, with WebDog's token after it.
+override NETSURF_UA_FORMAT_STRING := "Mozilla/5.0 (%s) NetSurf/%d.%d WebDog/$webdog_version"
+EOT
+cat > "$work/cc" <<EOT
+#!/bin/sh
+exec $CC -pthread -ossys-sjlj "\$@"
+EOT
+chmod +x "$work/cc"
+# (CFLAGS and LDFLAGS from the environment, which NetSurf's Makefile adds to its own.)
+CFLAGS="-I$deps/include -I$repo/packages/c/include" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lSDL2 -licui18n -licuuc -lc++ -lc++abi" \
+quietly "$work/netsurf.log" nice make -j"$(nproc)" TARGET=framebuffer CC="$work/cc" BUILD_CC=gcc \
+  BUILD_CFLAGS="-O2 -w -I$ns_host/include" BUILD_LDFLAGS="-L$ns_host/lib" BUILD_LIBPNG_LDFLAGS="-lpng16 -lz -lm" \
+  PKG_CONFIG="$work/pkg-config" QJSC="$qjsc" Q= V=1
+[ -f nsfb ] || { echo "port: webdog: no program was made" >&2; exit 1; }
+
+# The application: the program, NetSurf's resources (Messages and its style sheets and pages), ours (the home
+# page and the Choices), and the fonts the image lacks.
+rm -rf "$app" && mkdir -p "$app/Resources" "$app/Fonts"
+cp nsfb "$work/webdog"
+finish
+res=frontends/framebuffer/res
+for f in adblock.css credits.html default.css internal.css licence.html netsurf.png quirks.css welcome.html favicon.png; do
+  install -m 644 "$(readlink -f "$res/$f")" "$app/Resources/$f"
+done
+install -m 644 "$(readlink -f "$res/en/Messages" 2>/dev/null || readlink -f "$res/Messages")" "$app/Resources/Messages"
+# What it says to the user in its own name (its error page, running out of memory, a certificate refused, an
+# option needing a restart) names WebDog; the Messages file is gzipped, a key:value a line.
+python3 -I - "$app/Resources/Messages" <<'MSG'
+import gzip, sys
+path = sys.argv[1]
+with open(path, "rb") as f:
+    data = f.read()
+packed = data[:2] == b"\x1f\x8b"
+lines = (gzip.decompress(data) if packed else data).split(b"\n")
+keys = {b"ErrorPage", b"NoMemory", b"URIError", b"SSLError", b"NeedRestart"}
+done = set()
+for i, line in enumerate(lines):
+    key, sep, value = line.partition(b":")
+    if sep and key in keys and b"NetSurf" in value:
+        lines[i] = key + b":" + value.replace(b"NetSurf", b"WebDog")
+        done.add(key)
+if done != keys:
+    sys.exit(f"port: webdog: Messages is not as expected (missing {sorted(keys - done)})")
+out = b"\n".join(lines)
+with open(path, "wb") as f:
+    f.write(gzip.compress(out, mtime=0) if packed else out)
+MSG
+# (A template's children are its content, never shown: ossys.js moves them out of the tree when a script asks for
+# them, and this keeps those no script asked for from being shown.)
+printf '\n/* OSSys */\ntemplate { display: none; }\n' >> "$app/Resources/default.css"
+install -m 644 -t "$app/Resources" "$here"/resources/*
+install -m 644 "$iw/tmp/icudt79l.dat" "$app/Resources/icudt79l.dat"
+sed -i "s|@WEBDOG_VERSION@|$webdog_version|g" "$app/Resources/home.html"
+# The About page (about:credits) says first what WebDog is, then gives NetSurf's own credits as they are.
+python3 -I - "$app/Resources/credits.html" "$webdog_version" "$ns_version" <<'PY'
+import sys
+path, version, ns = sys.argv[1:]
+with open(path, "rb") as f:
+    page = f.read()
+title, body = b"<title>NetSurf | About Credits</title>", b'<body class="ns-even-bg ns-even-fg ns-border">\n'
+if page.count(title) != 1 or page.count(body) != 1:
+    sys.exit("port: webdog: credits.html is not as expected")
+about = f"""
+<h1 class="ns-border">About WebDog</h1>
+
+<p>WebDog {version}, the web browser of OSSys.</p>
+
+<p>WebDog is based on NetSurf {ns}, (c) the NetSurf developers, GPL-2.0. It is NetSurf with OSSys's changes
+(JavaScript on QuickJS-ng, custom elements and shadow trees, CSS Grid, transforms, web fonts, transitions and
+animations, and more), which the NetSurf developers have neither made nor seen: please report WebDog's faults
+to OSSys, not to them.</p>
+
+<p>WebDog is free software: you can redistribute it and/or modify it under the terms of the GNU General
+Public License, version 2 (<a href="about:licence">the licence</a>). The licences of the libraries in it, the
+list of the files OSSys changed and where the complete source is are in
+<a href="file:///usr/share/doc/webdog/">/usr/share/doc/webdog</a>.</p>
+
+<p>The NetSurf developers' own credits follow.</p>
+""".encode()
+page = page.replace(title, b"<title>WebDog | About</title>").replace(body, body + about)
+with open(path, "wb") as f:
+    f.write(page)
+PY
+font="$ports/dejavu-fonts-ttf-2.37.tar.bz2"
+[ -f "$font" ] || curl -fsSL -o "$font" https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2
+echo "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7  $font" | sha256sum -c - >/dev/null
+python3 -I - "$font" "$app/Fonts" <<'PY'
+import sys, tarfile, os
+names = {"DejaVuSerif.ttf", "DejaVuSerif-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf", "LICENSE"}
+with tarfile.open(sys.argv[1]) as t:
+    for m in t.getmembers():
+        if os.path.basename(m.name) in names and m.isfile():
+            with open(os.path.join(sys.argv[2], os.path.basename(m.name)), "wb") as f:
+                f.write(t.extractfile(m).read())
+PY
+[ -f "$app/Fonts/DejaVuSerif.ttf" ] || { echo "port: webdog: the DejaVu fonts are not in the tarball as expected" >&2; exit 1; }
+
+# The licences, and where the source is.
+rm -rf "$doc" && mkdir -p "$doc/ossys" "$doc/libraries"
+install -m 644 COPYING "$doc/COPYING"
+install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/intl/* "$sjlj_c"
+for l in libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif libnsutils libutf8proc libnspsl \
+  libsvgtiny librosprite libnsfb; do
+  [ -f "$src/$l/COPYING" ] && install -m 644 "$src/$l/COPYING" "$doc/libraries/$l.COPYING"
+  [ -f "$src/$l/LICENSE.md" ] && install -m 644 "$src/$l/LICENSE.md" "$doc/libraries/$l.LICENSE.md"
+done
+install -m 644 "$deps/share/expat.COPYING" "$doc/libraries/expat.COPYING"
+install -m 644 "$cs/COPYING" "$doc/libraries/curl.COPYING"
+install -m 644 "$js/README" "$doc/libraries/libjpeg.README"
+install -m 644 "$qsrc/LICENSE" "$doc/libraries/quickjs-ng.LICENSE"
+install -m 644 "$bs/LICENSE" "$doc/libraries/brotli.LICENSE"
+install -m 644 "$fts/LICENSE.TXT" "$doc/libraries/freetype.LICENSE.TXT"
+install -m 644 "$fts/docs/FTL.TXT" "$doc/libraries/freetype.FTL.TXT"
+install -m 644 "$dev/share/doc/icu/LICENSE" "$doc/libraries/icu.LICENSE"
+install -m 644 "$ports/llvm-project-23.1.0.src/LICENSE.TXT" "$doc/libraries/libcxx.LICENSE.TXT"
+cat > "$doc/SOURCE" <<EOT
+WebDog $webdog_version, OSSys's web browser: /apps/Internet/!WebDog/!RunImage (NetSurf's framebuffer
+front end). WebDog is NetSurf $ns_version (https://www.netsurf-browser.org/, (c) the NetSurf developers)
+with the changes listed below, made for OSSys; the NetSurf developers have neither made nor seen them.
+CHANGES here lists every file they change.
+
+WebDog is free software under the GNU General Public License, version 2 (COPYING here), as NetSurf is;
+its libraries are under the MIT licence (libraries/). You may have the complete source of this program:
+
+  NetSurf's release:  $ns_url
+                      SHA-256 $ns_sha
+                      (the browser and its libraries, released together)
+  OSSys's changes:    ossys/framebuffer-ossys.patch (applied with patch -p1 in netsurf/): the
+                      desktop's pointer shapes and clipboard, downloads, a log file, and the
+                      console of pages' scripts written to it;
+                      ossys/framebuffer-urlbar.patch (in netsurf/): the address bar's
+                      text has a selection (a double or triple click or Ctrl-A selects
+                      it all; typing or Ctrl-V replaces it, Backspace or Delete clears
+                      it, Ctrl-C and Ctrl-X copy it to the desktop's clipboard), drawn
+                      in the desktop theme's highlight colours;
+                      ossys/quickjs.patch (in netsurf/): JavaScript on QuickJS-ng under the
+                      existing bindings (NETSURF_USE_QUICKJS), with the new files
+                      ossys/duk_quickjs.c and .h (Duktape's API on QuickJS), ossys/ossys.js and
+                      ossys/ossys_native.c and .h (what pages need that the bindings lack),
+                      copied into content/handlers/javascript/duktape/ (ossys.js goes into the
+                      program as bytecode, made by QuickJS-ng's own qjsc of the same release);
+                      ossys/dom-changes.patch (in netsurf/): the box tree built again when
+                      scripts change the DOM, a page's iframes and a frameset's frames
+                      kept across it, pictures arriving for the new tree while it is built
+                      given no place until it is laid out, and DOMContentLoaded fired;
+                      ossys/libdom-class-cache.patch (in libdom/): the class cache follows a
+                      changed class attribute;
+                      ossys/libdom-event-dispatch.patch (in libdom/): a target's listeners
+                      called once, and events that do not bubble kept from its ancestors;
+                      ossys/scripts-modules.patch (in netsurf/): module scripts (with the
+                      module loader in ossys_native.c), import maps, nomodule, load and error
+                      events at script elements, document.currentScript, the order of
+                      scripts made by scripts, DOMContentLoaded fired once (ossys/
+                      ossys_scripts.h is their interface);
+                      ossys/scripts-geometry.patch (in netsurf/): the layout brought up to
+                      date when a script asks where things are, and the window's scroll as
+                      a script set it;
+                      ossys/webcomponents.patch (in netsurf/): custom elements told of as they
+                      are put into the tree, taken out and changed, and shadow trees shown
+                      and styled (with the new files ossys/shadow.c and .h, copied into
+                      content/handlers/html/);
+                      ossys/libcss-defined.patch (in libcss/): the :defined pseudo-class;
+                      ossys/libdom-parser-names.patch (in libdom/): attributes the HTML
+                      parser makes kept whatever their names (as "@click");
+                      ossys/libcss-webcss.patch (in libcss/): custom properties and var(),
+                      gradients, row-gap and gap, :is(), :where(), :not() with lists,
+                      :has(), calc() and its relatives (with the new file src/select/
+                      calc.c for those of mixed units), aspect-ratio, object-fit,
+                      transform, transform-origin, font-display, unicode-range and
+                      weight ranges in @font-face, vh and vw, and the flex shorthand;
+                      ossys/libcss-webgrid.patch (in libcss/): CSS Grid's properties
+                      (grid-template-columns, -rows and -areas, grid-auto-columns,
+                      -rows and -flow, grid-row-start and the other lines,
+                      justify-items, justify-self, and the shorthands grid,
+                      grid-template, grid-area, grid-row, grid-column, place-items,
+                      place-self, place-content, grid-gap), start and end among
+                      align-* and justify-content's values, and the text values of
+                      transform and grid let go with their style;
+                      ossys/webcss.patch (in netsurf/): gradients drawn, flexbox's gaps,
+                      justify-content and align-content, position: sticky, :has()'s look
+                      at an element's descendants, calc() of mixed units at layout,
+                      aspect-ratio, object-fit, transforms (drawn, and what is under the
+                      pointer), and web fonts (with the new files ossys/gradient.c and
+                      .h, ossys/transform.c and .h and ossys/webfont.c and .h, copied
+                      into content/handlers/html/);
+                      ossys/webgrid.patch (in netsurf/): grid containers laid out (with
+                      the new files ossys/layout_grid.c and .h, copied into
+                      content/handlers/html/);
+                      ossys/webstrings.patch (in netsurf/): the bindings give scripts a
+                      string's length in bytes, not characters (text that is not ASCII was
+                      cut short), as nsgenbind's generated getters now do too (the recipe
+                      changes nsgenbind's src/duk-libdom-generated.c, a build tool);
+                      ossys/webstyles.patch (in netsurf/): style sheets changed, added or
+                      removed by scripts after the page was laid out take effect;
+                      ossys/websubresources.patch (in netsurf/): a link element hears load
+                      or error when its style sheet has come or failed, and an element's
+                      onerror is set and read as its other event handlers are;
+                      ossys/libcss-webtransitions.patch (in libcss/): transition-* and
+                      animation-* and their shorthands, @keyframes (and
+                      @-webkit-keyframes), the prefers-reduced-motion media feature,
+                      and styles of the caller's own for animated values;
+                      ossys/webtransitions.patch (in netsurf/): transitions and
+                      animations run (with the new files ossys/anim.c and .h, copied
+                      into content/handlers/html/), and opacity drawn;
+                      ossys/webrequests.patch (in netsurf/): the curl fetcher makes
+                      requests of any method (PUT, DELETE, PATCH, OPTIONS, HEAD), for
+                      scripts' requests and their CORS preflights;
+                      ossys/webwhatchanged.patch (in netsurf/): after a script changes the
+                      DOM, only the part of the box tree the change touches built again
+                      where it can be told apart (an element's boxes and what is under
+                      them), laid out with the page and drawn again where it was and is
+                      (with the new files ossys/restyle.c and .h, copied into
+                      content/handlers/html/); an empty text node no longer stops
+                      :empty from matching;
+                      ossys/libcss-webwhatchanged.patch (in libcss/): what selectors
+                      with a sibling combinator test before it, and what :has()'s
+                      selectors test, kept with each sheet and told to the program;
+                      ossys/webdrawing.patch (in netsurf/): paths drawn (SVG), filled and
+                      stroked with smoothed edges, colours with alpha mixed with what is
+                      under them, and an SVG's shapes drawn once at each reformat;
+                      ossys/libsvgtiny-paint.patch (in libsvgtiny/): fill-rule,
+                      stroke-linecap, the opacities, color and currentColor, colours with
+                      alpha, unrounded stroke widths, preserveAspectRatio, and what has a
+                      mask, a clipping path or a filter left out;
+                      ossys/webpages.patch (in netsurf/): inline SVG drawn as a picture of
+                      its own, a block picture's width from its height and proportions,
+                      and a page no longer "Fetching" for ever after its box tree was built
+                      again;
+                      ossys/libcss-webxrules.patch (in libcss/): @layer, @supports,
+                      @property, at-rules inside @media and one another, inset and its
+                      logical forms, and pseudo-classes and pseudo-elements that never
+                      match here kept from making a rule invalid;
+                      ossys/webuserinput.patch (in netsurf/): the user's pointer and
+                      keyboard as DOM events (MouseEvent, PointerEvent, KeyboardEvent,
+                      InputEvent, change, focus and blur; keyup from the front end),
+                      a script's preventDefault honoured, a text field keeping the
+                      keyboard when the box tree is built again, and a text field's
+                      value attribute no longer having it built again and again (with
+                      the new files ossys/webinput.c and .h, copied into
+                      content/handlers/html/);
+                      ossys/webxmotion.patch (in netsurf/): pages' prefers-reduced-motion
+                      follows the desktop's setting (read through OSSys's C bindings,
+                      packages/c, BSD-3-Clause, whose runtime is in SDL's library), at the
+                      start and whenever the window takes the keyboard, styles then
+                      selected again and matchMedia's lists told;
+                      ossys/intl.c, ossys/intl_zone.cc and ossys/intl.js, ECMAScript's Intl on
+                      ICU (new files, compiled and linked into it, intl.js as bytecode;
+                      ossys_native.c installs it), with ossys/icu-filter.json, the filter
+                      Resources/icudt79l.dat is made with from ICU's data sources;
+                      ossys/nsfb-sdl2.c, libnsfb's SDL surface rewritten for SDL 2 (it replaces
+                      libnsfb/src/surface/sdl.c); ossys/sjlj.c, setjmp and longjmp on WebAssembly
+                      exceptions, compiled and linked into it. All are copied here and are in
+                      OSSys's source tree: components/webdog/ports/webdog, with the recipe (build.sh,
+                      libs.sh), and sjlj.c in toolchains/musl/dl.
+  Linked in:          SDL 2 (toolchains/ports/sdl2, zlib licence), curl 8.23.0 (curl licence),
+                      OpenSSL 3.5.9 (Apache-2.0), libpng 1.6.59, zlib 1.4, FreeType 2.15.0 (FTL),
+                      IJG libjpeg 10, Expat 2.11.0 (MIT), QuickJS-ng 0.18.0 (MIT,
+                      $ns_qjs_url), Brotli 1.1.0's decoder (MIT,
+                      https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz),
+                      ICU 79.1 (Unicode licence, libraries/icu.LICENSE; its code, and its data
+                      as Resources/icudt79l.dat: https://github.com/unicode-org/icu/releases/
+                      download/release-79.1/icu4c-79.1-sources.tgz and icu4c-79.1-data.zip),
+                      and the C++ runtime ICU needs, LLVM 23.1.0's libc++ and libc++abi
+                      (Apache-2.0 WITH LLVM-exception, libraries/libcxx.LICENSE.TXT).
+                      This software is based in part on the work of the Independent JPEG Group.
+EOT
+# GPL-2.0 section 2a: which files were changed, by whom and when (each patch names its files; the files
+# copied in are new). The patches are against NetSurf 3.11 as released, and are themselves the notice.
+{
+  echo "WebDog $webdog_version: the files of NetSurf $ns_version that OSSys changed (GPL-2.0 section 2a)."
+  echo
+  echo "WebDog is a modified version of NetSurf $ns_version. Every change below was made for OSSys, in 2026"
+  echo "(the latest on 5 December 2026), and none is the NetSurf developers'. Each patch in ossys/ is against"
+  echo "the release tarball named in SOURCE, applied with patch -p1 in the directory named; it changes:"
+  for f in "$here"/patches/*.patch; do
+    case "$(basename "$f")" in libdom-*) d=libdom ;; libcss-*) d=libcss ;; libsvgtiny-*) d=libsvgtiny ;; *) d=netsurf ;; esac
+    echo
+    echo "  ossys/$(basename "$f") (in $d/):"
+    grep '^+++ ' "$f" | awk '{print $2}' | sed 's|^b/||' | sort -u | sed 's|^|    |'
+  done
+  echo
+  echo "Also changed by the recipe (build.sh): nsgenbind/src/duk-libdom-generated.c (the build tool that writes the"
+  echo "bindings: a string's length in bytes), netsurf/content/handlers/javascript/duktape/dukky.c (a script"
+  echo "is stopped after 5 seconds), netsurf/frontends/framebuffer/gui.c (the cookie file in ~/.webdog),"
+  echo "netsurf/content/fetchers/about/about.c, certificate.c and config.c (their pages' titles name WebDog),"
+  echo "netsurf/Makefile.config (written by the recipe: the build's settings,"
+  echo "WebDog's token in the User-Agent among them),"
+  echo "libnsfb/src/surface/sdl.c (replaced by ossys/nsfb-sdl2.c), and in the application's Resources"
+  echo "credits.html (WebDog's About text put first), default.css (templates hidden) and Messages (what it"
+  echo "says in its own name names WebDog)."
+  echo
+  echo "New files, OSSys's own, copied into the tree: ossys/duk_quickjs.c and .h, ossys/ossys.js,"
+  echo "ossys/ossys_native.c and .h and ossys/ossys_scripts.h (content/handlers/javascript/duktape/),"
+  echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
+  echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h and ossys/restyle.c and .h"
+  echo "(content/handlers/html/); ossys/intl.c,"
+  echo "ossys/intl_zone.cc and ossys/intl.js (Intl, compiled by the recipe and linked in); and the application's"
+  echo "Resources/home.html, Resources/Choices and Resources/icudt79l.dat (ICU's data, made with ossys/icu-filter.json)."
+} > "$doc/CHANGES"
+mark_built webdog
+echo "port: webdog $webdog_version (NetSurf $ns_version) -> $app/!RunImage ($(( $(stat -c %s "$app/!RunImage") / 1024 )) KiB)"

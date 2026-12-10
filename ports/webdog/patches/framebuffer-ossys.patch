@@ -1,0 +1,232 @@
+--- a/frontends/framebuffer/clipboard.c
++++ b/frontends/framebuffer/clipboard.c
+@@ -29,6 +29,8 @@
+ #include "netsurf/browser_window.h"
+ #include "netsurf/clipboard.h"
+ 
++#include <SDL.h>
++
+ #include "framebuffer/gui.h"
+ #include "framebuffer/clipboard.h"
+ 
+@@ -51,6 +53,22 @@
+ 	*buffer = NULL;
+ 	*length = 0;
+ 
++	/* OSSys: the desktop's clipboard first (what another program, or this one, copied). */
++	if (SDL_HasClipboardText()) {
++		char *text = SDL_GetClipboardText();
++		if (text != NULL && text[0] != '\0') {
++			*length = strlen(text);
++			*buffer = malloc(*length);
++			if (*buffer != NULL)
++				memcpy(*buffer, text, *length);
++			else
++				*length = 0;
++			SDL_free(text);
++			return;
++		}
++		SDL_free(text);
++	}
++
+ 	if (gui_clipboard.length > 0) {
+ 		assert(gui_clipboard.buffer != NULL);
+ 		NSLOG(netsurf, INFO, "Pasting %zd bytes: \"%s\"\n",
+@@ -95,6 +113,7 @@
+ 	memcpy(gui_clipboard.buffer, buffer, length);
+ 	gui_clipboard.length = length;
+ 	gui_clipboard.buffer[gui_clipboard.length] = '\0';
++	SDL_SetClipboardText(gui_clipboard.buffer);
+ }
+ 
+ static struct gui_clipboard_table clipboard_table = {
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -640,9 +640,15 @@
+     nsfb_free(nsfb);
+ }
+ 
++/* OSSys: the desktop draws the pointer; libnsfb's SDL 2 surface is told its shape. */
++extern struct fbtk_bitmap hand_image, caret_image, menu_image, progress_image, move_image;
++void nsfb_sdl2_pointer(int shape);
++
+ bool
+ framebuffer_set_cursor(struct fbtk_bitmap *bm)
+ {
++    nsfb_sdl2_pointer(bm == &hand_image ? 1 : bm == &caret_image ? 2 : bm == &menu_image ? 3 :
++                      bm == &progress_image ? 4 : bm == &move_image ? 5 : 0);
+     return nsfb_cursor_set(nsfb, (nsfb_colour_t *)bm->pixdata, bm->width, bm->height, bm->width, bm->hot_x, bm->hot_y);
+ }
+ 
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -23,6 +23,8 @@
+ #include <string.h>
+ #include <stdbool.h>
+ #include <stdlib.h>
++#include <stdio.h>
++#include <unistd.h>
+ #include <nsutils/time.h>
+ 
+ #include <libnsfb.h>
+@@ -55,6 +57,8 @@
+ #include "framebuffer/fetch.h"
+ #include "framebuffer/bitmap.h"
+ #include "framebuffer/local_history.h"
++#include "desktop/download.h"
++#include "netsurf/download.h"
+ 
+ 
+ #define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsrutc"
+@@ -2147,6 +2151,28 @@
+ 	return NSERROR_OK;
+ }
+ 
++/* OSSys: what a page's scripts write to the console (console.log and the like) and their
++ * uncaught errors go to standard error (the log file WEBDOG_LOG names, if any), a line each. */
++static void
++gui_window_console_log(struct gui_window *gw,
++		       browser_window_console_source src,
++		       const char *msg,
++		       size_t msglen,
++		       browser_window_console_flags flags)
++{
++	const char *level;
++	switch (flags & BW_CS_FLAG_LEVEL_MASK) {
++	case BW_CS_FLAG_LEVEL_DEBUG: level = "debug"; break;
++	case BW_CS_FLAG_LEVEL_INFO: level = "info"; break;
++	case BW_CS_FLAG_LEVEL_WARN: level = "warn"; break;
++	case BW_CS_FLAG_LEVEL_ERROR: level = "error"; break;
++	default: level = "log"; break;
++	}
++	fprintf(stderr, "console %s%s: %.*s\n", src == BW_CS_SCRIPT_ERROR ? "script error " : "",
++		level, (int)msglen, msg);
++	fflush(stderr);
++}
++
+ static struct gui_window_table framebuffer_window_table = {
+ 	.create = gui_window_create,
+ 	.destroy = gui_window_destroy,
+@@ -2160,9 +2186,103 @@
+ 	.set_status = gui_window_set_status,
+ 	.set_pointer = gui_window_set_pointer,
+ 	.place_caret = gui_window_place_caret,
++	.console_log = gui_window_console_log,
+ };
+ 
+ 
++/* OSSys: downloads. */
++struct gui_download_window {
++	FILE *file;
++	char *path;
++	struct gui_window *parent;
++	unsigned long long done;
++};
++
++static void download_status(struct gui_download_window *dw, const char *what)
++{
++	struct gui_window *g = dw->parent != NULL ? dw->parent : window_list;
++	char line[600];
++	snprintf(line, sizeof line, "%s %s", what, dw->path);
++	if (g != NULL)
++		fbtk_set_text(g->status, line);
++}
++
++static struct gui_download_window *
++fb_download_create(download_context *ctx, struct gui_window *parent)
++{
++	const char *dir = getenv("WEBDOG_DOWNLOADS");
++	const char *name = download_context_get_filename(ctx);
++	struct gui_download_window *dw;
++	size_t len;
++	int n;
++
++	if (dir == NULL || dir[0] == '\0')
++		dir = getenv("HOME");
++	if (dir == NULL || dir[0] == '\0')
++		dir = "/home";
++	if (name == NULL || name[0] == '\0' || strchr(name, '/') != NULL || name[0] == '.')
++		name = "download";
++	dw = calloc(1, sizeof *dw);
++	if (dw == NULL)
++		return NULL;
++	len = strlen(dir) + strlen(name) + 16;
++	dw->path = malloc(len);
++	if (dw->path == NULL) {
++		free(dw);
++		return NULL;
++	}
++	/* (Never over a file already there: name-1, name-2, ...) */
++	snprintf(dw->path, len, "%s/%s", dir, name);
++	for (n = 1; n < 1000 && access(dw->path, F_OK) == 0; n++)
++		snprintf(dw->path, len, "%s/%s-%d", dir, name, n);
++	dw->file = fopen(dw->path, "wbx");
++	if (dw->file == NULL) {
++		free(dw->path);
++		free(dw);
++		return NULL;
++	}
++	dw->parent = parent;
++	download_status(dw, "Downloading to");
++	return dw;
++}
++
++static nserror
++fb_download_data(struct gui_download_window *dw, const char *data, unsigned int size)
++{
++	if (fwrite(data, 1, size, dw->file) != size)
++		return NSERROR_SAVE_FAILED;
++	dw->done += size;
++	return NSERROR_OK;
++}
++
++static void
++fb_download_error(struct gui_download_window *dw, const char *error_msg)
++{
++	fclose(dw->file);
++	unlink(dw->path);
++	download_status(dw, error_msg != NULL ? error_msg : "Download failed:");
++	free(dw->path);
++	free(dw);
++}
++
++static void
++fb_download_done(struct gui_download_window *dw)
++{
++	if (fclose(dw->file) == 0)
++		download_status(dw, "Saved");
++	else
++		download_status(dw, "Could not save");
++	free(dw->path);
++	free(dw);
++}
++
++static struct gui_download_table framebuffer_download_table = {
++	.create = fb_download_create,
++	.data = fb_download_data,
++	.error = fb_download_error,
++	.done = fb_download_done,
++};
++
+ static struct gui_misc_table framebuffer_misc_table = {
+ 	.schedule = framebuffer_schedule,
+ 
+@@ -2189,12 +2309,18 @@
+ 		.misc = &framebuffer_misc_table,
+ 		.window = &framebuffer_window_table,
+ 		.clipboard = framebuffer_clipboard_table,
++		.download = &framebuffer_download_table,
+ 		.fetch = framebuffer_fetch_table,
+ 		.utf8 = framebuffer_utf8_table,
+ 		.bitmap = framebuffer_bitmap_table,
+ 		.layout = framebuffer_layout_table,
+ 	};
+ 
++	/* OSSys: what WebDog says goes to the file WEBDOG_LOG names, if any (so that a program
++	 * the desktop starts does not open a console for its warnings). */
++	if (getenv("WEBDOG_LOG") != NULL && getenv("WEBDOG_LOG")[0] != '\0')
++		(void)!freopen(getenv("WEBDOG_LOG"), "w", stderr);
++
+         ret = netsurf_register(&framebuffer_table);
+         if (ret != NSERROR_OK) {
+ 		die("NetSurf operation table failed registration");

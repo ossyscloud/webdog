@@ -1,0 +1,19 @@
+# The wait-path list of webdog: the functions on its stack at its waits, recorded by
+# node packages/cli/src/freeze-list.ts .cache/ports/webdog-build/webdog --busy --list components/webdog/ports/webdog/webdog.freeze --as /tmp/bin/webdog -- /tmp/bin/webdog about:credits. Only these are instrumented with Asyncify.
+OSSYS_WaitEventTimeout
+SDL_WaitEventTimeout
+__libc_start_main
+__main_void
+__ossys_call_signalled
+__ossys_signalled
+_start
+fbtk_event
+libc_start_main_stage2
+main
+nsfb_event
+ossys_call
+ossys_first_send
+sched_yield
+sdl2_input
+start_main
+wimp_events_wait

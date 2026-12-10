@@ -1,0 +1,81 @@
+--- a/bindings/hubbub/parser.c
++++ b/bindings/hubbub/parser.c
+@@ -22,6 +22,7 @@
+ #include "core/document.h"
+ #include "core/string.h"
+ #include "core/node.h"
++#include "utils/validate.h"
+ 
+ #include "html/html_document.h"
+ #include "html/html_button_element.h"
+@@ -564,7 +565,10 @@
+ 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
+ 	dom_exception err;
+ 	uint32_t i;
++	hubbub_error ret = HUBBUB_OK;
+ 
++	/* (OSSys: the names HTML's parser makes, as browsers keep them.) */
++	_dom_validate_lax++;
+ 	for (i = 0; i < n_attributes; i++) {
+ 		dom_string *name, *value;
+ 
+@@ -611,9 +615,11 @@
+ 		}
+ 	}
+ 
+-	return HUBBUB_OK;
++	_dom_validate_lax--;
++	return ret;
+ 
+ fail:
++	_dom_validate_lax--;
+ 	return HUBBUB_UNKNOWN;
+ }
+ 
+--- a/src/utils/validate.c
++++ b/src/utils/validate.c
+@@ -97,6 +97,8 @@
+  * \param name  The name need to be tested
+  * \return true if ::name is valid, false otherwise.
+  */
++int _dom_validate_lax = 0;
++
+ bool _dom_validate_name(dom_string *name)
+ {
+ 	uint32_t ch;
+@@ -107,6 +109,21 @@
+ 	if (name == NULL)
+ 		return false;
+ 
++	if (_dom_validate_lax > 0) {
++		size_t i, n = dom_string_byte_length(name);
++		const uint8_t *d = (const uint8_t *) dom_string_data(name);
++		if (n == 0)
++			return false;
++		for (i = 0; i < n; i++) {
++			switch (d[i]) {
++			case 0: case ' ': case '\t': case '\n': case '\f': case '\r':
++			case '/': case '>': case '=': case '"': case '\'': case '<':
++				return false;
++			}
++		}
++		return true;
++	}
++
+ 	slen = dom_string_length(name);
+ 	if (slen == 0)
+ 		return false;
+--- a/src/utils/validate.h
++++ b/src/utils/validate.h
+@@ -19,6 +19,11 @@
+ #include <dom/core/string.h>
+ 
+ bool _dom_validate_name(dom_string *name);
++
++/* While above 0 (the HTML parser adding attributes), a name is any that HTML's tokenizer can make, as
++ * browsers have them (Lit's "@click$lit$"): not empty, no white space, '/', '>', '=', quotes, '<' or
++ * NUL. (OSSys) */
++extern int _dom_validate_lax;
+ bool _dom_validate_ncname(dom_string *name);
+ 
+ #endif

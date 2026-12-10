@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html><head><title>Frame</title><script src="check.js"></script></head>
+<body><p>A child page.</p>
+<script>
+// In windows.html, of its origin (?name=same) or another (?name=cross, then ?name=moved).
+var name = /name=(\w+)/.exec(location.search)[1];
+window.childValue = "from " + name;
+window.childAdd = function (a, b) { return a + b; };
+if (name === "same") {
+  T("windows.child-parent-same", function () { return (parent.document.title === "Windows" && frameElement !== null && frameElement.id === "same" && top === parent && parent.frames[0] === window) || [parent === window, parent.document && parent.document.title, frameElement && frameElement.id, top === parent, parent.frames[0] === window].join(); });
+} else if (name === "cross") {
+  T("windows.child-parent-cross", function () {
+    var threw = false;
+    try { parent.document; } catch (e) { threw = e.name === "SecurityError"; }
+    return (threw && frameElement === null && top === parent && parent !== window) || "no";
+  });
+}
+window.addEventListener("message", function (e) {
+  if (e.data && e.data.ping !== undefined) e.source.postMessage({ echo: e.data }, e.origin);
+});
+parent.postMessage({ hello: name }, "*");
+</script>
+</body></html>

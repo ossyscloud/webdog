@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html><head><title>JSON and CSS modules</title><script src="check.js"></script>
+<style>body { margin: 0; background: #ffffff; } #css-mod { width: 10px; }</style></head>
+<body>
+<div id="css-mod"></div>
+<script type="module">
+import data from "./moddata.json" with { type: "json" };
+import again from "./moddata.json" with { type: "json" };
+import sheet from "./modstyle.css" with { type: "css" };
+R("jsonmodules.json", data.a === 1 && data.b[1] === 3 && data.s === "café", JSON.stringify(data));
+R("jsonmodules.json-once", data === again);
+R("jsonmodules.css-sheet", sheet instanceof CSSStyleSheet && sheet.cssRules.length === 1, String(sheet && sheet.cssRules && sheet.cssRules.length));
+document.adoptedStyleSheets = [sheet];
+setTimeout(function () { T("jsonmodules.css-applied", function () { var w = document.getElementById("css-mod").getBoundingClientRect().width; return w === 123 || "width " + w; }); }, 400);
+import("./moddata.json", { with: { type: "json" } }).then((m) => R("jsonmodules.dynamic", m.default === data, JSON.stringify(m.default)), (e) => R("jsonmodules.dynamic", false, String(e)));
+import("./modstyle.css", { with: { type: "css" } }).then((m) => R("jsonmodules.dynamic-css", m.default === sheet), (e) => R("jsonmodules.dynamic-css", false, String(e)));
+import("./moddata.json").then(() => R("jsonmodules.json-as-script", false, "loaded"), (e) => R("jsonmodules.json-as-script", true));
+import("./modplain.js", { with: { type: "json" } }).then(() => R("jsonmodules.wrong-type", false, "loaded"), (e) => R("jsonmodules.wrong-type", true));
+import("./modbad.json", { with: { type: "json" } }).then(() => R("jsonmodules.bad-json", false, "loaded"), (e) => R("jsonmodules.bad-json", e instanceof SyntaxError, String(e)));
+import("./moddata.json", { with: { type: "xml" } }).then(() => R("jsonmodules.unknown-type", false, "loaded"), (e) => R("jsonmodules.unknown-type", e instanceof TypeError, String(e)));
+import("./moddata.json", { with: { foo: "x" } }).then(() => R("jsonmodules.unknown-attribute", false, "loaded"), (e) => R("jsonmodules.unknown-attribute", e instanceof TypeError, String(e)));
+</script>
+</body></html>

@@ -1,0 +1,350 @@
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -27,6 +27,7 @@
+  */
+ 
+ #include <string.h>
++#include <strings.h>
+ #include <stdbool.h>
+ #include <dom/dom.h>
+ 
+@@ -38,6 +39,7 @@
+ #include "utils/string.h"
+ #include "utils/ascii.h"
+ #include "utils/nsurl.h"
++#include <nsutils/base64.h>
+ #include "netsurf/plot_style.h"
+ #include "css/hints.h"
+ #include "desktop/frame_types.h"
+@@ -1854,6 +1856,268 @@
+  */
+ 
+ 
++/* (OSSys) Inline SVG: an svg element in an HTML document is drawn as a picture of its own, as an
++ * img of it would be. Its subtree is written out as an SVG document (its color, for currentColor,
++ * from its style), given as a data: URL, and the element is a replaced box; what is inside it is
++ * not made into boxes. */
++struct svgtext { char *p; size_t len, cap; bool failed; };
++
++static void svg_put(struct svgtext *t, const char *s, size_t n)
++{
++	if (t->failed)
++		return;
++	if (t->len + n + 1 > t->cap) {
++		size_t cap = t->cap ? t->cap * 2 : 1024;
++		char *q;
++		while (cap < t->len + n + 1)
++			cap *= 2;
++		/* (a picture of more than 4 MB of text is not drawn) */
++		if (cap > 4 * 1024 * 1024 || (q = realloc(t->p, cap)) == NULL) {
++			t->failed = true;
++			return;
++		}
++		t->p = q;
++		t->cap = cap;
++	}
++	memcpy(t->p + t->len, s, n);
++	t->len += n;
++	t->p[t->len] = 0;
++}
++
++static void svg_put_escaped(struct svgtext *t, const char *s, size_t n)
++{
++	size_t from = 0;
++	for (size_t i = 0; i < n; i++) {
++		const char *e = s[i] == '&' ? "&amp;" : s[i] == '<' ? "&lt;" :
++				s[i] == '>' ? "&gt;" : s[i] == '"' ? "&quot;" : NULL;
++		if (e != NULL) {
++			svg_put(t, s + from, i - from);
++			svg_put(t, e, strlen(e));
++			from = i + 1;
++		}
++	}
++	svg_put(t, s + from, n - from);
++}
++
++/* A name as SVG spells it (an HTML document's DOM gives element names in capitals, and may give
++ * attributes' in small letters): small letters, or the mixed case SVG uses for some. */
++static void svg_name(struct svgtext *t, const char *d, size_t l)
++{
++	static const char *const mixed[] = { "linearGradient", "radialGradient", "clipPath",
++		"foreignObject", "textPath", "viewBox", "preserveAspectRatio", "gradientUnits",
++		"gradientTransform", "spreadMethod", "patternUnits", "patternTransform",
++		"patternContentUnits", "clipPathUnits", "maskUnits", "maskContentUnits", "markerWidth",
++		"markerHeight", "markerUnits", "refX", "refY", "startOffset", "textLength",
++		"lengthAdjust", "pathLength", "stdDeviation", "baseFrequency", "numOctaves",
++		"filterUnits", "primitiveUnits", "feGaussianBlur", "feOffset", "feBlend",
++		"feColorMatrix", "feFlood", "feComposite", "feMerge", "feMergeNode", NULL };
++	char low[64];
++	if (l >= sizeof low) {
++		svg_put(t, d, l);
++		return;
++	}
++	for (size_t i = 0; i < l; i++)
++		low[i] = (d[i] >= 'A' && d[i] <= 'Z') ? d[i] + 32 : d[i];
++	low[l] = 0;
++	for (const char *const *m = mixed; *m != NULL; m++)
++		if (strlen(*m) == l && strcasecmp(*m, low) == 0) {
++			svg_put(t, *m, l);
++			return;
++		}
++	svg_put(t, low, l);
++}
++
++static void svg_write(struct svgtext *t, dom_node *n, const char *colour, int depth)
++{
++	dom_node_type type;
++	dom_node *c, *next;
++	if (depth > 64 || dom_node_get_node_type(n, &type) != DOM_NO_ERR)
++		return;
++	if (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE) {
++		dom_string *v = NULL;
++		if (dom_node_get_node_value(n, &v) == DOM_NO_ERR && v != NULL) {
++			svg_put_escaped(t, dom_string_data(v), dom_string_byte_length(v));
++			dom_string_unref(v);
++		}
++		return;
++	}
++	if (type != DOM_ELEMENT_NODE)
++		return;
++	{
++		dom_string *name = NULL;
++		dom_namednodemap *attrs = NULL;
++		uint32_t na = 0;
++		bool has_xmlns = false, has_colour = false;
++		if (dom_node_get_local_name(n, &name) != DOM_NO_ERR || name == NULL)
++			return;
++		svg_put(t, "<", 1);
++		svg_name(t, dom_string_data(name), dom_string_byte_length(name));
++		if (dom_node_get_attributes(n, &attrs) == DOM_NO_ERR && attrs != NULL)
++			dom_namednodemap_get_length(attrs, &na);
++		for (uint32_t i = 0; i < na; i++) {
++			dom_node *a = NULL;
++			dom_string *an = NULL, *av = NULL;
++			if (dom_namednodemap_item(attrs, i, &a) != DOM_NO_ERR || a == NULL)
++				continue;
++			if (dom_node_get_node_name(a, &an) == DOM_NO_ERR && an != NULL &&
++					dom_node_get_node_value(a, &av) == DOM_NO_ERR) {
++				const char *d = dom_string_data(an);
++				size_t l = dom_string_byte_length(an);
++				if (l == 5 && strncasecmp(d, "xmlns", 5) == 0)
++					has_xmlns = true;
++				if (l == 5 && strncasecmp(d, "color", 5) == 0)
++					has_colour = true;
++				/* (no names but XML's: an attribute the HTML parser kept
++				 * as "@click" would make the document fail) */
++				bool ok = l > 0 && strspn(d, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_:.") == l &&
++						!(d[0] >= '0' && d[0] <= '9') && d[0] != '-' && d[0] != '.';
++				if (ok) {
++					svg_put(t, " ", 1);
++					if (memchr(d, ':', l) != NULL)
++						svg_put(t, d, l);
++					else
++						svg_name(t, d, l);
++					svg_put(t, "=\"", 2);
++					if (av != NULL)
++						svg_put_escaped(t, dom_string_data(av), dom_string_byte_length(av));
++					svg_put(t, "\"", 1);
++				}
++			}
++			if (an != NULL) dom_string_unref(an);
++			if (av != NULL) dom_string_unref(av);
++			dom_node_unref(a);
++		}
++		if (attrs != NULL)
++			dom_namednodemap_unref(attrs);
++		if (depth == 0 && !has_xmlns)
++			svg_put(t, " xmlns=\"http://www.w3.org/2000/svg\"", 35);
++		if (depth == 0 && !has_colour && colour != NULL) {
++			svg_put(t, " color=\"", 8);
++			svg_put(t, colour, strlen(colour));
++			svg_put(t, "\"", 1);
++		}
++		svg_put(t, ">", 1);
++		if (dom_node_get_first_child(n, &c) == DOM_NO_ERR) {
++			while (c != NULL) {
++				svg_write(t, c, colour, depth + 1);
++				if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
++					next = NULL;
++				dom_node_unref(c);
++				c = next;
++			}
++		}
++		svg_put(t, "</", 2);
++		svg_name(t, dom_string_data(name), dom_string_byte_length(name));
++		svg_put(t, ">", 1);
++		dom_string_unref(name);
++	}
++}
++
++/* Whether a node is an svg element of SVG's namespace (whose parent is not one: the outermost). */
++static bool box_is_inline_svg(dom_node *n)
++{
++	dom_string *ns = NULL, *name = NULL;
++	bool is = false;
++	if (dom_node_get_namespace(n, &ns) == DOM_NO_ERR && ns != NULL &&
++			dom_node_get_local_name(n, &name) == DOM_NO_ERR && name != NULL) {
++		is = dom_string_byte_length(ns) == 26 &&
++				strncmp(dom_string_data(ns), "http://www.w3.org/2000/svg", 26) == 0 &&
++				dom_string_byte_length(name) == 3 &&
++				strncasecmp(dom_string_data(name), "svg", 3) == 0;
++	}
++	if (ns != NULL) dom_string_unref(ns);
++	if (name != NULL) dom_string_unref(name);
++	return is;
++}
++
++static bool
++box_inline_svg(dom_node *n, html_content *content, struct box *box,
++		bool *convert_children)
++{
++	struct svgtext t = { NULL, 0, 0, false };
++	char colour[16], *data = NULL;
++	uint8_t *b64 = NULL;
++	size_t b64_len = 0;
++	nsurl *url = NULL;
++	css_color cc;
++	enum css_width_e wtype;
++	enum css_height_e htype;
++	css_fixed value = 0;
++	css_unit wunit = CSS_UNIT_PX, hunit = CSS_UNIT_PX;
++	bool ok = true;
++
++	*convert_children = false;
++	if (box->style && ns_computed_display(box->style,
++			box_is_root(n)) == CSS_DISPLAY_NONE)
++		return true;
++	if (nsoption_bool(foreground_images) == false)
++		return true;
++	/* (Only one whose size is given, by its width and height attributes or
++	 * by CSS: one with neither is as wide as where it is, which a picture's
++	 * own size cannot say, and is left undrawn, as before.) */
++	{
++		dom_string *a = NULL;
++		bool w = false, h = false;
++		if (dom_element_get_attribute(n, corestring_dom_width, &a) ==
++				DOM_NO_ERR && a != NULL) {
++			w = dom_string_byte_length(a) > 0 && strchr(dom_string_data(a), '%') == NULL;
++			dom_string_unref(a);
++		}
++		if (dom_element_get_attribute(n, corestring_dom_height, &a) ==
++				DOM_NO_ERR && a != NULL) {
++			h = dom_string_byte_length(a) > 0 && strchr(dom_string_data(a), '%') == NULL;
++			dom_string_unref(a);
++		}
++		if (box->style != NULL) {
++			css_fixed v;
++			css_unit u;
++			if (css_computed_width(box->style, &v, &u) == CSS_WIDTH_SET &&
++					u != CSS_UNIT_PCT)
++				w = true;
++			if (css_computed_height(box->style, &v, &u) == CSS_HEIGHT_SET &&
++					u != CSS_UNIT_PCT)
++				h = true;
++		}
++		if (!w || !h)
++			return true;
++	}
++	colour[0] = 0;
++	if (box->style != NULL && css_computed_color(box->style, &cc) ==
++			CSS_COLOR_COLOR)
++		snprintf(colour, sizeof colour, "#%06x", (unsigned) (cc & 0xffffff));
++	svg_write(&t, n, colour[0] ? colour : NULL, 0);
++	if (t.failed || t.len == 0 ||
++			nsu_base64_encode_alloc((const uint8_t *) t.p, t.len, &b64,
++			&b64_len) != NSUERROR_OK) {
++		free(t.p);
++		return true;
++	}
++	free(t.p);
++	data = malloc(b64_len + 32);
++	if (data == NULL) {
++		free(b64);
++		return false;
++	}
++	memcpy(data, "data:image/svg+xml;base64,", 26);
++	memcpy(data + 26, b64, b64_len);
++	data[26 + b64_len] = 0;
++	free(b64);
++	if (nsurl_create(data, &url) != NSERROR_OK) {
++		free(data);
++		return true;
++	}
++	free(data);
++	box->flags |= IS_REPLACED;
++	ok = html_fetch_object(content, url, box, image_types, false);
++	nsurl_unref(url);
++	wtype = css_computed_width(box->style, &value, &wunit);
++	htype = css_computed_height(box->style, &value, &hunit);
++	if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT &&
++			htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)
++		box->flags |= REPLACE_DIM;
++	return ok;
++}
++
+ /* exported interface documented in html/box_special.h */
+ bool
+ convert_special_elements(dom_node *node,
+@@ -1932,7 +2196,13 @@
+ 		break;
+ 
+ 	default:
+-		res = true;
++			/* (OSSys) inline SVG */
++		if (tag_type == DOM_HTML_ELEMENT_TYPE__UNKNOWN &&
++				box_is_inline_svg(node))
++			res = box_inline_svg(node, content, box,
++					convert_children);
++		else
++			res = true;
+ 	}
+ 
+ 	return res;
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1255,12 +1255,20 @@
+ /* Lets go of the old tree and its objects. */
+ static void html_rebuild_free_old(html_content *c)
+ {
+-	struct content_html_object *now = c->object_list;
++	struct content_html_object *now = c->object_list, *o;
+ 	if (c->rebuild_old_layout != NULL)
+ 		html_rebuild_detach(c->rebuild_old_layout);
++	/* (OSSys) the old tree's fetches that were not over will not be
++	 * heard of again: they count no longer (the page stayed "Fetching"
++	 * for ever, and was never done) */
++	for (o = c->rebuild_old_objects; o != NULL; o = o->next)
++		if (!o->finished && o->box != NULL && c->base.active > 0)
++			c->base.active--;
+ 	c->object_list = c->rebuild_old_objects;
+ 	html_object_free_objects(c);
+ 	c->object_list = now;
++	if (c->base.status == CONTENT_STATUS_READY && c->base.active == 0)
++		html_proceed_to_done(c);
+ 	c->rebuild_old_objects = NULL;
+ 	c->rebuild_old_layout = NULL;
+ 	/* (The old iframe list is in the old tree's context, and so is the
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -961,7 +961,20 @@
+ 			min = html_get_box_tree(block->object)->min_width;
+ 			max = html_get_box_tree(block->object)->max_width;
+ 		} else {
+-			min = max = content_get_width(block->object);
++			/* (OSSys) the width it will have: its CSS width, else
++			 * from its CSS height and its own proportions, else its
++			 * own width (as for an inline picture); an SVG 1155
++			 * wide shown 16 high made its container that wide */
++			int ow = AUTO, oh = AUTO;
++			if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT)
++				ow = FIXTOINT(css_unit_len2device_px(block->style,
++						&content->unit_len_ctx, width, wunit));
++			if (htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)
++				oh = FIXTOINT(css_unit_len2device_px(block->style,
++						&content->unit_len_ctx, height, hunit));
++			layout_get_object_dimensions(block, &ow, &oh,
++					INT_MIN, INT_MAX, INT_MIN, INT_MAX);
++			min = max = ow;
+ 		}
+ 
+ 		block->flags |= HAS_HEIGHT;

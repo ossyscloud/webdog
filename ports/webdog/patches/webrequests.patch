@@ -1,0 +1,76 @@
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -261,6 +261,8 @@
+ 	char *realm;		/**< HTTP Auth Realm */
+ 	struct fetch_postdata *postdata; /**< POST data */
+ 	NSCURL_POSTDATA_T *curl_postdata; /**< POST data in curl representation */
++	char *method;	/**< OSSys: the request's method, if not GET or POST
++			 * (from the X-NetSurf-Method header), or NULL */
+ 
+ 	long http_code; /**< HTTP result code from cURL. */
+ 
+@@ -435,6 +437,7 @@
+ 		return NULL;
+ 
+ 	fetch->curl_handle = NULL;
++	fetch->method = NULL;
+ 	fetch->sent_ssl_chain = false;
+ 	fetch->had_headers = false;
+ 	fetch->abort = false;
+@@ -548,8 +551,20 @@
+ 		APPEND(fetch->headers, "DNT: 1");
+ 	}
+ 
+-	/* And add any headers specified by the caller */
++	/* And add any headers specified by the caller (OSSys: but for
++	 * X-NetSurf-Method, which names the method, as PUT, DELETE, PATCH,
++	 * OPTIONS or HEAD, and is not sent) */
+ 	for (i = 0; headers[i] != NULL; i++) {
++		if (strncasecmp(headers[i], "X-NetSurf-Method:", 17) == 0) {
++			const char *m = headers[i] + 17;
++			while (*m == ' ')
++				m++;
++			free(fetch->method);
++			fetch->method = strdup(m);
++			if (fetch->method == NULL)
++				goto failed;
++			continue;
++		}
+ 		APPEND(fetch->headers, headers[i]);
+ 	}
+ 
+@@ -564,6 +579,7 @@
+ 	nsurl_unref(fetch->url);
+ 	fetch_curl_free_postdata(fetch->postdata);
+ 	curl_slist_free_all(fetch->headers);
++	free(fetch->method);
+ 	free(fetch);
+ 	return NULL;
+ }
+@@ -1197,6 +1213,18 @@
+ 	if (code != CURLE_OK) {
+ 		return code;
+ 	}
++	/* (OSSys: a method other than GET and POST, after the post data,
++	 * which sets the method; a handle is reused, so both are set every
++	 * time) */
++	if (f->method != NULL && strcmp(f->method, "HEAD") == 0) {
++		SETOPT(CURLOPT_NOBODY, 1L);
++	}
++	SETOPT(CURLOPT_CUSTOMREQUEST, (f->method != NULL &&
++				       strcmp(f->method, "HEAD") != 0) ?
++	       f->method : NULL);
++	if (code != CURLE_OK) {
++		return code;
++	}
+ 
+ 	f->cookie_string = urldb_get_cookie(f->url, true);
+ 	if (f->cookie_string) {
+@@ -1457,6 +1485,7 @@
+ 	}
+ 	fetch_curl_free_postdata(f->postdata);
+ 	NSCURL_POSTDATA_FREE(f->curl_postdata);
++	free(f->method);
+ 
+ 	/* free certificate data */
+ 	for (i = 0; i < MAX_CERT_DEPTH; i++) {

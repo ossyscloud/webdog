@@ -1,0 +1,429 @@
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -16,6 +16,7 @@
+ 	webfont.c		\
+ 	transform.c		\
+ 	anim.c			\
++	webinput.c		\
+ 	forms.c			\
+ 	html.c			\
+ 	imagemap.c		\
+--- a/content/handlers/html/box_textarea.c
++++ b/content/handlers/html/box_textarea.c
+@@ -38,6 +38,7 @@
+ #include "html/box_textarea.h"
+ #include "html/font.h"
+ #include "html/form_internal.h"
++#include "html/webinput.h"
+ 
+ 
+ nserror box_textarea_keypress(html_content *html, struct box *box, uint32_t key)
+@@ -62,6 +63,8 @@
+ 	switch (key) {
+ 	case NS_KEY_NL:
+ 	case NS_KEY_CR:
++		/* (OSSys: the field's change is done with) */
++		html_input_form_changed(html, gadget, false);
+ 		if (form) {
+ 			res = form_submit(content_get_url(c),
+ 					  html->bw,
+@@ -248,6 +251,8 @@
+ 		form_gadget_update_value(gadget,
+ 					 strndup(msg->data.modified.text,
+ 						 msg->data.modified.len));
++		/* (OSSys: an input event, if it was the user's doing) */
++		html_input_text_changed(html, gadget);
+ 		break;
+ 	}
+ }
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -777,6 +777,30 @@
+ 		dom_node_unref(node);
+ 	}
+ #endif
++	/* (A text field's value attribute: its gadget follows it itself,
++	 * html_texty_element_update; and NetSurf sets it as it makes the
++	 * field, which must not have the tree built again, and again.) */
++	{
++		dom_string *name = NULL;
++		dom_event_target *target = NULL;
++		bool value = false;
++		if (dom_mutation_event_get_attr_name((dom_mutation_event *)evt,
++				&name) == DOM_NO_ERR && name != NULL) {
++			if (dom_string_caseless_isequal(name,
++					corestring_dom_value) &&
++			    dom_event_get_target(evt, &target) == DOM_NO_ERR &&
++			    target != NULL) {
++				dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++				if (dom_html_element_get_tag_type(target, &tag) == DOM_NO_ERR)
++					value = tag == DOM_HTML_ELEMENT_TYPE_INPUT ||
++						tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA;
++				dom_node_unref(target);
++			}
++			dom_string_unref(name);
++		}
++		if (value)
++			return;
++	}
+ 	html_dom_changed(pw);
+ }
+ 
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -59,6 +59,7 @@
+ #include "html/box_inspect.h"
+ #include "html/font.h"
+ #include "html/form_internal.h"
++#include "html/webinput.h"
+ 
+ #define MAX_SELECT_HEIGHT 210
+ #define SELECT_LINE_SPACING 0.2
+@@ -1386,6 +1387,9 @@
+ 
+ 	html__redraw_a_box(html, control->box);
+ 
++	/* (OSSys: the user chose: input and change) */
++	html_input_form_changed(html, control, true);
++
+ 	return ret;
+ }
+ 
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -74,6 +74,7 @@
+ #include "html/layout.h"
+ #include "html/textselection.h"
+ #include "html/anim.h"
++#include "html/webinput.h"
+ #include "css/select.h"
+ #include "html/shadow.h"
+ 
+@@ -1295,6 +1296,7 @@
+ 		c->rebuild_old_objects = NULL;
+ 		c->rebuild_old_iframe = NULL;
+ 		c->rebuild_old_frameset = NULL;
++		html_input_rebuild_done(c, false);
+ 		return;
+ 	}
+ 	selection_clear(c->sel, false);
+@@ -1325,6 +1327,7 @@
+ 		content__reformat(&c->base, false, c->base.available_width,
+ 				  c->base.available_height);
+ 	}
++	html_input_rebuild_done(c, true);
+ 	if (c->rebuild_again) {
+ 		c->rebuild_again = false;
+ 		html_dom_changed(c);
+@@ -1348,6 +1351,8 @@
+ 
+ 	/* The new tree is built beside the old one, which stays shown. */
+ 	nsu_getmonotonic_ms(&c->rebuild_started);
++	/* (OSSys: the text field with the keyboard keeps it) */
++	html_input_rebuild_start(c);
+ 	nscss_forget_node_data(html);
+ 	c->rebuild_old_bctx = c->bctx;
+ 	c->rebuild_old_layout = c->layout;
+@@ -1361,6 +1366,7 @@
+ 
+ 	if (dom_to_box(html, c, html_rebuild_done, &c->box_conversion_context) != NSERROR_OK) {
+ 		NSLOG(netsurf, WARNING, "could not rebuild the box tree");
++		html_input_rebuild_done(c, false);
+ 		c->bctx = c->rebuild_old_bctx;
+ 		c->object_list = c->rebuild_old_objects;
+ 		c->iframe = c->rebuild_old_iframe;
+@@ -1438,8 +1444,9 @@
+ 
+ 	NSLOG(netsurf, INFO, "content %p", c);
+ 
+-	/* (OSSys) transitions and animations stop */
++	/* (OSSys) transitions and animations stop, and input events wait no more */
+ 	html_anim_destroy(html);
++	html_input_destroy(html);
+ 
+ 	if (html->rebuild_pending) {
+ 		guit->misc->schedule(-1, html_rebuild, html);
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -58,6 +58,7 @@
+ #include "html/private.h"
+ #include "html/imagemap.h"
+ #include "html/interaction.h"
++#include "html/webinput.h"
+ 
+ /**
+  * Get pointer shape for given box
+@@ -868,13 +869,20 @@
+ 				(dom_html_input_element *)(mas->gadget.control->node),
+ 				mas->gadget.control->selected);
+ 			html__redraw_a_box(html, mas->gadget.box);
++			/* (OSSys: undone if the click event's default is
++			 * prevented; else input and change follow it) */
++			html_input_toggled(mas->gadget.control);
+ 		}
+ 		break;
+ 
+ 	case GADGET_RADIO:
+ 		mas->result.status = messages_get("FormRadio");
+ 		if (mouse & BROWSER_MOUSE_CLICK_1) {
++			bool was = mas->gadget.control->selected;
+ 			form_radio_set(mas->gadget.control);
++			if (!was) {
++				html_input_toggled(mas->gadget.control);
++			}
+ 		}
+ 		break;
+ 
+@@ -1396,9 +1404,15 @@
+ 		content_broadcast(c, CONTENT_MSG_POINTER, &msg_data);
+ 	}
+ 
+-	/* fire dom click event */
+-	if (mouse & BROWSER_MOUSE_CLICK_1) {
+-		fire_generic_dom_event(corestring_dom_click, mas.node, true, true);
++	/* fire dom click event (OSSys: a MouseEvent, with dblclick, or
++	 * contextmenu for the second button; a click whose default a script
++	 * prevented does not follow its link or submit its form) */
++	if (mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2)) {
++		bool clicked = html_input_click(html, mouse, x, y, mas.node);
++		html_input_click_done(html, !clicked);
++		if (!clicked) {
++			mas.result.action = ACTION_NONE;
++		}
+ 	}
+ 
+ 	/* deferred actions that can cause this browser_window to be destroyed
+@@ -1469,9 +1483,14 @@
+ 
+ 	/* handle open select menu */
+ 	if (html->visible_select_menu != NULL) {
+-		return mouse_action_select_menu(html, bw, mouse, x, y);
++		res = mouse_action_select_menu(html, bw, mouse, x, y);
++		html_input_typing(false, 0);
++		return res;
+ 	}
+ 
++	/* (OSSys) the pointer's events for scripts */
++	html_input_mouse(html, mouse, x, y);
++
+ 	/* handle content drag */
+ 	switch (html->drag_type) {
+ 	case HTML_DRAG_SELECTION:
+@@ -1505,6 +1524,9 @@
+ 		NSLOG(netsurf, ERROR, "%s", messages_get_errorcode(res));
+ 	}
+ 
++	/* (OSSys) the input, change and focus events it made */
++	html_input_typing(false, 0);
++
+ 	return res;
+ }
+ 
+@@ -1552,21 +1574,24 @@
+ 	 * `event.preventDefault()` then we won't handle the event when
+ 	 * we're not supposed to.
+ 	 */
+-	if (html->layout != NULL && html->layout->node != NULL) {
+-		fire_dom_keyboard_event(corestring_dom_keydown,
+-				html->layout->node, true, true, key);
++	/* (OSSys: keydown and keypress, at the element with the keyboard,
++	 * as KeyboardEvents; if a script prevented their default, the key
++	 * does nothing more. The input events of what it did follow.) */
++	if (!html_input_key_down(html, key)) {
++		return true;
+ 	}
+ 
+ 	switch (html->focus_type) {
+ 	case HTML_FOCUS_CONTENT:
+ 		return content_keypress(html->focus_owner.content->object, key);
+ 
+-	case HTML_FOCUS_TEXTAREA:
+-		if (box_textarea_keypress(html, html->focus_owner.textarea, key) == NSERROR_OK) {
+-			return true;
+-		} else {
+-			return false;
+-		}
++	case HTML_FOCUS_TEXTAREA: {
++		nserror e;
++		html_input_typing(true, key);
++		e = box_textarea_keypress(html, html->focus_owner.textarea, key);
++		html_input_typing(false, 0);
++		return e == NSERROR_OK;
++	}
+ 
+ 	default:
+ 		/* Deal with it below */
+@@ -1692,6 +1717,13 @@
+ 	struct rect cr;
+ 	bool textarea_lost_focus = html->focus_type == HTML_FOCUS_TEXTAREA &&
+ 			focus_type != HTML_FOCUS_TEXTAREA;
++	/* (OSSys: the text fields losing and taking the keyboard) */
++	struct form_control *focus_from = (html->focus_type == HTML_FOCUS_TEXTAREA &&
++			html->focus_owner.textarea != NULL) ?
++			html->focus_owner.textarea->gadget : NULL;
++	struct form_control *focus_to = (focus_type == HTML_FOCUS_TEXTAREA &&
++			focus_owner.textarea != NULL) ?
++			focus_owner.textarea->gadget : NULL;
+ 
+ 	assert(html != NULL);
+ 
+@@ -1715,6 +1747,10 @@
+ 	html->focus_type = focus_type;
+ 	html->focus_owner = focus_owner;
+ 
++	if (focus_from != focus_to) {
++		html_input_focus(html, focus_from, focus_to);
++	}
++
+ 	if (textarea_lost_focus) {
+ 		msg_data.caret.type = CONTENT_CARET_REMOVE;
+ 	} else if (focus_type != HTML_FOCUS_SELF && hide_caret) {
+--- a/desktop/textarea.c
++++ b/desktop/textarea.c
+@@ -3398,3 +3398,12 @@
+ 
+ 	return handled_scroll;
+ }
++
++
++/* exported interface, documented in textarea.h (OSSys) */
++int textarea_get_caret_index(struct textarea *ta)
++{
++	if (ta->caret_pos.byte_off < 0)
++		return -1;
++	return utf8_bounded_length(ta->show->data, textarea_get_caret(ta));
++}
+--- a/desktop/textarea.h
++++ b/desktop/textarea.h
+@@ -232,6 +232,12 @@
+  */
+ bool textarea_set_caret(struct textarea *ta, int caret);
+ 
++/**
++ * OSSys: the caret's position, in characters (as textarea_set_caret takes
++ * it), or -1 if it is hidden
++ */
++int textarea_get_caret_index(struct textarea *ta);
++
+ 
+ /**
+  * Handle redraw requests for text areas
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -59,6 +59,7 @@
+ #include "framebuffer/local_history.h"
+ #include "desktop/download.h"
+ #include "netsurf/download.h"
++#include "html/webinput.h"
+ 
+ 
+ #define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsrutc"
+@@ -897,15 +898,86 @@
+ }
+ 
+ 
++/* (OSSys) The DOM's name for a key (KeyboardEvent.code), or NULL. */
++static const char *fb_key_code(enum nsfb_key_code_e k)
++{
++	static char buf[16];
++	static const struct { enum nsfb_key_code_e k; const char *code; } names[] = {
++		{ NSFB_KEY_BACKSPACE, "Backspace" }, { NSFB_KEY_TAB, "Tab" }, { NSFB_KEY_RETURN, "Enter" },
++		{ NSFB_KEY_LF, "Enter" }, { NSFB_KEY_PAUSE, "Pause" }, { NSFB_KEY_ESCAPE, "Escape" },
++		{ NSFB_KEY_SPACE, "Space" }, { NSFB_KEY_QUOTE, "Quote" }, { NSFB_KEY_COMMA, "Comma" },
++		{ NSFB_KEY_MINUS, "Minus" }, { NSFB_KEY_PERIOD, "Period" }, { NSFB_KEY_SLASH, "Slash" },
++		{ NSFB_KEY_SEMICOLON, "Semicolon" }, { NSFB_KEY_EQUALS, "Equal" }, { NSFB_KEY_LEFTBRACKET, "BracketLeft" },
++		{ NSFB_KEY_BACKSLASH, "Backslash" }, { NSFB_KEY_RIGHTBRACKET, "BracketRight" }, { NSFB_KEY_BACKQUOTE, "Backquote" },
++		{ NSFB_KEY_DELETE, "Delete" }, { NSFB_KEY_KP_PERIOD, "NumpadDecimal" }, { NSFB_KEY_KP_DIVIDE, "NumpadDivide" },
++		{ NSFB_KEY_KP_MULTIPLY, "NumpadMultiply" }, { NSFB_KEY_KP_MINUS, "NumpadSubtract" }, { NSFB_KEY_KP_PLUS, "NumpadAdd" },
++		{ NSFB_KEY_KP_ENTER, "NumpadEnter" }, { NSFB_KEY_KP_EQUALS, "NumpadEqual" }, { NSFB_KEY_UP, "ArrowUp" },
++		{ NSFB_KEY_DOWN, "ArrowDown" }, { NSFB_KEY_RIGHT, "ArrowRight" }, { NSFB_KEY_LEFT, "ArrowLeft" },
++		{ NSFB_KEY_INSERT, "Insert" }, { NSFB_KEY_HOME, "Home" }, { NSFB_KEY_END, "End" },
++		{ NSFB_KEY_PAGEUP, "PageUp" }, { NSFB_KEY_PAGEDOWN, "PageDown" }, { NSFB_KEY_NUMLOCK, "NumLock" },
++		{ NSFB_KEY_CAPSLOCK, "CapsLock" }, { NSFB_KEY_SCROLLOCK, "ScrollLock" }, { NSFB_KEY_RSHIFT, "ShiftRight" },
++		{ NSFB_KEY_LSHIFT, "ShiftLeft" }, { NSFB_KEY_RCTRL, "ControlRight" }, { NSFB_KEY_LCTRL, "ControlLeft" },
++		{ NSFB_KEY_RALT, "AltRight" }, { NSFB_KEY_LALT, "AltLeft" }, { NSFB_KEY_RMETA, "MetaRight" },
++		{ NSFB_KEY_LMETA, "MetaLeft" }, { NSFB_KEY_LSUPER, "MetaLeft" }, { NSFB_KEY_RSUPER, "MetaRight" },
++		{ NSFB_KEY_PRINT, "PrintScreen" }, { NSFB_KEY_MENU, "ContextMenu" },
++	};
++	if (k >= NSFB_KEY_a && k <= NSFB_KEY_z) {
++		snprintf(buf, sizeof buf, "Key%c", (char)(k - NSFB_KEY_a + 'A'));
++		return buf;
++	}
++	if (k >= NSFB_KEY_0 && k <= NSFB_KEY_9) {
++		snprintf(buf, sizeof buf, "Digit%c", (char)k);
++		return buf;
++	}
++	if (k >= NSFB_KEY_KP0 && k <= NSFB_KEY_KP9) {
++		snprintf(buf, sizeof buf, "Numpad%d", (int)(k - NSFB_KEY_KP0));
++		return buf;
++	}
++	if (k >= NSFB_KEY_F1 && k <= NSFB_KEY_F15) {
++		snprintf(buf, sizeof buf, "F%d", (int)(k - NSFB_KEY_F1 + 1));
++		return buf;
++	}
++	for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
++		if (names[i].k == k)
++			return names[i].code;
++	return NULL;
++}
++
++/* (OSSys) The modifiers held, as html/webinput.h names them. */
++static unsigned fb_key_mods(fbtk_modifier_type modifier, bool alt, bool meta)
++{
++	return ((modifier & (FBTK_MOD_LSHIFT | FBTK_MOD_RSHIFT)) ? HTML_INPUT_SHIFT : 0) |
++		((modifier & (FBTK_MOD_LCTRL | FBTK_MOD_RCTRL)) ? HTML_INPUT_CTRL : 0) |
++		(alt ? HTML_INPUT_ALT : 0) | (meta ? HTML_INPUT_META : 0);
++}
++
+ static int
+ fb_browser_window_input(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ {
+ 	struct gui_window *gw = cbi->context;
+ 	static fbtk_modifier_type modifier = FBTK_MOD_CLEAR;
++	/* (OSSys: Alt and Meta, which fbtk does not track, for scripts) */
++	static bool alt_held, meta_held;
+ 	int ucs4 = -1;
++	const char *key_code = fb_key_code(cbi->event->value.keycode);
+ 
+ 	NSLOG(netsurf, INFO, "got value %d", cbi->event->value.keycode);
+ 
++	switch (cbi->event->value.keycode) {
++	case NSFB_KEY_LALT: case NSFB_KEY_RALT:
++		alt_held = cbi->event->type == NSFB_EVENT_KEY_DOWN;
++		break;
++	case NSFB_KEY_LMETA: case NSFB_KEY_RMETA: case NSFB_KEY_LSUPER: case NSFB_KEY_RSUPER:
++		meta_held = cbi->event->type == NSFB_EVENT_KEY_DOWN;
++		break;
++	default:
++		break;
++	}
++	if (cbi->event->type == NSFB_EVENT_KEY_DOWN && key_code != NULL) {
++		html_input_front_key(gw->bw, true, key_code,
++				     fb_key_mods(modifier, alt_held, meta_held));
++	}
++
+ 	switch (cbi->event->type) {
+ 	case NSFB_EVENT_KEY_DOWN:
+ 		switch (cbi->event->value.keycode) {
+@@ -1060,6 +1132,9 @@
+ 				browser_window_key_press(gw->bw, ucs4);
+ 			break;
+ 		}
++		/* (OSSys: the key is done with, for scripts) */
++		html_input_front_key(gw->bw, true, NULL,
++				     fb_key_mods(modifier, alt_held, meta_held));
+ 		break;
+ 
+ 	case NSFB_EVENT_KEY_UP:
+@@ -1083,6 +1158,11 @@
+ 		default:
+ 			break;
+ 		}
++		/* (OSSys: keyup, for scripts) */
++		if (key_code != NULL) {
++			html_input_front_key(gw->bw, false, key_code,
++					     fb_key_mods(modifier, alt_held, meta_held));
++		}
+ 		break;
+ 
+ 	default:

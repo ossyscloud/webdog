@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html><head><title>Frameset changed</title><script src="check.js"></script>
+<script>
+// A frameset its script changes once its four frames have loaded (fsframe.html counts loads in localStorage):
+// frame a's src (it shows page c), then the columns (150, 300 and the rest), then in the nested frameset frame e
+// removed, a frame d added (d navigates itself to f by its own script) and the rows changed, then an attribute of
+// the frameset alone (rebuilt again, nothing reloaded). The runner looks at the window: along a row, c 150 wide,
+// b 300 wide (it was 200, not loaded again), f shown, no a, d or e; down a column, g 100 high. fsframe.html
+// reports b and g loaded once, c and d each loaded once, and e's script stopped.
+var fs = function (id) { return document.getElementById(id); };
+var waited = setInterval(function () {
+  if (!localStorage.getItem("fs.a") || !localStorage.getItem("fs.b") || !localStorage.getItem("fs.e") ||
+      !localStorage.getItem("fs.g")) return;
+  clearInterval(waited);
+  try {
+    fs("a").src = "fsframe.html?c";
+    setTimeout(function () { fs("set").cols = "150,300,*"; }, 700);
+    setTimeout(function () {
+      fs("inner").removeChild(fs("e"));
+      var d = document.createElement("frame");
+      d.src = "fsframe.html?d";
+      fs("inner").appendChild(d);
+      fs("inner").rows = "100,*";
+      setTimeout(function () { R("frameset.removed-closed", true); }, 4000);
+    }, 1400);
+    setTimeout(function () { fs("set").setAttribute("title", "changed"); }, 2800);
+    R("frameset.script-ran", true);
+  } catch (e) { R("frameset.script-ran", false, "threw " + e); }
+}, 50);
+</script></head>
+<frameset id="set" cols="200,200,*" frameborder="0">
+<frame id="a" src="fsframe.html?a">
+<frame id="b" src="fsframe.html?b">
+<frameset id="inner" rows="50%,*" frameborder="0">
+<frame id="e" src="fsframe.html?e">
+<frame id="g" src="fsframe.html?g">
+</frameset>
+</frameset>
+</html>

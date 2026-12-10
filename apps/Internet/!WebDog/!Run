@@ -1,0 +1,7 @@
+#!/bin/sh
+# !Run for WebDog, the web browser (components/webdog/ports/webdog: NetSurf 3.11 with OSSys's changes; GPL-2.0, its
+# licence and its libraries', our changes and where its source is in /usr/share/doc/webdog): a window of its own,
+# drawn through SDL, with its home page or the address given. Of the plain form: whoever runs it
+# starts the program itself. What it says goes to /tmp/WebDog.log; downloads are saved in /home (lost on reload).
+# JavaScript is on: --enable_javascript=0 (or enable_javascript:0 in ~/.webdog/Choices) turns it off.
+WEBDOG_LOG=/tmp/WebDog.log WEBDOG_DOWNLOADS=/home exec "$APP/!RunImage" "$@"

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html><head><title>Timers</title><script src="check.js"></script></head>
+<body><h1>Timers</h1>
+<script>
+var t0 = Date.now(), order = [];
+setTimeout(function () { order.push("b"); }, 60);
+setTimeout(function () { order.push("a"); R("timers.setTimeout", Date.now() - t0 >= 15); }, 20);
+setTimeout(function () { R("timers.order", order.join() === "a,b" || order.join()); }, 200);
+setTimeout(function (x, y) { R("timers.setTimeout-args", x === 1 && y === "two"); }, 10, 1, "two");
+var n = 0, iv = setInterval(function () { n++; if (n === 3) { clearInterval(iv); setTimeout(function () { R("timers.setInterval-clear", n === 3); }, 150); } }, 20);
+var cancelled = setTimeout(function () { R("timers.clearTimeout", false, "fired"); }, 30);
+clearTimeout(cancelled);
+setTimeout(function () { R("timers.clearTimeout", true); }, 120);
+T("timers.requestAnimationFrame-exists", function () { return typeof requestAnimationFrame === "function"; });
+if (typeof requestAnimationFrame === "function") {
+  requestAnimationFrame(function (ts) { R("timers.requestAnimationFrame", typeof ts === "number"); });
+}
+T("timers.queueMicrotask-exists", function () { return typeof queueMicrotask === "function"; });
+if (typeof queueMicrotask === "function") {
+  var m = [];
+  queueMicrotask(function () { m.push(2); R("timers.queueMicrotask", m.join() === "1,2"); });
+  m.push(1);
+}
+T("timers.performance-now", function () { return typeof performance === "object" && performance.now() >= 0; });
+</script>
+</body></html>

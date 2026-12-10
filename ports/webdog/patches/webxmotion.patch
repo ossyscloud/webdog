@@ -1,0 +1,212 @@
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -409,6 +409,13 @@
+ }
+ 
+ /* exported function documented in html/css.h */
++void html_css_media_changed(html_content *c)
++{
++	if (c->select_ctx == NULL || !html_css_refresh_selection(c))
++		html_dom_changed(c);
++}
++
++/* exported function documented in html/css.h */
+ bool html_css_update_style(html_content *c, dom_node *style)
+ {
+ 	unsigned int i;
+--- a/content/handlers/html/css.h
++++ b/content/handlers/html/css.h
+@@ -110,6 +110,13 @@
+  */
+ void html_css_node_removed(struct html_content *htmlc, dom_node *node);
+ 
++/**
++ * (OSSys) The document's media changed (its prefers-reduced-motion): its
++ * styles are selected again, in a new selection context, and the box tree
++ * built again.
++ */
++void html_css_media_changed(struct html_content *htmlc);
++
+ 
+ 
+ #endif
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -74,6 +74,9 @@
+ #include "html/layout.h"
+ #include "html/textselection.h"
+ #include "html/anim.h"
++#if defined(NETSURF_USE_QUICKJS)
++#include "javascript/duktape/ossys_scripts.h"
++#endif
+ #include "html/webinput.h"
+ #include "css/select.h"
+ #include "html/shadow.h"
+@@ -2331,6 +2334,31 @@
+ 	return c->frameset;
+ }
+ 
++/* exported interface documented in html/html.h */
++void html_media_changed(hlcache_handle *h)
++{
++	html_content *c = (html_content *) hlcache_handle_get_content(h);
++	const char *motion = nsoption_bool(prefers_reduced_motion) ?
++		"reduce" : "no-preference";
++	lwc_string *m;
++
++	if (c == NULL || lwc_intern_string(motion, strlen(motion), &m) !=
++			lwc_error_ok)
++		return;
++	/* (interned: the same text is the same string) */
++	if (c->media.prefers_reduced_motion == m) {
++		lwc_string_unref(m);
++		return;
++	}
++	if (c->media.prefers_reduced_motion != NULL)
++		lwc_string_unref(c->media.prefers_reduced_motion);
++	c->media.prefers_reduced_motion = m;
++	html_css_media_changed(c);
++#if defined(NETSURF_USE_QUICKJS)
++	ossys_native_media_changed(c);
++#endif
++}
++
+ /**
+  * Retrieve iframes used in an HTML document
+  *
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -191,6 +191,13 @@
+ struct content_html_frames *html_get_frameset(struct hlcache_handle *h);
+ 
+ /**
++ * (OSSys) The option prefers_reduced_motion may have changed: the document's
++ * (prefers-reduced-motion) follows it, and if that changed its styles are
++ * selected again and matchMedia's lists hear it.
++ */
++void html_media_changed(struct hlcache_handle *h);
++
++/**
+  * obtain html iframe content from handle
+  *
+  * used by core browser
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -4802,3 +4802,24 @@
+ 
+ 	return res;
+ }
++
++/* Exported interface, documented in netsurf/browser_window.h */
++void browser_window_media_changed(struct browser_window *bw)
++{
++	int i;
++
++	if (bw == NULL)
++		return;
++	/* (OSSys: a document still loading has its media when it is made) */
++	if (bw->current_content != NULL &&
++	    content_get_type(bw->current_content) == CONTENT_HTML)
++		html_media_changed(bw->current_content);
++	if (bw->loading_content != NULL &&
++	    content_get_type(bw->loading_content) == CONTENT_HTML)
++		html_media_changed(bw->loading_content);
++	if (bw->children != NULL)
++		for (i = 0; i < bw->rows * bw->cols; i++)
++			browser_window_media_changed(bw->children[i]);
++	for (i = 0; i < bw->iframe_count; i++)
++		browser_window_media_changed(bw->iframes[i]);
++}
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -60,6 +60,7 @@
+ #include "desktop/download.h"
+ #include "netsurf/download.h"
+ #include "html/webinput.h"
++#include <ossys/abi.h>
+ 
+ 
+ #define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsrutc"
+@@ -663,10 +664,44 @@
+ 	return true;
+ }
+ 
++/* OSSys: pages' (prefers-reduced-motion) follows the desktop's reduced-motion
++ * setting (the Wimp's read-only option system.reduced-motion, "on" or "off"),
++ * read at the start and again whenever the window takes the keyboard (libnsfb's
++ * SDL surface counts those), so that a change made in Configure meanwhile
++ * shows; the option prefers_reduced_motion given in Choices or on the command
++ * line reduces motion whatever the desktop says. */
++extern unsigned int nsfb_sdl2_focus_gained;
++
++static void fb_reduced_motion(void)
++{
++	static bool looked, chosen;
++	static ossys_handle wimp;
++	const char *value = NULL;
++	struct gui_window *gw;
++	bool reduce;
++
++	if (!looked) {
++		looked = true;
++		chosen = nsoption_bool(prefers_reduced_motion);
++		if (ossys_lookup(OSSYS_DESKTOP_WIMP, &wimp) != 0)
++			wimp = 0;
++	}
++	if (wimp == 0 || ossys_desktop_wimp_get_option(wimp,
++			"system.reduced-motion", &value) != 0 || value == NULL)
++		return;
++	reduce = chosen || strcmp(value, "on") == 0;
++	if (reduce == nsoption_bool(prefers_reduced_motion))
++		return;
++	nsoption_set_bool(prefers_reduced_motion, reduce);
++	for (gw = window_list; gw != NULL; gw = gw->next)
++		browser_window_media_changed(gw->bw);
++}
++
+ static void framebuffer_run(void)
+ {
+ 	nsfb_event_t event;
+ 	int timeout; /* timeout in miliseconds */
++	unsigned int focus_seen = nsfb_sdl2_focus_gained;
+ 
+ 	while (fb_complete != true) {
+ 		/* run the scheduler and discover how long to wait for
+@@ -686,6 +721,12 @@
+ 				fb_complete = true;
+ 		}
+ 
++		/* (OSSys) the window took the keyboard */
++		if (nsfb_sdl2_focus_gained != focus_seen) {
++			focus_seen = nsfb_sdl2_focus_gained;
++			fb_reduced_motion();
++		}
++
+ 		fbtk_redraw(fbtk);
+ 	}
+ }
+@@ -2498,6 +2539,9 @@
+ 
+ 	framebuffer_set_cursor(&pointer_image);
+ 
++	/* OSSys: the desktop's reduced-motion setting, before any page */
++	fb_reduced_motion();
++
+ 	if (fb_font_init() == false)
+ 		die("Unable to initialise the font system");
+ 
+--- a/include/netsurf/browser_window.h
++++ b/include/netsurf/browser_window.h
+@@ -810,4 +810,12 @@
+ nserror browser_window_show_certificates(
+ 		struct browser_window *bw);
+ 
++/**
++ * (OSSys) The option prefers_reduced_motion may have changed: the documents
++ * of the window, its frames and its iframes follow it.
++ *
++ * \param bw The browser window.
++ */
++void browser_window_media_changed(struct browser_window *bw);
++
+ #endif

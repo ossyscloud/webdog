@@ -1,0 +1,714 @@
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -137,6 +137,17 @@
+ 	if (width != svg->current_width || height != svg->current_height) {
+ 		source_data = content__get_source_data(c, &source_size);
+ 
++		/* (OSSys) parsed again into a diagram of its own: svgtiny_parse
++		 * adds to the shapes a diagram has, so each reformat drew
++		 * them all once more */
++		if (svg->diagram->shape_count > 0) {
++			struct svgtiny_diagram *d = svgtiny_create();
++			if (d != NULL) {
++				svgtiny_free(svg->diagram);
++				svg->diagram = d;
++			}
++		}
++
+ 		svgtiny_parse(svg->diagram,
+ 			      (const char *)source_data,
+ 			      source_size,
+@@ -185,6 +196,15 @@
+ 	transform[3] = (float) height / (float) c->height;
+ 	transform[4] = x;
+ 	transform[5] = y;
++	/* (OSSys) preserveAspectRatio's default, xMidYMid meet: the same scale
++	 * both ways, the smaller, centred in the box */
++	if (!diagram->stretch && diagram->sized && transform[0] != transform[3] &&
++			transform[0] > 0 && transform[3] > 0) {
++		float s = transform[0] < transform[3] ? transform[0] : transform[3];
++		transform[4] = x + (width - s * c->width) / 2;
++		transform[5] = y + (height - s * c->height) / 2;
++		transform[0] = transform[3] = s;
++	}
+ 
+ #define BGR(c) ((c) == svgtiny_TRANSPARENT ? NS_TRANSPARENT :		\
+ 		((svgtiny_RED((c))) |					\
+@@ -193,10 +213,24 @@
+ 
+ 	for (i = 0; i != diagram->shape_count; i++) {
+ 		if (diagram->shape[i].path) {
+-			pstyle.stroke_width = plot_style_int_to_fixed(
+-					diagram->shape[i].stroke_width);
+-			pstyle.stroke_colour = BGR(diagram->shape[i].stroke);
+-			pstyle.fill_colour = BGR(diagram->shape[i].fill);
++			/* (OSSys) the width unrounded, the fill rule, the line's
++			 * ends and the opacities */
++			const struct svgtiny_shape *sh = &diagram->shape[i];
++			memset(&pstyle, 0, sizeof pstyle);
++			pstyle.stroke_width = (plot_style_fixed)
++					(sh->stroke_width * PLOT_STYLE_SCALE + 0.5f);
++			pstyle.stroke_colour = BGR(sh->stroke);
++			pstyle.fill_colour = BGR(sh->fill);
++			pstyle.stroke_type = sh->stroke == svgtiny_TRANSPARENT ?
++					PLOT_OP_TYPE_NONE : PLOT_OP_TYPE_SOLID;
++			pstyle.fill_type = sh->fill == svgtiny_TRANSPARENT ?
++					PLOT_OP_TYPE_NONE : PLOT_OP_TYPE_SOLID;
++			pstyle.path_evenodd = sh->fill_rule == svgtiny_FILL_EVENODD;
++			pstyle.path_cap = sh->stroke_linecap;
++			pstyle.fill_transparency = (uint8_t) (255.5f -
++					255 * sh->fill_opacity);
++			pstyle.stroke_transparency = (uint8_t) (255.5f -
++					255 * sh->stroke_opacity);
+ 			res = ctx->plot->path(ctx,
+ 					&pstyle,
+ 					diagram->shape[i].path,
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -45,6 +45,23 @@
+ /* netsurf framebuffer library handle */
+ static nsfb_t *nsfb;
+ 
++/* (OSSys) Colours with an alpha between nothing and all (rgba(0,0,0,.06)),
++ * which NetSurf gives as (1-A)BGR and libnsfb drew as if opaque, are mixed
++ * with what is under them: fills, polygons, lines and text. */
++static float fb_alpha(colour c)
++{
++	unsigned t = (c >> 24) & 0xff;
++	/* (0: opaque; 1 is NS_TRANSPARENT's flag, which callers test for;
++	 * 0xff is opaque too, as the front end's own widgets give colours
++	 * in libnsfb's way, alpha first) */
++	if (t <= 1 || t == 0xff)
++		return 1;
++	return (255 - t) / 255.0f;
++}
++static void fb_fill_alpha(const nsfb_bbox_t *r, colour c, float a);
++static void fb_polygon_alpha(const int *p, unsigned int n, colour c, float a);
++static void fb_line_alpha(const nsfb_bbox_t *r, int width, colour c, float a);
++
+ 
+ /**
+  * \brief Sets a clip rectangle for subsequent plot operations.
+@@ -170,7 +187,13 @@
+ 
+ 		pen.stroke_colour = style->stroke_colour;
+ 		pen.stroke_width = plot_style_fixed_to_int(style->stroke_width);
+-		nsfb_plot_line(nsfb, &rect, &pen);
++		if (pen.stroke_type == NFSB_PLOT_OPTYPE_SOLID &&
++				fb_alpha(style->stroke_colour) < 1)
++			fb_line_alpha(&rect, pen.stroke_width,
++					style->stroke_colour,
++					fb_alpha(style->stroke_colour));
++		else
++			nsfb_plot_line(nsfb, &rect, &pen);
+ 	}
+ 
+ 	return NSERROR_OK;
+@@ -205,10 +228,30 @@
+ 	rect.y1 = nsrect->y1;
+ 
+ 	if (style->fill_type != PLOT_OP_TYPE_NONE) {
+-		nsfb_plot_rectangle_fill(nsfb, &rect, style->fill_colour);
+-	}
+-
+-	if (style->stroke_type != PLOT_OP_TYPE_NONE) {
++		float a = fb_alpha(style->fill_colour);
++		if (a < 1)
++			fb_fill_alpha(&rect, style->fill_colour, a);
++		else
++			nsfb_plot_rectangle_fill(nsfb, &rect, style->fill_colour);
++	}
++
++	if (style->stroke_type != PLOT_OP_TYPE_NONE &&
++			style->stroke_type != PLOT_OP_TYPE_DOT &&
++			style->stroke_type != PLOT_OP_TYPE_DASH &&
++			fb_alpha(style->stroke_colour) < 1) {
++		/* (a translucent outline: its four sides as fills) */
++		int w = plot_style_fixed_to_int(style->stroke_width);
++		float a = fb_alpha(style->stroke_colour);
++		nsfb_bbox_t s4[4];
++		if (w < 1)
++			w = 1;
++		s4[0] = (nsfb_bbox_t) { rect.x0, rect.y0, rect.x1, rect.y0 + w };
++		s4[1] = (nsfb_bbox_t) { rect.x0, rect.y1 - w, rect.x1, rect.y1 };
++		s4[2] = (nsfb_bbox_t) { rect.x0, rect.y0 + w, rect.x0 + w, rect.y1 - w };
++		s4[3] = (nsfb_bbox_t) { rect.x1 - w, rect.y0 + w, rect.x1, rect.y1 - w };
++		for (int k = 0; k < 4; k++)
++			fb_fill_alpha(&s4[k], style->stroke_colour, a);
++	} else if (style->stroke_type != PLOT_OP_TYPE_NONE) {
+ 		if (style->stroke_type == PLOT_OP_TYPE_DOT) {
+ 			dotted = true;
+ 		}
+@@ -245,6 +288,11 @@
+ 		   const int *p,
+ 		   unsigned int n)
+ {
++	float a = fb_alpha(style->fill_colour);
++	if (a < 1) {
++		fb_polygon_alpha(p, n, style->fill_colour, a);
++		return NSERROR_OK;
++	}
+ 	if (!nsfb_plot_polygon(nsfb, p, n, style->fill_colour)) {
+ 		return NSERROR_INVALID;
+ 	}
+@@ -252,6 +300,465 @@
+ }
+ 
+ 
++/* (OSSys) Paths (SVG pictures): each Bezier curve flattened into lines,
++ * the path filled by the nonzero or the even-odd rule and stroked, with edges
++ * smoothed, straight into the surface. The fill is worked out a row of pixels
++ * at a time, from four lines across each row and the exact part of each pixel
++ * they cross; the stroke is every line's distance from each pixel near it,
++ * joins round, ends as the path asks. */
++struct fbp_pt { float x, y; };
++struct fbp_path {
++	struct fbp_pt *pt;	/* points, every subpath's in turn */
++	int *start;		/* where each subpath starts in pt */
++	bool *closed;		/* whether it was closed */
++	int npt, npts, nsub, nsubs;
++	float x0, y0, x1, y1;	/* the points' extent */
++};
++
++static bool fbp_point(struct fbp_path *P, float x, float y)
++{
++	if (P->npt == P->npts) {
++		int n = P->npts ? P->npts * 2 : 64;
++		struct fbp_pt *pt = realloc(P->pt, n * sizeof *pt);
++		if (pt == NULL)
++			return false;
++		P->pt = pt;
++		P->npts = n;
++	}
++	P->pt[P->npt].x = x;
++	P->pt[P->npt].y = y;
++	P->npt++;
++	if (x < P->x0) P->x0 = x;
++	if (x > P->x1) P->x1 = x;
++	if (y < P->y0) P->y0 = y;
++	if (y > P->y1) P->y1 = y;
++	return true;
++}
++
++static bool fbp_subpath(struct fbp_path *P)
++{
++	if (P->nsub == P->nsubs) {
++		int n = P->nsubs ? P->nsubs * 2 : 8;
++		int *s = realloc(P->start, n * sizeof *s);
++		bool *c;
++		if (s == NULL)
++			return false;
++		P->start = s;
++		c = realloc(P->closed, n * sizeof *c);
++		if (c == NULL)
++			return false;
++		P->closed = c;
++		P->nsubs = n;
++	}
++	P->start[P->nsub] = P->npt;
++	P->closed[P->nsub] = false;
++	P->nsub++;
++	return true;
++}
++
++/* The path in the surface's pixels: false if it is not one, or for want of
++ * memory. */
++static bool fbp_flatten(struct fbp_path *P, const float *p, unsigned int n,
++		const float t[6])
++{
++	unsigned int i = 0;
++	float cx = 0, cy = 0;
++#define TX(x, y) (t[0] * (x) + t[2] * (y) + t[4])
++#define TY(x, y) (t[1] * (x) + t[3] * (y) + t[5])
++	P->x0 = P->y0 = 1e30f;
++	P->x1 = P->y1 = -1e30f;
++	while (i < n) {
++		int cmd = (int) p[i];
++		if (cmd == PLOTTER_PATH_MOVE && i + 2 < n) {
++			cx = TX(p[i + 1], p[i + 2]);
++			cy = TY(p[i + 1], p[i + 2]);
++			if (!fbp_subpath(P) || !fbp_point(P, cx, cy))
++				return false;
++			i += 3;
++		} else if (cmd == PLOTTER_PATH_LINE && i + 2 < n) {
++			if (P->nsub == 0 && (!fbp_subpath(P) || !fbp_point(P, cx, cy)))
++				return false;
++			cx = TX(p[i + 1], p[i + 2]);
++			cy = TY(p[i + 1], p[i + 2]);
++			if (!fbp_point(P, cx, cy))
++				return false;
++			i += 3;
++		} else if (cmd == PLOTTER_PATH_BEZIER && i + 6 < n) {
++			float x1 = TX(p[i + 1], p[i + 2]), y1 = TY(p[i + 1], p[i + 2]);
++			float x2 = TX(p[i + 3], p[i + 4]), y2 = TY(p[i + 3], p[i + 4]);
++			float x3 = TX(p[i + 5], p[i + 6]), y3 = TY(p[i + 5], p[i + 6]);
++			float len = hypotf(x1 - cx, y1 - cy) + hypotf(x2 - x1, y2 - y1) +
++					hypotf(x3 - x2, y3 - y2);
++			int k, steps = (int) ceilf(sqrtf(len * 2.5f));
++			if (steps < 1) steps = 1;
++			if (steps > 256) steps = 256;
++			if (P->nsub == 0 && (!fbp_subpath(P) || !fbp_point(P, cx, cy)))
++				return false;
++			for (k = 1; k <= steps; k++) {
++				float u = (float) k / steps, v = 1 - u;
++				float a = v * v * v, b = 3 * v * v * u, c = 3 * v * u * u,
++						d = u * u * u;
++				if (!fbp_point(P, a * cx + b * x1 + c * x2 + d * x3,
++						a * cy + b * y1 + c * y2 + d * y3))
++					return false;
++			}
++			cx = x3;
++			cy = y3;
++			i += 7;
++		} else if (cmd == PLOTTER_PATH_CLOSE) {
++			if (P->nsub > 0) {
++				struct fbp_pt s = P->pt[P->start[P->nsub - 1]];
++				P->closed[P->nsub - 1] = true;
++				/* (a path goes on from where its subpath began) */
++				cx = s.x;
++				cy = s.y;
++				if (i + 1 < n && (int) p[i + 1] != PLOTTER_PATH_MOVE) {
++					if (!fbp_subpath(P) || !fbp_point(P, cx, cy))
++						return false;
++				}
++			}
++			i += 1;
++		} else {
++			return false;
++		}
++	}
++#undef TX
++#undef TY
++	return P->npt > 0;
++}
++
++/* The surface's pixels: 32-bit ones only (false otherwise). */
++static bool fbp_surface(uint8_t **buf, int *line, int *w, int *h, bool *bgr)
++{
++	enum nsfb_format_e fmt;
++	if (nsfb_get_geometry(nsfb, w, h, &fmt) != 0 ||
++			nsfb_get_buffer(nsfb, buf, line) != 0)
++		return false;
++	if (fmt == NSFB_FMT_XRGB8888 || fmt == NSFB_FMT_ARGB8888)
++		*bgr = false;
++	else if (fmt == NSFB_FMT_XBGR8888 || fmt == NSFB_FMT_ABGR8888)
++		*bgr = true;
++	else
++		return false;
++	return true;
++}
++
++/* A pixel covered a (0 to 1) by the colour c (NetSurf's 0xBBGGRR). */
++static inline void fbp_blend(uint8_t *px, bool bgr, colour c, float a)
++{
++	uint32_t *q = (uint32_t *) px, v = *q;
++	int r = c & 0xff, g = (c >> 8) & 0xff, b = (c >> 16) & 0xff;
++	int k = (int) (a * 256 + 0.5f);
++	int dr, dg, db;
++	if (k <= 0)
++		return;
++	if (k > 256)
++		k = 256;
++	if (bgr) {
++		dr = v & 0xff; dg = (v >> 8) & 0xff; db = (v >> 16) & 0xff;
++	} else {
++		db = v & 0xff; dg = (v >> 8) & 0xff; dr = (v >> 16) & 0xff;
++	}
++	dr += ((r - dr) * k) >> 8;
++	dg += ((g - dg) * k) >> 8;
++	db += ((b - db) * k) >> 8;
++	if (bgr)
++		*q = (v & 0xff000000) | (db << 16) | (dg << 8) | dr;
++	else
++		*q = (v & 0xff000000) | (dr << 16) | (dg << 8) | db;
++}
++
++struct fbp_cross { float x; int dir; };
++
++static int fbp_cross_cmp(const void *a, const void *b)
++{
++	float d = ((const struct fbp_cross *) a)->x - ((const struct fbp_cross *) b)->x;
++	return d < 0 ? -1 : d > 0 ? 1 : 0;
++}
++
++/* Adds w to the coverage of the pixels from a to b (in pixels from the row's
++ * start, as fractions). */
++static inline void fbp_span(float *acc, int W, float a, float b, float w)
++{
++	int ia, ib;
++	if (a < 0) a = 0;
++	if (b > W) b = W;
++	if (b <= a)
++		return;
++	ia = (int) a;
++	ib = (int) b;
++	if (ia == ib) {
++		acc[ia] += (b - a) * w;
++		return;
++	}
++	acc[ia] += (ia + 1 - a) * w;
++	for (int i = ia + 1; i < ib; i++)
++		acc[i] += w;
++	if (ib < W)
++		acc[ib] += (b - ib) * w;
++}
++
++#define FBP_ROWS 4	/* lines across each row of pixels */
++
++static void fbp_fill(const struct fbp_path *P, const nsfb_bbox_t *clip,
++		uint8_t *buf, int line, bool bgr, colour c, float alpha,
++		bool evenodd)
++{
++	int x0 = (int) floorf(P->x0), x1 = (int) ceilf(P->x1);
++	int y0 = (int) floorf(P->y0), y1 = (int) ceilf(P->y1);
++	int W, ne = 0, nc;
++	float *acc;
++	struct fbp_pt *e;	/* edges as pairs of points */
++	struct fbp_cross *cr;
++
++	if (x0 < clip->x0) x0 = clip->x0;
++	if (y0 < clip->y0) y0 = clip->y0;
++	if (x1 > clip->x1) x1 = clip->x1;
++	if (y1 > clip->y1) y1 = clip->y1;
++	if (x1 <= x0 || y1 <= y0)
++		return;
++	W = x1 - x0;
++	acc = malloc(W * sizeof *acc);
++	e = malloc(2 * (P->npt + P->nsub) * sizeof *e);
++	cr = malloc((P->npt + P->nsub) * sizeof *cr);
++	if (acc == NULL || e == NULL || cr == NULL)
++		goto out;
++	/* every subpath closed, for filling */
++	for (int s = 0; s < P->nsub; s++) {
++		int a = P->start[s], b = s + 1 < P->nsub ? P->start[s + 1] : P->npt;
++		for (int k = a; k < b; k++) {
++			struct fbp_pt p = P->pt[k], q = P->pt[k + 1 < b ? k + 1 : a];
++			if (p.y == q.y)
++				continue;
++			e[2 * ne] = p;
++			e[2 * ne + 1] = q;
++			ne++;
++		}
++	}
++	for (int y = y0; y < y1; y++) {
++		bool any = false;
++		memset(acc, 0, W * sizeof *acc);
++		for (int s = 0; s < FBP_ROWS; s++) {
++			float sy = y + (s + 0.5f) / FBP_ROWS;
++			int wind = 0;
++			nc = 0;
++			for (int k = 0; k < ne; k++) {
++				struct fbp_pt p = e[2 * k], q = e[2 * k + 1];
++				float ya = p.y < q.y ? p.y : q.y, yb = p.y < q.y ? q.y : p.y;
++				if (sy < ya || sy >= yb)
++					continue;
++				cr[nc].x = p.x + (sy - p.y) * (q.x - p.x) / (q.y - p.y) - x0;
++				cr[nc].dir = q.y > p.y ? 1 : -1;
++				nc++;
++			}
++			if (nc < 2)
++				continue;
++			qsort(cr, nc, sizeof *cr, fbp_cross_cmp);
++			for (int k = 0; k + 1 < nc; k++) {
++				wind += evenodd ? 1 : cr[k].dir;
++				if (evenodd ? (wind & 1) : wind != 0) {
++					fbp_span(acc, W, cr[k].x, cr[k + 1].x,
++							1.0f / FBP_ROWS);
++					any = true;
++				}
++			}
++		}
++		if (!any)
++			continue;
++		for (int i = 0; i < W; i++) {
++			float a = acc[i];
++			if (a > 0)
++				fbp_blend(buf + y * line + (x0 + i) * 4, bgr, c,
++						(a > 1 ? 1 : a) * alpha);
++		}
++	}
++out:
++	free(acc);
++	free(e);
++	free(cr);
++}
++
++static void fbp_stroke(const struct fbp_path *P, const nsfb_bbox_t *clip,
++		uint8_t *buf, int line, bool bgr, colour c, float alpha,
++		float hw, int cap)
++{
++	float m = hw + 2;
++	int x0 = (int) floorf(P->x0 - m), x1 = (int) ceilf(P->x1 + m);
++	int y0 = (int) floorf(P->y0 - m), y1 = (int) ceilf(P->y1 + m);
++	int W, H;
++	float *cov;
++
++	if (x0 < clip->x0) x0 = clip->x0;
++	if (y0 < clip->y0) y0 = clip->y0;
++	if (x1 > clip->x1) x1 = clip->x1;
++	if (y1 > clip->y1) y1 = clip->y1;
++	if (x1 <= x0 || y1 <= y0)
++		return;
++	W = x1 - x0;
++	H = y1 - y0;
++	cov = calloc((size_t) W * H, sizeof *cov);
++	if (cov == NULL)
++		return;
++	for (int s = 0; s < P->nsub; s++) {
++		int a = P->start[s], b = s + 1 < P->nsub ? P->start[s + 1] : P->npt;
++		int nseg = P->closed[s] ? b - a : b - a - 1;
++		if (b - a == 1 && cap != 0)
++			nseg = 1;	/* (a dot, with round or square ends) */
++		for (int k = 0; k < nseg; k++) {
++			struct fbp_pt p = P->pt[a + k];
++			struct fbp_pt q = P->pt[a + k + 1 < b ? a + k + 1 : a];
++			float dx = q.x - p.x, dy = q.y - p.y;
++			float len2 = dx * dx + dy * dy, len = sqrtf(len2);
++			/* ends of the line: joins (round) unless it is the first or
++			 * last of an open subpath */
++			bool first = !P->closed[s] && k == 0;
++			bool last = !P->closed[s] && k == nseg - 1;
++			int sx0 = (int) floorf(fminf(p.x, q.x) - m), sx1 = (int) ceilf(fmaxf(p.x, q.x) + m);
++			int sy0 = (int) floorf(fminf(p.y, q.y) - m), sy1 = (int) ceilf(fmaxf(p.y, q.y) + m);
++			if (sx0 < x0) sx0 = x0;
++			if (sy0 < y0) sy0 = y0;
++			if (sx1 > x1) sx1 = x1;
++			if (sy1 > y1) sy1 = y1;
++			if (len2 < 1e-6f && cap != 1)
++				continue;
++			for (int y = sy0; y < sy1; y++) {
++				float py = y + 0.5f - p.y;
++				float *row = cov + (size_t) (y - y0) * W - x0;
++				for (int x = sx0; x < sx1; x++) {
++					float px = x + 0.5f - p.x, d, v, t;
++					t = len2 > 1e-6f ? (px * dx + py * dy) / len2 : 0;
++					if ((t < 0 && !(first && cap != 1)) ||
++							(t > 1 && !(last && cap != 1))) {
++						/* round: from the nearer end */
++						float ex = t < 0 ? px : px - dx;
++						float ey = t < 0 ? py : py - dy;
++						d = sqrtf(ex * ex + ey * ey);
++						v = hw - d + 0.5f;
++					} else {
++						/* across the line, and for a butt or
++						 * square end, along it too */
++						d = len > 0 ? fabsf(px * dy - py * dx) / len :
++								sqrtf(px * px + py * py);
++						v = hw - d + 0.5f;
++						if ((first && cap != 1) || (last && cap != 1)) {
++							float along = t * len;
++							float ext = cap == 2 ? hw : 0;
++							float w = 1;
++							if (first && cap != 1) {
++								float f = 0.5f + along + ext;
++								if (f < w) w = f;
++							}
++							if (last && cap != 1) {
++								float f = 0.5f + (len - along) + ext;
++								if (f < w) w = f;
++							}
++							if (w < v) v = w;
++						}
++					}
++					if (v <= 0)
++						continue;
++					if (v > 1)
++						v = 1;
++					if (v > row[x])
++						row[x] = v;
++				}
++			}
++		}
++	}
++	for (int y = 0; y < H; y++) {
++		float *row = cov + (size_t) y * W;
++		for (int x = 0; x < W; x++)
++			if (row[x] > 0)
++				fbp_blend(buf + (y0 + y) * line + (x0 + x) * 4, bgr, c,
++						row[x] * alpha);
++	}
++	free(cov);
++}
++
++/* (OSSys) A translucent fill of a rectangle (within the clip). */
++static void fb_fill_alpha(const nsfb_bbox_t *r, colour c, float a)
++{
++	uint8_t *buf;
++	int line, w, h;
++	bool bgr;
++	nsfb_bbox_t clip;
++	int x0, y0, x1, y1;
++	if (!fbp_surface(&buf, &line, &w, &h, &bgr))
++		return;
++	nsfb_plot_get_clip(nsfb, &clip);
++	x0 = r->x0 > clip.x0 ? r->x0 : clip.x0;
++	y0 = r->y0 > clip.y0 ? r->y0 : clip.y0;
++	x1 = r->x1 < clip.x1 ? r->x1 : clip.x1;
++	y1 = r->y1 < clip.y1 ? r->y1 : clip.y1;
++	if (x0 < 0) x0 = 0;
++	if (y0 < 0) y0 = 0;
++	if (x1 > w) x1 = w;
++	if (y1 > h) y1 = h;
++	for (int y = y0; y < y1; y++)
++		for (int x = x0; x < x1; x++)
++			fbp_blend(buf + y * line + x * 4, bgr, c & 0xffffff, a);
++}
++
++/* (OSSys) A translucent polygon, filled by the nonzero rule. */
++static void fb_polygon_alpha(const int *p, unsigned int n, colour c, float a)
++{
++	struct fbp_path P;
++	nsfb_bbox_t clip;
++	uint8_t *buf;
++	int line, w, h;
++	bool bgr;
++	memset(&P, 0, sizeof P);
++	if (n < 3 || !fbp_surface(&buf, &line, &w, &h, &bgr))
++		return;
++	nsfb_plot_get_clip(nsfb, &clip);
++	if (clip.x0 < 0) clip.x0 = 0;
++	if (clip.y0 < 0) clip.y0 = 0;
++	if (clip.x1 > w) clip.x1 = w;
++	if (clip.y1 > h) clip.y1 = h;
++	P.x0 = P.y0 = 1e30f;
++	P.x1 = P.y1 = -1e30f;
++	if (fbp_subpath(&P)) {
++		unsigned int i;
++		for (i = 0; i < n; i++)
++			if (!fbp_point(&P, p[2 * i], p[2 * i + 1]))
++				break;
++		if (i == n && clip.x1 > clip.x0 && clip.y1 > clip.y0)
++			fbp_fill(&P, &clip, buf, line, bgr, c & 0xffffff, a, false);
++	}
++	free(P.pt);
++	free(P.start);
++	free(P.closed);
++}
++
++/* (OSSys) A translucent line, as wide as given, its ends square to it. */
++static void fb_line_alpha(const nsfb_bbox_t *r, int width, colour c, float a)
++{
++	struct fbp_path P;
++	nsfb_bbox_t clip;
++	uint8_t *buf;
++	int line, w, h;
++	bool bgr;
++	float hw = (width < 1 ? 1 : width) / 2.0f;
++	memset(&P, 0, sizeof P);
++	if (!fbp_surface(&buf, &line, &w, &h, &bgr))
++		return;
++	nsfb_plot_get_clip(nsfb, &clip);
++	if (clip.x0 < 0) clip.x0 = 0;
++	if (clip.y0 < 0) clip.y0 = 0;
++	if (clip.x1 > w) clip.x1 = w;
++	if (clip.y1 > h) clip.y1 = h;
++	P.x0 = P.y0 = 1e30f;
++	P.x1 = P.y1 = -1e30f;
++	/* (NetSurf's lines run along pixel centres) */
++	if (fbp_subpath(&P) && fbp_point(&P, r->x0 + 0.5f, r->y0 + 0.5f) &&
++			fbp_point(&P, r->x1 + 0.5f, r->y1 + 0.5f) &&
++			clip.x1 > clip.x0 && clip.y1 > clip.y0)
++		fbp_stroke(&P, &clip, buf, line, bgr, c & 0xffffff, a, hw, 0);
++	free(P.pt);
++	free(P.start);
++	free(P.closed);
++}
++
+ /**
+  * Plots a path.
+  *
+@@ -272,7 +779,49 @@
+ 		unsigned int n,
+ 		const float transform[6])
+ {
+-	NSLOG(netsurf, INFO, "path unimplemented");
++	struct fbp_path P;
++	nsfb_bbox_t clip;
++	uint8_t *buf;
++	int line, w, h;
++	bool bgr;
++	float scale = sqrtf(fabsf(transform[0] * transform[3] -
++			transform[1] * transform[2]));
++
++	memset(&P, 0, sizeof P);
++	if (!fbp_surface(&buf, &line, &w, &h, &bgr)) {
++		NSLOG(netsurf, INFO, "path: not a 32-bit surface");
++		return NSERROR_OK;
++	}
++	nsfb_plot_get_clip(nsfb, &clip);
++	if (clip.x0 < 0) clip.x0 = 0;
++	if (clip.y0 < 0) clip.y0 = 0;
++	if (clip.x1 > w) clip.x1 = w;
++	if (clip.y1 > h) clip.y1 = h;
++	if (clip.x1 <= clip.x0 || clip.y1 <= clip.y0)
++		return NSERROR_OK;
++	if (fbp_flatten(&P, p, n, transform)) {
++		if (pstyle->fill_colour != NS_TRANSPARENT &&
++				pstyle->fill_transparency < 255)
++			fbp_fill(&P, &clip, buf, line, bgr, pstyle->fill_colour,
++					(255 - pstyle->fill_transparency) / 255.0f,
++					pstyle->path_evenodd);
++		if (pstyle->stroke_colour != NS_TRANSPARENT &&
++				pstyle->stroke_transparency < 255 &&
++				pstyle->stroke_width > 0) {
++			/* (a line thinner than a pixel: a pixel wide, fainter) */
++			float sw = plot_style_fixed_to_float(pstyle->stroke_width) * scale;
++			float a = (255 - pstyle->stroke_transparency) / 255.0f;
++			if (sw < 1) {
++				a *= sw;
++				sw = 1;
++			}
++			fbp_stroke(&P, &clip, buf, line, bgr, pstyle->stroke_colour,
++					a, sw / 2, pstyle->path_cap);
++		}
++	}
++	free(P.pt);
++	free(P.start);
++	free(P.closed);
+ 	return NSERROR_OK;
+ }
+ 
+@@ -448,7 +997,28 @@
+ 			loc.y1 = loc.y0 + bglyph->bitmap.rows;
+ 
+ 			/* now, draw to our target surface */
+-			if (bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
++			if (fb_alpha(fstyle->foreground) < 1 &&
++					bglyph->bitmap.width > 0 &&
++					bglyph->bitmap.rows > 0 &&
++					bglyph->bitmap.width * bglyph->bitmap.rows <= 65536) {
++				/* (OSSys) translucent text: the glyph's coverage
++				 * scaled by the colour's alpha */
++				static uint8_t cov[65536];
++				int gw = bglyph->bitmap.width, gh = bglyph->bitmap.rows;
++				int k = (int) (fb_alpha(fstyle->foreground) * 256);
++				bool mono = bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO;
++				for (int gy = 0; gy < gh; gy++) {
++					const uint8_t *row = bglyph->bitmap.buffer +
++							gy * bglyph->bitmap.pitch;
++					for (int gx = 0; gx < gw; gx++) {
++						int v = mono ? ((row[gx >> 3] >> (7 - (gx & 7))) & 1) * 255 :
++								row[gx];
++						cov[gy * gw + gx] = (uint8_t) ((v * k) >> 8);
++					}
++				}
++				nsfb_plot_glyph8(nsfb, &loc, cov, gw,
++						fstyle->foreground & 0xffffff);
++			} else if (bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+ 			    nsfb_plot_glyph1(nsfb,
+ 					     &loc,
+ 					     bglyph->bitmap.buffer,
+--- a/include/netsurf/plot_style.h
++++ b/include/netsurf/plot_style.h
+@@ -79,6 +79,11 @@
+ 	colour stroke_colour; /**< Colour of stroke */
+ 	plot_operation_type_t fill_type; /**< Fill plot type */
+ 	colour fill_colour; /**< Colour of fill */
++	/* (OSSys) for paths: 0 for each is what every other plot has */
++	uint8_t path_evenodd; /**< filled by the even-odd rule, not nonzero */
++	uint8_t path_cap; /**< 0 butt, 1 round, 2 square */
++	uint8_t fill_transparency; /**< 255 less the fill's alpha */
++	uint8_t stroke_transparency; /**< 255 less the stroke's alpha */
+ } plot_style_t;
+ 
+ 

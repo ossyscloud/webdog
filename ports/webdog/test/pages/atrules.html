@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html><head><title>At-rules</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+.b { height: 4px; width: 10px; background: #8090a0; }
+/* @layer: its rules apply, in the order they come; a statement names layers and nothing else */
+@layer theme, base;
+@layer base { #layer { width: 120px; } }
+#after-statement { width: 121px; }
+@layer outer { @layer inner { #layer-nested { width: 122px; } } }
+@layer x { @media (min-width: 1px) { #layer-media { width: 130px; } } }
+@layer x { @media (max-width: 1px) { #layer-media-not { width: 140px; } } }
+/* @media inside @media: both must hold */
+@media (max-width: 1px) { @media (min-width: 1px) { #media-nested { width: 150px; } } }
+@media (min-width: 1px) { @media (min-width: 2px) { #media-nested-yes { width: 151px; } } }
+/* @supports */
+@supports (display: flex) { #sup-yes { width: 160px; } }
+@supports (display: nonsense) { #sup-value-no { width: 161px; } }
+@supports (no-such-property: 1px) { #sup-prop-no { width: 162px; } }
+@supports not (no-such-property: 1px) { #sup-not { width: 163px; } }
+@supports (color: red) and (width: calc(1px + 1%)) { #sup-and { width: 164px; } }
+@supports (a: b) or (display: block) { #sup-or { width: 165px; } }
+@supports (display: block) and (a: b) { #sup-and-no { width: 166px; } }
+@supports selector(:has(a)) { #sup-selector { width: 167px; } }
+@supports selector(:no-such-thing) { #sup-selector-no { width: 168px; } }
+@supports (--anything: 1) { #sup-custom { width: 169px; } }
+@supports ((display: grid) and (not (display: nonsense))) or (a: b) { #sup-nested { width: 170px; } }
+@supports (display: flex) { @media (max-width: 1px) { #sup-media-no { width: 171px; } } }
+@supports (display: nonsense) { @layer y { #sup-layer-no { width: 172px; } } }
+@supports display: flex { #sup-bad { width: 173px; } }
+/* selectors: pseudo-classes and pseudo-elements that are known and never match, in lists */
+#sel-list, ::backdrop, ::file-selector-button { width: 180px; }
+#sel-host, :host { width: 181px; }
+#sel-never::placeholder { width: 182px; }
+#sel-not:not(:focus-visible) { width: 183px; }
+#sel-any:any-link { display: block; width: 184px; }
+#sel-moz, ::-moz-selection { width: 185px; }
+#sel-fn, :host(.x), ::part(y) { width: 186px; }
+/* inset */
+.box { position: relative; width: 400px; height: 300px; }
+.box > div { position: absolute; background: #c0d0e0; }
+#inset4 { inset: 10px 20px 30px 40px; }
+#inset1 { inset: 5px; }
+#inset-center { inset: 0; margin: auto; width: 100px; height: 50px; }
+#inset-block { inset-block: 7px 9px; left: 0; width: 10px; }
+#inset-inline { inset-inline: 11px; top: 0; height: 10px; }
+#inset-start { inset-block-start: 3px; inset-inline-start: 4px; width: 10px; height: 10px; }
+#inset-var { --i: 12px; inset: var(--i); }
+#inset-pct { inset: 10% auto auto 25%; width: 10px; height: 10px; }
+/* @property: an initial value; not inherited unless it says so */
+@property --pw { syntax: "<length>"; inherits: false; initial-value: 77px; }
+@property --pi { syntax: "<length>"; inherits: true; initial-value: 33px; }
+@property --none { syntax: "*"; inherits: false; }
+#p-initial { width: var(--pw); }
+#p-parent { --pw: 10px; --pi: 44px; }
+#p-own { --pw: 55px; width: var(--pw); }
+#p-not-inherited { width: var(--pw); }
+#p-inherit-initial { width: var(--pi); }
+#p-inherited { width: var(--pi); }
+#p-no-initial { width: 91px; width: var(--none, 92px); }
+</style></head>
+<body>
+<div id="layer" class="b"></div>
+<div id="after-statement" class="b"></div>
+<div id="layer-nested" class="b"></div>
+<div id="layer-media" class="b"></div>
+<div id="layer-media-not" class="b"></div>
+<div id="media-nested" class="b"></div>
+<div id="media-nested-yes" class="b"></div>
+<div id="sup-yes" class="b"></div>
+<div id="sup-value-no" class="b"></div>
+<div id="sup-prop-no" class="b"></div>
+<div id="sup-not" class="b"></div>
+<div id="sup-and" class="b"></div>
+<div id="sup-or" class="b"></div>
+<div id="sup-and-no" class="b"></div>
+<div id="sup-selector" class="b"></div>
+<div id="sup-selector-no" class="b"></div>
+<div id="sup-custom" class="b"></div>
+<div id="sup-nested" class="b"></div>
+<div id="sup-media-no" class="b"></div>
+<div id="sup-layer-no" class="b"></div>
+<div id="sup-bad" class="b"></div>
+<div id="p-initial" class="b"></div>
+<div id="p-parent"><div id="p-own" class="b"></div><div id="p-not-inherited" class="b"></div><div id="p-inherited" class="b"></div></div>
+<div id="p-inherit-initial" class="b"></div>
+<div id="p-no-initial" class="b"></div>
+<div id="sel-list" class="b"></div>
+<div id="sel-host" class="b"></div>
+<div id="sel-never" class="b"></div>
+<div id="sel-not" class="b"></div>
+<a id="sel-any" class="b" href="#x"></a>
+<div id="sel-moz" class="b"></div>
+<div id="sel-fn" class="b"></div>
+<div class="box" id="box">
+<div id="inset4"></div><div id="inset1"></div><div id="inset-center"></div><div id="inset-block"></div>
+<div id="inset-inline"></div><div id="inset-start"></div><div id="inset-var"></div><div id="inset-pct"></div>
+</div>
+<script>
+function w(id) { return document.getElementById(id).getBoundingClientRect().width; }
+function wantw(id, n) { var g = w(id); return g === n || "width " + g + " not " + n; }
+function at(id, l, t, wd, h) {
+  var b = document.getElementById("box").getBoundingClientRect(), r = document.getElementById(id).getBoundingClientRect();
+  var got = [r.left - b.left, r.top - b.top, r.width, r.height].map(Math.round).join(",");
+  return got === [l, t, wd, h].join(",") || got;
+}
+window.addEventListener("load", function () { setTimeout(function () {
+  T("layer.applies", function () { return wantw("layer", 120); });
+  T("layer.statement", function () { return wantw("after-statement", 121); });
+  T("layer.nested", function () { return wantw("layer-nested", 122); });
+  T("layer.media", function () { return wantw("layer-media", 130); });
+  T("layer.media-not", function () { return wantw("layer-media-not", 10); });
+  T("media.nested-not", function () { return wantw("media-nested", 10); });
+  T("media.nested", function () { return wantw("media-nested-yes", 151); });
+  T("supports.declaration", function () { return wantw("sup-yes", 160); });
+  T("supports.value-not", function () { return wantw("sup-value-no", 10); });
+  T("supports.property-not", function () { return wantw("sup-prop-no", 10); });
+  T("supports.not", function () { return wantw("sup-not", 163); });
+  T("supports.and", function () { return wantw("sup-and", 164); });
+  T("supports.or", function () { return wantw("sup-or", 165); });
+  T("supports.and-not", function () { return wantw("sup-and-no", 10); });
+  T("supports.selector", function () { return wantw("sup-selector", 167); });
+  T("supports.selector-not", function () { return wantw("sup-selector-no", 10); });
+  T("supports.custom", function () { return wantw("sup-custom", 169); });
+  T("supports.nested", function () { return wantw("sup-nested", 170); });
+  T("supports.media-inside", function () { return wantw("sup-media-no", 10); });
+  T("supports.layer-inside", function () { return wantw("sup-layer-no", 10); });
+  T("supports.malformed", function () { return wantw("sup-bad", 10); });
+  T("property.initial", function () { return wantw("p-initial", 77); });
+  T("property.declared", function () { return wantw("p-own", 55); });
+  T("property.not-inherited", function () { return wantw("p-not-inherited", 77); });
+  T("property.inherits-initial", function () { return wantw("p-inherit-initial", 33); });
+  T("property.inherits", function () { return wantw("p-inherited", 44); });
+  T("property.no-initial", function () { return wantw("p-no-initial", 92); });
+  T("property.computed", function () { var v = getComputedStyle(document.getElementById("p-initial")).getPropertyValue("--pw").trim(); return v === "77px" || v; });
+  T("selector.unknown-element-in-list", function () { return wantw("sel-list", 180); });
+  T("selector.host-in-list", function () { return wantw("sel-host", 181); });
+  T("selector.never-element", function () { return wantw("sel-never", 10); });
+  T("selector.not-never", function () { return wantw("sel-not", 183); });
+  T("selector.any-link", function () { return wantw("sel-any", 184); });
+  T("selector.other-engine-invalid", function () { return wantw("sel-moz", 10); });
+  T("selector.never-functions", function () { return wantw("sel-fn", 186); });
+  T("inset.four", function () { return at("inset4", 40, 10, 340, 260); });
+  T("inset.one", function () { return at("inset1", 5, 5, 390, 290); });
+  T("inset.centred", function () { return at("inset-center", 150, 125, 100, 50); });
+  T("inset.block", function () { return at("inset-block", 0, 7, 10, 284); });
+  T("inset.inline", function () { return at("inset-inline", 11, 0, 378, 10); });
+  T("inset.start", function () { return at("inset-start", 4, 3, 10, 10); });
+  T("inset.var", function () { return at("inset-var", 12, 12, 376, 276); });
+  T("inset.percent", function () { return at("inset-pct", 100, 30, 10, 10); });
+}, 200); });
+</script>
+</body></html>
