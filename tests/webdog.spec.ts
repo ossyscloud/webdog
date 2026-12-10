@@ -29,3 +29,41 @@ test("WebDog shows a local page, with what its script wrote", async ({ page, bro
   await win.locator(".close").click();
   await expect(win).toHaveCount(0, { timeout: 20_000 });
 });
+
+// On a screen with two pixels to each of the desktop's, WebDog's window is as big on the desktop and holds twice the pixels
+// each way; the page is laid out as before and drawn twice as large in them (a 300 by 120 box is 600 by 240), and a click
+// lands where it is on the desktop.
+test.describe("on a dense screen", () => {
+  test.use({ deviceScaleFactor: 2 });
+  test("WebDog draws pages at the screen's density, the same size on the desktop, and a click lands on the box", async ({ page, browserName }) => {
+    test.skip(browserName !== "chromium", "Chromium only");
+    test.setTimeout(180_000);
+    await boot(page);
+    const term = await openTerminal(page);
+    await sh(page, term, `printf '%s\\n' '<html><body style="margin:0;background:#fff"><div id=b style="background:#1060c0;width:300px;height:120px" title="#c00000" onclick="this.style.background=this.title">box</div></body></html>' > /home/d.html`);
+    await sh(page, term, "'/apps/Internet/!WebDog/!Run' file:///home/d.html &");
+    const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
+    await expect(win).toBeVisible({ timeout: 60_000 });
+    const canvas = win.locator("canvas");
+    const count = (rgb: string) => canvas.evaluate((c, want) => {
+      const cv = c as HTMLCanvasElement;
+      const d = cv.getContext("2d")!.getImageData(0, 0, cv.width, cv.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (`${d[i]},${d[i + 1]},${d[i + 2]}` === want) n++;
+      return n;
+    }, rgb);
+    await expect.poll(() => count("16,96,192"), { timeout: 60_000 }).toBeGreaterThan(120_000);
+    expect(await canvas.evaluate((c) => [(c as HTMLCanvasElement).width, c.clientWidth])).toEqual([1920, 960]);
+    const top = await canvas.evaluate((c) => {
+      const cv = c as HTMLCanvasElement;
+      const d = cv.getContext("2d")!.getImageData(20, 0, 1, cv.height).data;
+      for (let y = 0; y < cv.height; y++) if (d[y * 4] === 16 && d[y * 4 + 1] === 96 && d[y * 4 + 2] === 192) return y;
+      return -1;
+    });
+    expect(top).toBeGreaterThan(0);
+    await canvas.click({ position: { x: 150, y: top / 2 + 60 } });
+    await expect.poll(() => count("192,0,0"), { timeout: 20_000 }).toBeGreaterThan(120_000);
+    await win.locator(".close").click();
+    await expect(win).toHaveCount(0, { timeout: 20_000 });
+  });
+});

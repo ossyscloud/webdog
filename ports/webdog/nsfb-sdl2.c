@@ -17,6 +17,11 @@
  *   - The window taking the keyboard is counted in nsfb_sdl2_focus_gained (and returned as a
  *     timeout, so that the front end looks at once): the front end then asks the desktop's settings
  *     again.
+ *   - On a dense screen the window is a high-density one (SDL_WINDOW_ALLOW_HIGHDPI, unless SDL's
+ *     SDL_VIDEO_HIGHDPI_DISABLED is 1): its size and the pointer come in points (the desktop's pixels), and the
+ *     framebuffer is its pixels, density times as many each way (nsfb_sdl2_density, which the front
+ *     end reads to draw pages and its furniture that much larger). Positions and sizes are made
+ *     pixels here. At a density of 1 they pass as they are.
  */
 
 #include <stdbool.h>
@@ -43,6 +48,19 @@ static nsfb_event_t pending;
 static bool have_pending;
 /* How many times the window has taken the keyboard (read by the front end). */
 unsigned int nsfb_sdl2_focus_gained;
+/* The window's pixels to each of its points (1 but on a dense screen). */
+static float density = 1;
+
+float nsfb_sdl2_density(void)
+{
+	return density;
+}
+
+/* A position in points as pixels. */
+static int pixel_of(int v)
+{
+	return density == 1 ? v : (int)(v * density + 0.5f);
+}
 static nsfb_plotfn_copy_t *sw_copy;
 
 /* The front end's pointer shapes, by number: 0 the arrow, 1 the hand, 2 the caret, 3 a menu,
@@ -215,9 +233,10 @@ static int sdl2_set_geometry(nsfb_t *nsfb, int width, int height, enum nsfb_form
 	if (window == NULL)
 		return 0; /* (before initialise: the window is made with this size) */
 
-	SDL_GetWindowSize(window, &w, &h);
+	SDL_GetWindowSizeInPixels(window, &w, &h);
 	if (w != width || h != height)
-		SDL_SetWindowSize(window, width, height);
+		SDL_SetWindowSize(window, density == 1 ? width : (int)(width / density + 0.5f),
+			density == 1 ? height : (int)(height / density + 0.5f));
 	damaged = false;
 	if (take_surface(nsfb) != 0)
 		return -1;
@@ -230,6 +249,8 @@ static int sdl2_set_geometry(nsfb_t *nsfb, int width, int height, enum nsfb_form
 
 static int sdl2_initialise(nsfb_t *nsfb)
 {
+	int w, h, pw, ph;
+
 	if (window != NULL || nsfb->bpp != 32)
 		return -1;
 
@@ -239,11 +260,17 @@ static int sdl2_initialise(nsfb_t *nsfb)
 		return -1;
 	}
 	window = SDL_CreateWindow(getenv("WEBDOG_TITLE") ? getenv("WEBDOG_TITLE") : "WebDog",
-		SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, nsfb->width, nsfb->height, SDL_WINDOW_RESIZABLE);
+		SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, nsfb->width, nsfb->height,
+		SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
 	if (window == NULL) {
 		fprintf(stderr, "netsurf: SDL: %s\n", SDL_GetError());
 		return -1;
 	}
+	/* (The size asked for is in points: the framebuffer is the window's pixels.) */
+	SDL_GetWindowSize(window, &w, &h);
+	SDL_GetWindowSizeInPixels(window, &pw, &ph);
+	if (w > 0 && pw > w)
+		density = (float)pw / (float)w;
 	SDL_ShowCursor(SDL_ENABLE);
 	if (take_surface(nsfb) != 0)
 		return -1;
@@ -304,8 +331,8 @@ static bool translate(nsfb_t *nsfb, const SDL_Event *e, nsfb_event_t *event)
 
 	case SDL_MOUSEMOTION:
 		event->type = NSFB_EVENT_MOVE_ABSOLUTE;
-		event->value.vector.x = e->motion.x;
-		event->value.vector.y = e->motion.y;
+		event->value.vector.x = pixel_of(e->motion.x);
+		event->value.vector.y = pixel_of(e->motion.y);
 		event->value.vector.z = 0;
 		return true;
 
@@ -316,11 +343,14 @@ static bool translate(nsfb_t *nsfb, const SDL_Event *e, nsfb_event_t *event)
 
 	case SDL_WINDOWEVENT:
 		if (e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
-			if (e->window.data1 == nsfb->width && e->window.data2 == nsfb->height)
+			int w = e->window.data1, h = e->window.data2;
+			if (density != 1)
+				SDL_GetWindowSizeInPixels(window, &w, &h);
+			if (w == nsfb->width && h == nsfb->height)
 				return false;
 			event->type = NSFB_EVENT_RESIZE;
-			event->value.resize.w = e->window.data1;
-			event->value.resize.h = e->window.data2;
+			event->value.resize.w = w;
+			event->value.resize.h = h;
 			return true;
 		}
 		if (e->window.event == SDL_WINDOWEVENT_EXPOSED) {

@@ -1,0 +1,127 @@
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -62,6 +62,54 @@
+ #include "html/webinput.h"
+ #include <ossys/abi.h>
+ 
++/* OSSys: on a dense screen the framebuffer has more pixels than the desktop has (libnsfb's SDL 2
++ * surface says how many to each of the desktop's: nsfb_sdl2_density). Pages are drawn at that scale
++ * (laid out as before, drawn finer: their text by FreeType at the larger size), and the furniture is
++ * made as much larger: the toolbar and scroll bars by their options, their pictures scaled once. A step
++ * of the wheel or an arrow key scrolls as far on the desktop as before. At 1 nothing changes. */
++float nsfb_sdl2_density(void);
++static float fb_density = 1;
++#define FB_PX(v) (fb_density == 1 ? (v) : (int)((v) * fb_density + 0.5f))
++
++/* A picture made d times as large, each of its pixels repeated (pictures are 32 bits a pixel). */
++static void fb_scale_bitmap(struct fbtk_bitmap *b, float d)
++{
++	int w = (int)(b->width * d + 0.5f), h = (int)(b->height * d + 0.5f), x, y;
++	const uint32_t *from = (const uint32_t *)b->pixdata;
++	uint32_t *to;
++
++	if (w < 1 || h < 1 || (to = malloc((size_t)w * h * 4)) == NULL)
++		return;
++	for (y = 0; y < h; y++)
++		for (x = 0; x < w; x++)
++			to[y * w + x] = from[(int)(y / d) * b->width + (int)(x / d)];
++	b->pixdata = (uint8_t *)to;
++	b->width = w;
++	b->height = h;
++}
++
++static void fb_dense(void)
++{
++	struct fbtk_bitmap *furniture[] = {
++		&left_arrow, &right_arrow, &reload, &stop_image, &history_image, &left_arrow_g,
++		&right_arrow_g, &reload_g, &stop_image_g, &history_image_g, &scrolll, &scrollr, &scrollu,
++		&scrolld, &osk_image, &throbber0, &throbber1, &throbber2, &throbber3, &throbber4,
++		&throbber5, &throbber6, &throbber7, &throbber8,
++	};
++	size_t i;
++
++	fb_density = nsfb_sdl2_density();
++	if (fb_density <= 1) {
++		fb_density = 1;
++		return;
++	}
++	for (i = 0; i < sizeof furniture / sizeof furniture[0]; i++)
++		fb_scale_bitmap(furniture[i], fb_density);
++	nsoption_set_int(fb_toolbar_size, FB_PX(nsoption_int(fb_toolbar_size)));
++	nsoption_set_int(fb_furniture_size, FB_PX(nsoption_int(fb_furniture_size)));
++	nsoption_set_int(scale, FB_PX(nsoption_int(scale)));
++}
++
+ 
+ #define NSFB_TOOLBAR_DEFAULT_LAYOUT "blfsrutc"
+ 
+@@ -788,7 +836,7 @@
+ 			if (browser_window_scroll_at_point(gw->bw,
+ 							   x, y,
+ 							   0, -100) == false)
+-				widget_scroll_y(gw, -100, false);
++				widget_scroll_y(gw, FB_PX(-100), false);
+ 			break;
+ 
+ 		case NSFB_KEY_MOUSE_5:
+@@ -796,7 +844,7 @@
+ 			if (browser_window_scroll_at_point(gw->bw,
+ 							   x, y,
+ 							   0, 100) == false)
+-				widget_scroll_y(gw, 100, false);
++				widget_scroll_y(gw, FB_PX(100), false);
+ 			break;
+ 
+ 		default:
+@@ -1061,7 +1109,7 @@
+ 				/* no modifier */
+ 				if (browser_window_key_press(gw->bw,
+ 						NS_KEY_RIGHT) == false)
+-					widget_scroll_x(gw, 100, false);
++					widget_scroll_x(gw, FB_PX(100), false);
+ 			}
+ 			break;
+ 
+@@ -1085,20 +1133,20 @@
+ 				/* no modifier */
+ 				if (browser_window_key_press(gw->bw,
+ 						NS_KEY_LEFT) == false)
+-					widget_scroll_x(gw, -100, false);
++					widget_scroll_x(gw, FB_PX(-100), false);
+ 			}
+ 			break;
+ 
+ 		case NSFB_KEY_UP:
+ 			if (browser_window_key_press(gw->bw,
+ 					NS_KEY_UP) == false)
+-				widget_scroll_y(gw, -100, false);
++				widget_scroll_y(gw, FB_PX(-100), false);
+ 			break;
+ 
+ 		case NSFB_KEY_DOWN:
+ 			if (browser_window_key_press(gw->bw,
+ 					NS_KEY_DOWN) == false)
+-				widget_scroll_y(gw, 100, false);
++				widget_scroll_y(gw, FB_PX(100), false);
+ 			break;
+ 
+ 		case NSFB_KEY_MINUS:
+@@ -1118,7 +1166,7 @@
+ 		case NSFB_KEY_0:
+ 			if (modifier & FBTK_MOD_RCTRL ||
+ 					modifier & FBTK_MOD_LCTRL) {
+-				browser_window_set_scale(gw->bw, 1.0, true);
++				browser_window_set_scale(gw->bw, fb_density, true);
+ 			}
+ 			break;
+ 
+@@ -2539,6 +2587,9 @@
+ 
+ 	framebuffer_set_cursor(&pointer_image);
+ 
++	/* OSSys: drawn at the screen's density */
++	fb_dense();
++
+ 	/* OSSys: the desktop's reduced-motion setting, before any page */
+ 	fb_reduced_motion();
+ 

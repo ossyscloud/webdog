@@ -145,6 +145,12 @@
 # start and whenever its window takes the keyboard, which nsfb-sdl2.c counts; on a change every document's
 # styles are selected again and matchMedia's lists hear "change"); NetSurf's option prefers_reduced_motion
 # still reduces it whatever the desktop says.
+# On a dense screen (patches/webxscale.patch, with nsfb-sdl2.c's high-density window): the window is made with
+# SDL_WINDOW_ALLOW_HIGHDPI (unless SDL_VIDEO_HIGHDPI_DISABLED=1), so its framebuffer has the screen's pixels, density times
+# the window's size each way; the front end draws pages at that scale (NetSurf's own zoom: laid out at the
+# window's size, text drawn by FreeType at the larger size, pictures scaled), the toolbar and scroll bars by their
+# options that much larger and their pictures scaled once at the start, and steps of the wheel and arrow keys that
+# much further. At a density of 1 the window, the framebuffer and every drawing are as before.
 #
 # Intl (intl/: intl.c, intl_zone.cc and intl.js, OSSys's own): ECMAScript's Intl on ICU 79.1 (toolchains/ports/icu,
 # threaded; Unicode licence), whose code is linked in and whose data is a file of its own, Resources/icudt79l.dat,
@@ -613,6 +619,9 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
                       packages/c, BSD-3-Clause, whose runtime is in SDL's library), at the
                       start and whenever the window takes the keyboard, styles then
                       selected again and matchMedia's lists told;
+                      ossys/webxscale.patch (in netsurf/): on a dense screen pages are
+                      drawn at the screen's density (laid out as before, drawn finer)
+                      and the toolbar, scroll bars and their pictures made as much larger;
                       ossys/intl.c, ossys/intl_zone.cc and ossys/intl.js, ECMAScript's Intl on
                       ICU (new files, compiled and linked into it, intl.js as bytecode;
                       ossys_native.c installs it), with ossys/icu-filter.json, the filter
