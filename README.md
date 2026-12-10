@@ -7,8 +7,7 @@ recipe sources WebDog's libs.sh (NetSurf's libraries, built for both);
 WebDog's runs the GNU Autotools of ossys-gnu.
 
 Licence: GPL-2.0-only (MIT for the files that change NetSurf's libraries).
-NOTICE says which files are under which licence; the recipes and tests are
-OSSys's own, BSD-3-Clause.
+NOTICE says which files are under which licence; OSSys's own files here (the recipes, the scripts, the applications and the tests) are under GPL-2.0-only, as the component is.
 
 Optional: an image built without it simply has none of its applications. It
 builds on the base and on ossys-gnu.

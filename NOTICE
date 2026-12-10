@@ -1,15 +1,26 @@
 webdog: which files are under which licence
 
-The recipes (each ports/<name>/build.sh and the scripts beside it, but any
-listed below), the tests, component.json, this NOTICE and README.md are
-OSSys's own work, under OSSys's BSD 3-Clause licence (below). So are the files
-of OSSys's own listed as such in their headers, written to be compiled with a
-program but not derived from it. A patch, and a file derived from a program or
-written to be compiled into it as part of it, is under that program's licence,
-as its header says; LICENSE holds the full text of the GNU GPL, version 2.
-Where a recipe edits the program's source in place (sed or Python in
-build.sh), the edit, as a change to that program, is under the program's
-licence; the recipe's own text is OSSys's.
+Everything here that is OSSys's own work is under the GNU General Public License, version 2 only
+(GPL-2.0-only), whose full text is LICENSE: the recipes (each
+ports/<name>/build.sh and the scripts beside it), the files of OSSys's own
+written to be compiled with a program, the applications' files under apps/,
+the tests, component.json, this NOTICE and README.md.
+
+    Copyright (c) 2026, Nick Brown
+
+    This is free software: you can redistribute it and/or modify it under
+    the terms of the GNU General Public License, version 2 only,
+    as published by the Free Software Foundation. It is distributed in the
+    hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+    implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+    See the GNU General Public License for more details.
+
+The files listed below are not under that licence but under the licence of
+the program they belong to: a patch, and a file derived from a program or
+written as part of it, as its header says. Where a recipe edits a program's
+source in place (sed or Python in build.sh), the edit, as a change to that
+program, is under the program's licence; the recipe's own text is under
+this component's.
 
 The programs' own sources are not kept here: each recipe fetches its release
 by URL and checks it by SHA-256. The image carries each program's licence and
@@ -29,38 +40,6 @@ ports/webdog
     LICENSES/MIT-libcss.txt, MIT-libdom.txt, MIT-libsvgtiny.txt and
     MIT-libnsfb.txt. Edits made in place by build.sh are
     NetSurf's licence. resources/, libs.sh, the wait-path list and the tests
-    are OSSys's own.
+    are OSSys's own, under GPL-2.0-only.
 ports/elinks/patches/gnutls.patch, quickjs-ng-interrupt.patch
     ELinks, GPL-2.0-only; and ELinks's edits made in place by build.sh.
-
-
-OSSys's licence
-
-BSD 3-Clause License
-
-Copyright (c) 2026, Nick Brown
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its
-   contributors may be used to endorse or promote products derived from
-   this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
