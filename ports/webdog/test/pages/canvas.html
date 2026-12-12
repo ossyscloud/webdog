@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html><head><title>Canvas 2D</title><script src="check.js"></script></head>
+<body style="margin:0; background:#ffffff">
+<!-- The canvas element's 2D context: what a script draws is read back through getImageData (and the page's own
+pixels are judged by the runner for the box at 20, 20: 100 by 50 CSS pixels, a blue fill with a red square). -->
+<img id="im" src="/img/20c060.png" style="position:absolute; left:20px; top:200px">
+<canvas id="c" width="200" height="100" style="display:none"></canvas>
+<canvas id="vis" width="100" height="50" style="position:absolute; left:20px; top:20px"></canvas>
+<script>
+var c = document.getElementById("c"), x = c.getContext("2d");
+function px(cx, X, Y) { var d = cx.getImageData(X, Y, 1, 1).data; return d[0] + "," + d[1] + "," + d[2] + "," + d[3]; }
+function at(X, Y) { return px(x, X, Y); }
+function C(name, X, Y, want) { T(name, function () { var g = at(X, Y); return g === want || g; }); }
+T("canvas.context-class", function () { return x instanceof CanvasRenderingContext2D && x.canvas === c && c.getContext("2d") === x; });
+T("canvas.other-contexts-null", function () { return c.getContext("webgl") === null && c.getContext("webgl2") === null; });
+T("canvas.size-default", function () { var e = document.createElement("canvas"); return e.width === 300 && e.height === 150; });
+x.fillStyle = "#ff0000"; x.fillRect(10, 10, 20, 20);
+C("canvas.fill-rect", 15, 15, "255,0,0,255");
+C("canvas.fill-rect-outside", 35, 15, "0,0,0,0");
+x.fillStyle = "rgba(0, 0, 255, 0.5)"; x.fillRect(50, 10, 20, 20);
+C("canvas.fill-alpha", 55, 15, "0,0,255,128");
+T("canvas.fillstyle-serialised", function () { x.fillStyle = "RED"; var a = x.fillStyle; x.fillStyle = "#00F"; return a === "#ff0000" && x.fillStyle === "#0000ff" || a + " " + x.fillStyle; });
+x.fillStyle = "#00ff00"; x.strokeStyle = "#0000ff"; x.lineWidth = 4;
+x.strokeRect(100, 10, 30, 30);
+C("canvas.stroke-rect", 101, 25, "0,0,255,255");
+C("canvas.stroke-rect-inside", 115, 25, "0,0,0,0");
+x.beginPath(); x.moveTo(10, 60); x.lineTo(40, 60); x.lineTo(25, 90); x.closePath(); x.fillStyle = "#ffff00"; x.fill();
+C("canvas.path-fill", 25, 65, "255,255,0,255");
+C("canvas.path-outside", 12, 85, "0,0,0,0");
+x.beginPath(); x.arc(70, 75, 15, 0, Math.PI * 2); x.fillStyle = "#ff00ff"; x.fill();
+C("canvas.arc", 70, 75, "255,0,255,255");
+C("canvas.arc-outside", 70, 55, "0,0,0,0");
+x.beginPath(); x.rect(100, 60, 30, 30); x.rect(108, 68, 14, 14); x.fillStyle = "#00ffff"; x.fill("evenodd");
+C("canvas.evenodd-hole", 115, 75, "0,0,0,0");
+C("canvas.evenodd-ring", 103, 75, "0,255,255,255");
+x.save(); x.translate(150, 10); x.scale(2, 3); x.fillStyle = "#808000"; x.fillRect(0, 0, 10, 10); x.restore();
+C("canvas.transform-scaled", 160, 25, "128,128,0,255");
+C("canvas.transform-edge", 171, 25, "0,0,0,0");
+T("canvas.restore-state", function () { return x.fillStyle === "#00ffff" || x.fillStyle; });
+T("canvas.get-transform", function () { x.save(); x.setTransform(2, 0, 0, 3, 4, 5); var m = x.getTransform(); x.restore(); return (m.a === 2 && m.d === 3 && m.e === 4 && m.f === 5) || m.a + "," + m.d + "," + m.e + "," + m.f; });
+var g = x.createLinearGradient(0, 0, 200, 0); g.addColorStop(0, "#000000"); g.addColorStop(1, "#ffffff");
+x.fillStyle = g; x.fillRect(0, 95, 200, 5);
+T("canvas.gradient-linear", function () { var l = x.getImageData(10, 97, 1, 1).data[0], r = x.getImageData(190, 97, 1, 1).data[0]; return (l < 30 && r > 220) || l + " " + r; });
+var rg = x.createRadialGradient(180, 50, 0, 180, 50, 10); rg.addColorStop(0, "#ff0000"); rg.addColorStop(1, "#0000ff");
+x.fillStyle = rg; x.fillRect(170, 40, 20, 20);
+T("canvas.gradient-radial", function () { var a = x.getImageData(180, 50, 1, 1).data, b = x.getImageData(171, 50, 1, 1).data; return (a[0] > 200 && b[2] > 150) || a[0] + " " + b[2]; });
+var d = document.createElement("canvas"); d.width = 20; d.height = 20; var y = d.getContext("2d");
+y.fillStyle = "#123456"; y.fillRect(0, 0, 20, 20); y.fillStyle = "#abcdef"; y.fillRect(0, 0, 10, 10);
+x.save(); x.beginPath(); x.rect(0, 0, 200, 100); x.clip(); x.restore();
+x.drawImage(d, 140, 62);
+C("canvas.draw-canvas", 145, 67, "171,205,239,255");
+C("canvas.draw-canvas-2", 155, 77, "18,52,86,255");
+x.drawImage(d, 0, 0, 10, 10, 120, 62, 5, 5);
+C("canvas.draw-canvas-9arg", 122, 64, "171,205,239,255");
+x.save(); x.beginPath(); x.arc(30, 30, 8, 0, Math.PI * 2); x.clip(); x.fillStyle = "#996633"; x.fillRect(0, 0, 100, 100); x.restore();
+C("canvas.clip-inside", 30, 30, "153,102,51,255");
+C("canvas.clip-outside", 45, 45, "0,0,0,0");
+x.clearRect(10, 10, 5, 5);
+C("canvas.clear-rect", 12, 12, "0,0,0,0");
+x.globalAlpha = 0.5; x.fillStyle = "#ffffff"; x.fillRect(16, 16, 4, 4); x.globalAlpha = 1;
+C("canvas.global-alpha", 17, 17, "255,128,128,255");
+T("canvas.point-in-path", function () { x.beginPath(); x.rect(10, 10, 10, 10); return x.isPointInPath(15, 15) === true && x.isPointInPath(25, 25) === false; });
+T("canvas.path2d", function () { var p = new Path2D(); p.rect(0, 0, 10, 10); var z = document.createElement("canvas").getContext("2d"); z.fillStyle = "#0a0b0c"; z.fill(p); var q = z.getImageData(5, 5, 1, 1).data; return q[0] === 10 && q[1] === 11 && q[2] === 12 || q.join(); });
+T("canvas.dash", function () { var z = document.createElement("canvas").getContext("2d"); z.setLineDash([5, 5]); return z.getLineDash().join() === "5,5" && (z.setLineDash([3]), z.getLineDash().join() === "3,3"); });
+T("canvas.image-data", function () {
+  var z = document.createElement("canvas").getContext("2d"), id = z.createImageData(2, 2);
+  id.data.set([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 1, 2, 3, 255]);
+  z.putImageData(id, 3, 4);
+  var q = z.getImageData(3, 4, 2, 2).data;
+  return (id instanceof ImageData && q[0] === 255 && q[5] === 255 && q[10] === 255 && q[12] === 1 && q[14] === 3) || q.join();
+});
+window.addEventListener("load", function () { setTimeout(function () {
+  T("canvas.draw-image-element", function () {
+    var im = document.getElementById("im"), z = document.createElement("canvas").getContext("2d");
+    z.drawImage(im, 0, 0);
+    var q = z.getImageData(10, 10, 1, 1).data;
+    return (q[0] === 0x20 && q[1] === 0xc0 && q[2] === 0x60 && q[3] === 255) || q.join();
+  });
+}, 700); });
+T("canvas.text-ink", function () {
+  var z = document.createElement("canvas").getContext("2d");
+  z.font = "bold 24px sans-serif"; z.fillStyle = "#000000"; z.fillText("Hello", 5, 30);
+  var q = z.getImageData(0, 0, 100, 50).data, n = 0;
+  for (var i = 3; i < q.length; i += 4) if (q[i] > 128) n++;
+  return n > 100 || "ink " + n;
+});
+T("canvas.measure-text", function () { var z = document.createElement("canvas").getContext("2d"); z.font = "20px sans-serif"; var a = z.measureText("iiii").width, b = z.measureText("WWWW").width; return (a > 0 && b > a * 1.5) || a + " " + b; });
+T("canvas.to-data-url", function () { var s = c.toDataURL(); return s.indexOf("data:image/png;base64,iVBOR") === 0 && c.toDataURL("image/jpeg").indexOf("data:image/jpeg;base64,") === 0 || s.slice(0, 40); });
+T("canvas.resize-clears", function () { var z = document.createElement("canvas"), k = z.getContext("2d"); k.fillRect(0, 0, 5, 5); z.width = 10; return k.getImageData(1, 1, 1, 1).data[3] === 0 && z.width === 10 && k.fillStyle === "#000000"; });
+// (the canvas on the page, laid out at 20, 20: blue with a red square, judged by the runner)
+var v = document.getElementById("vis").getContext("2d");
+v.fillStyle = "#2040e0"; v.fillRect(0, 0, 100, 50); v.fillStyle = "#e02020"; v.fillRect(10, 10, 20, 20);
+setTimeout(function () { v.fillStyle = "#20e040"; v.fillRect(60, 10, 20, 20); }, 600);
+</script>
+</body></html>

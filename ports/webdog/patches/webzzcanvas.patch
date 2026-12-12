@@ -1,0 +1,44 @@
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -68,6 +68,7 @@
+ #include "html/transform.h"
+ #include "netsurf/plot_paint.h"
+ #include "html/html_paint.h"
++#include "netsurf/canvas2d.h"
+ #include "desktop/browser_private.h"
+ #include "netsurf/window.h"
+ #include "content/hlcache.h"
+@@ -2254,18 +2255,9 @@
+ 	} else if (tag_type == DOM_HTML_ELEMENT_TYPE_CANVAS &&
+ 		   box->node != NULL &&
+ 		   box->flags & REPLACE_DIM) {
+-		/* Canvas to draw */
+-		struct bitmap *bitmap = NULL;
+-		exc = dom_node_get_user_data(box->node,
+-					     corestring_dom___ns_key_canvas_node_data,
+-					     &bitmap);
+-		if (exc != DOM_NO_ERR) {
+-			bitmap = NULL;
+-		}
+-		if (bitmap != NULL &&
+-		    ctx->plot->bitmap(ctx, bitmap, x + padding_left, y + padding_top,
+-				      width, height, current_background_color,
+-				      BITMAPF_NONE) != NSERROR_OK)
++		/* Canvas to draw (OSSys: its picture, paint/canvas2d.c) */
++		if (!canvas2d_redraw(ctx, box->node, x + padding_left,
++				y + padding_top, width, height))
+ 			return false;
+ 	} else if (box->iframe) {
+ 		/* Offset is passed to browser window redraw unscaled */
+--- a/content/handlers/javascript/duktape/Makefile
++++ b/content/handlers/javascript/duktape/Makefile
+@@ -70,6 +70,9 @@
+ 	$(Q)$(MKDIR) -p $(OBJROOT)/duktape
+ 	$(VQ)echo "    QJSC: $<"
+ 	$(Q)$(QJSC) -C -s -n ossys.js -N ossys_js -o $@ $<
++
++# (OSSys: the canvas element's 2D context, paint/canvas2d.c and canvas_text.c)
++S_JAVASCRIPT += duktape/canvas2d.c duktape/canvas_text.c
+ else
+ S_JAVASCRIPT += content.c duktape/dukky.c duktape/duktape.c
+ 

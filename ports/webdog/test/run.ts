@@ -355,7 +355,7 @@ function resultsIn(out: string): Results {
 const results: Results = {};
 const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -365,6 +365,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "css.html" ? ["css.var-root-shown", "css.var-inherit-shown", "css.var-fallback-shown", "css.var-cycle-shown", "css.var-short-shown", "css.var-script-shown",
       "css.gradient-hard-stop", "css.gradient-down", "css.gradient-angle", "css.gradient-radial", "css.gradient-repeating", "css.gradient-var", "css.selector-has-shown"]
     : page === "sticky.html" ? ["sticky.held", "sticky.gone", "sticky.no-trails"]
+    : page === "canvas.html" ? ["canvas.drawn-on-page", "canvas.redrawn-after-change"] // (canvas)
     : page === "calc.html" ? ["calc.painted"]
     : page === "rebuild.html" ? ["rebuild.drawn"]
     : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-drawn"]
@@ -595,6 +596,13 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       if (sfu) for (let y = 4; y < 26; y++) for (let x = 140; x < 600; x++) { const i = (y * sfu.width + x) * 4; if (sfu.pixels[i]! < 100 && sfu.pixels[i + 1]! < 100) dark++; }
       results["toolbar.address-drawn"] = { ok: dark > 150, info: `${dark} dark pixels in the address bar` };
       results["svg.circle-smoothed"] = { ok: at(0x108070) > 1100 && at(0x108070) < 1260 && edge > 60, info: `${at(0x108070)} pixels inside, ${edge} on the edge` };
+    } else if (page === "canvas.html") {
+      // (canvas: its element at 20, 20, 100 by 50: blue with a red square of 20 by 20, and after 0.6 s a green one)
+      await sleep(1500);
+      const seen = colours(id);
+      const at = (c: number) => seen.get(c) ?? 0;
+      results["canvas.drawn-on-page"] = { ok: Math.abs(at(0x2040e0) - 4200) <= 40 && at(0xe02020) === 400, info: `${at(0x2040e0)} blue, ${at(0xe02020)} red pixels` };
+      results["canvas.redrawn-after-change"] = { ok: at(0x20e040) === 400, info: `${at(0x20e040)} green pixels` };
     } else if (page === "rebuild.html") {
       // (After the tree was built again eight times, both pictures drawn, 40 by 40: green and blue.)
       await sleep(1000);

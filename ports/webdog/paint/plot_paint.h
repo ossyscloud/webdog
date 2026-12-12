@@ -77,7 +77,8 @@ enum plot_paint_kind {
 	PLOT_PAINT_RRECT,
 	PLOT_PAINT_BORDER,
 	PLOT_PAINT_SHADOW,
-	PLOT_PAINT_SVG
+	PLOT_PAINT_SVG,
+	PLOT_PAINT_CANVAS
 };
 
 struct plot_paint_group {
@@ -129,6 +130,12 @@ struct plot_paint_op {
 			void *document;
 			float m[6];
 		} svg;
+		/** A canvas element's picture (a PlutoVG surface), through a
+		 * matrix from its own pixels. */
+		struct {
+			void *surface;
+			float m[6];
+		} canvas;
 	} u;
 };
 

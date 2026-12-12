@@ -1173,6 +1173,56 @@ static void svg(struct fbz_target *t, void *doc, const float m[6])
 	layer_free(&tmp);
 }
 
+/* (OSSys canvas, paint/canvas2d.c) a canvas element's picture */
+static void canvas(struct fbz_target *t, plutovg_surface_t *picture, const float m[6])
+{
+	struct fbz_layer tmp;
+	nsfb_bbox_t k;
+	plutovg_matrix_t mm;
+	plutovg_rect_t src, box;
+	plutovg_paint_t *paint;
+	if (picture == NULL || !clip_of(t, &k))
+		return;
+	/* only as much as the picture covers */
+	plutovg_matrix_init(&mm, m[0], m[1], m[2], m[3], m[4], m[5]);
+	src = (plutovg_rect_t) { 0, 0, (float) plutovg_surface_get_width(picture),
+			(float) plutovg_surface_get_height(picture) };
+	plutovg_matrix_map_rect(&mm, &src, &box);
+	if (k.x0 < floorf(box.x)) k.x0 = (int) floorf(box.x);
+	if (k.y0 < floorf(box.y)) k.y0 = (int) floorf(box.y);
+	if (k.x1 > ceilf(box.x + box.w)) k.x1 = (int) ceilf(box.x + box.w);
+	if (k.y1 > ceilf(box.y + box.h)) k.y1 = (int) ceilf(box.y + box.h);
+	if (k.x0 >= k.x1 || k.y0 >= k.y1)
+		return;
+	memset(&tmp, 0, sizeof tmp);
+	if (!layer_alloc(&tmp, k.x0, k.y0, k.x1, k.y1))
+		return;
+	tmp.g.opacity = 1;
+	mm.e -= k.x0;
+	mm.f -= k.y0;
+	paint = plutovg_paint_create_texture(picture, PLUTOVG_TEXTURE_TYPE_PLAIN, 1, NULL);
+	if (paint != NULL) {
+		plutovg_canvas_set_paint(tmp.t.canvas, paint);
+		plutovg_canvas_new_path(tmp.t.canvas);
+		plutovg_canvas_set_matrix(tmp.t.canvas, &mm);
+		plutovg_canvas_rect(tmp.t.canvas, 0, 0, src.w, src.h);
+		plutovg_canvas_fill(tmp.t.canvas);
+		plutovg_paint_destroy(paint);
+	}
+	if (red_first) {
+		for (int y = 0; y < tmp.t.h; y++) {
+			uint8_t *p = tmp.t.px + y * tmp.t.stride;
+			for (int x = 0; x < tmp.t.w; x++, p += 4) {
+				uint8_t c = p[0];
+				p[0] = p[2];
+				p[2] = c;
+			}
+		}
+	}
+	composite(&tmp, t, &k);
+	layer_free(&tmp);
+}
+
 nserror fbz_paint(nsfb_t *fb, const struct plot_paint_op *op)
 {
 	struct fbz_target *t;
@@ -1208,6 +1258,9 @@ nserror fbz_paint(nsfb_t *fb, const struct plot_paint_op *op)
 		break;
 	case PLOT_PAINT_SVG:
 		svg(t, op->u.svg.document, op->u.svg.m);
+		break;
+	case PLOT_PAINT_CANVAS:
+		canvas(t, op->u.canvas.surface, op->u.canvas.m);
 		break;
 	default:
 		break;

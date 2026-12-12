@@ -2805,4 +2805,370 @@ def(G, "Worker", class Worker extends Target { constructor() { super(); throw ne
 	});
 	def(G, "__ossysRestyleCounts", () => S("counts"));
 }
+/* ==== canvas: the 2D context (OSSys; native: paint/canvas2d.c, __ossys.canvas) ==== */
+/* getContext("2d") gives a CanvasRenderingContext2D over the element's PlutoVG surface; the context keeps its values
+ * here (and their save and restore) and tells the native side what drawing needs. Path2D keeps its commands as
+ * numbers. All of it is made when a page first asks for a context or one of the classes, so that a page with no
+ * canvas pays only for the stubs. */
+{
+const HCP = protoOf("HTMLCanvasElement"), HCE = G.HTMLCanvasElement;
+if (HCP && N.canvas) {
+	const CV = N.canvas;
+	/* (canvas2d.c's operations and path commands, by number) */
+	const ATTACH = 0, RESIZE = 1, SAVE = 2, RESTORE = 3, COLOR = 4, STYLE_COLOR = 5, STYLE_GRADIENT = 6, STYLE_PATTERN = 7,
+		ALPHA = 8, COMPOSITE = 9, LINE = 10, DASH = 11, TRANSFORM = 12, MATRIX = 13, PATH = 14, FILL = 15, STROKE = 16,
+		CLIP = 17, POINT = 18, RECT = 19, DRAWIMAGE = 20, GETIMAGE = 21, PUTIMAGE = 22, TEXT = 23, MEASURE = 24, DATAURL = 25, PNG = 26;
+	const P_MOVE = 0, P_LINE = 1, P_BEZIER = 2, P_QUAD = 3, P_ARC = 4, P_ELLIPSE = 5, P_RECT = 6, P_ROUNDRECT = 7, P_ARCTO = 8, P_CLOSE = 9, P_NEW = 10;
+	const names = ["CanvasRenderingContext2D", "Path2D", "ImageData", "CanvasGradient", "CanvasPattern", "TextMetrics"];
+	const contexts = new WeakMap();
+	let installed = false;
+	const secret = {};
+	const stub = (name) => def(HCP, name, function (...a) { install(); return this[name](...a); });
+	for (const n of ["getContext", "toDataURL", "toBlob"]) stub(n);
+	for (const n of names) Object.defineProperty(G, n, { configurable: true, enumerable: false, get() { install(); return G[n]; }, set(v) { def(G, n, v); } });
+
+	function install() {
+	if (installed) return;
+	installed = true;
+	const dom = (msg, name) => new DOMException(msg, name);
+	const colours = new Map();
+	const parseColour = (s) => {
+		let c = colours.get(s);
+		if (c === undefined) {
+			c = CV(COLOR, s);
+			/* (the space-separated forms: rgb(10 20 30 / 50%)) */
+			if (c === null && /^(?:rgb|hsl)a?\([^,]*\)$/i.test(s.trim())) c = CV(COLOR, s.trim().replace(/\s*\/\s*/, " ").replace(/\s+/g, ","));
+			if (colours.size > 400) colours.clear();
+			colours.set(s, c);
+		}
+		return c;
+	};
+	/* (two decimals if they give the same 8-bit alpha, else three, as browsers print it) */
+	const alpha = (a) => { const t = +a.toFixed(2); return Math.round(t * 255) === Math.round(a * 255) ? t : +a.toFixed(3); };
+	const hex = (v) => (v < 16 ? "0" : "") + v.toString(16);
+	const serialise = (c) => (c[3] >= 1 ? "#" + hex(c[0]) + hex(c[1]) + hex(c[2]) : "rgba(" + c[0] + ", " + c[1] + ", " + c[2] + ", " + alpha(c[3]) + ")");
+	const finite = (...a) => a.every((v) => Number.isFinite(v));
+	const COMP = ["source-over", "source-in", "source-out", "source-atop", "destination-over", "destination-in", "destination-out", "destination-atop", "xor", "copy"];
+	const COMP_OTHER = ["lighter", "destination", "source", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity"];
+	const ALIGN = { left: 0, start: 0, center: 1, right: 2, end: 2 };
+	const BASE = { alphabetic: 0, top: 1, hanging: 2, middle: 3, ideographic: 4, bottom: 5 };
+
+	/* ---- fonts ---- */
+	const SIZES = { "xx-small": 9, "x-small": 10, small: 13, medium: 16, large: 18, "x-large": 24, "xx-large": 32, smaller: 13, larger: 19 };
+	const UNITS = { px: 1, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, em: 16, rem: 16, "%": 0.16, ex: 8, ch: 8 };
+	const SERIF = new Set(["serif", "times", "times new roman", "georgia", "garamond", "palatino", "cambria", "book antiqua", "dejavu serif", "baskerville", "didot"]);
+	const MONO = new Set(["monospace", "courier", "courier new", "consolas", "menlo", "monaco", "lucida console", "dejavu sans mono", "sf mono", "fira code", "source code pro"]);
+	const SANS = new Set(["sans-serif", "arial", "helvetica", "verdana", "tahoma", "segoe ui", "system-ui", "ui-sans-serif", "dejavu sans", "roboto", "inter", "trebuchet ms", "-apple-system", "blinkmacsystemfont"]);
+	const CURSIVE = new Set(["cursive", "comic sans ms", "brush script mt", "segoe script"]);
+	const FANTASY = new Set(["fantasy", "impact", "papyrus"]);
+	const parseFont = (str) => {
+		const t = String(str).trim().split(/\s+/);
+		let weight = 400, italic = false, i = 0;
+		for (; i < t.length; i++) {
+			const w = t[i].toLowerCase(), m = /^(\d*\.?\d+)(px|pt|pc|in|cm|mm|em|rem|%|ex|ch)(?:\/\S+)?$/.exec(w);
+			if (m) {
+				const px = +m[1] * UNITS[m[2]];
+				const fam = t.slice(i + 1).join(" ").trim();
+				if (!fam || !(px >= 0)) return null;
+				let family = 0;
+				for (const f of fam.split(",")) {
+					const n = f.trim().replace(/^["']|["']$/g, "").toLowerCase();
+					if (SERIF.has(n)) { family = 1; break; } if (MONO.has(n)) { family = 2; break; } if (SANS.has(n)) { family = 0; break; }
+					if (CURSIVE.has(n)) { family = 3; break; } if (FANTASY.has(n)) { family = 4; break; }
+				}
+				return { px, weight, italic, family };
+			}
+			if (w in SIZES && i + 1 < t.length) {
+				const f = parseFont(SIZES[w] + "px " + t.slice(i + 1).join(" "));
+				if (f) { f.weight = weight; f.italic = italic; }
+				return f;
+			}
+			if (w === "italic" || w === "oblique") italic = true;
+			else if (w === "bold" || w === "bolder") weight = 700;
+			else if (w === "lighter") weight = 300;
+			else if (/^\d+$/.test(w) && +w >= 1 && +w <= 1000) weight = +w;
+			else if (w !== "normal" && w !== "small-caps") return null;
+		}
+		return null;
+	};
+
+	/* ---- paths (a Path2D's commands, and the context's calls, share these) ---- */
+	const radius = (r, name) => { if (r < 0) throw dom("The radius provided (" + r + ") is negative.", "IndexSizeError"); };
+	const corner = (v) => {
+		if (typeof v === "number") return [v, v];
+		if (v && typeof v === "object") { const x = +v.x, y = v.y === undefined ? x : +v.y; return [x, y]; }
+		return [NaN, NaN];
+	};
+	const pathMethods = {
+		moveTo(x, y) { this._p(P_MOVE, +x, +y); },
+		lineTo(x, y) { this._p(P_LINE, +x, +y); },
+		bezierCurveTo(a, b, c, d, e, f) { this._p(P_BEZIER, +a, +b, +c, +d, +e, +f); },
+		quadraticCurveTo(a, b, c, d) { this._p(P_QUAD, +a, +b, +c, +d); },
+		arc(x, y, r, s, e, ccw) { if (finite(+r)) radius(+r); this._p(P_ARC, +x, +y, +r, +s, +e, ccw ? 1 : 0); },
+		ellipse(x, y, rx, ry, rot, s, e, ccw) { if (finite(+rx, +ry)) { radius(+rx); radius(+ry); } this._p(P_ELLIPSE, +x, +y, +rx, +ry, +rot, +s, +e, ccw ? 1 : 0); },
+		rect(x, y, w, h) { this._p(P_RECT, +x, +y, +w, +h); },
+		roundRect(x, y, w, h, radii) {
+			let l = radii === undefined ? [0] : Array.isArray(radii) ? radii : [radii];
+			if (l.length < 1 || l.length > 4) throw new RangeError("Radii must be 1 to 4 values");
+			const c = l.map(corner), flat = c.flat();
+			if (!finite(+x, +y, +w, +h, ...flat)) return;
+			if (flat.some((v) => v < 0)) throw new RangeError("Radius value must be non-negative");
+			/* (one value: all; two: top-left and bottom-right, top-right and bottom-left; three; four) */
+			const [a, b = a, d = a, e = b] = c.length === 1 ? [c[0]] : c.length === 2 ? [c[0], c[1], c[0], c[1]] : c.length === 3 ? [c[0], c[1], c[2], c[1]] : c;
+			this._p(P_ROUNDRECT, +x, +y, +w, +h, a[0], a[1], b[0], b[1], d[0], d[1], e[0], e[1]);
+		},
+		arcTo(x1, y1, x2, y2, r) { if (finite(+r)) radius(+r); this._p(P_ARCTO, +x1, +y1, +x2, +y2, +r); },
+		closePath() { this._p(P_CLOSE); },
+	};
+
+	class Path2D {
+		constructor(from) {
+			this._c = [];
+			if (from instanceof Path2D) this._c = from._c.slice();
+		}
+		_p(cmd, ...a) { if (a.every(Number.isFinite)) this._c.push(cmd, ...a); }
+		addPath(other) { if (other instanceof Path2D) this._c.push(...other._c); }
+	}
+	Object.assign(Path2D.prototype, pathMethods);
+	for (const k of Object.keys(pathMethods)) Object.defineProperty(Path2D.prototype, k, { enumerable: false });
+	Object.defineProperty(Path2D.prototype, "_p", { enumerable: false });
+	Object.defineProperty(Path2D.prototype, "addPath", { enumerable: false });
+
+	/* ---- ImageData, gradients, patterns, metrics ---- */
+	class ImageData {
+		constructor(a, b, c) {
+			let data, w, h;
+			if (ArrayBuffer.isView(a) && a instanceof Uint8ClampedArray) {
+				w = b >>> 0; data = a;
+				if (!w || data.length % (4 * w)) throw dom("The input data length is not a multiple of (4 * width).", "InvalidStateError");
+				h = data.length / 4 / w;
+				if (c !== undefined && (c >>> 0) !== h) throw dom("The input data length is not equal to (4 * width * height).", "IndexSizeError");
+			} else {
+				w = a >>> 0; h = b >>> 0;
+				if (!w || !h) throw dom("The source width or height is zero.", "IndexSizeError");
+				data = new Uint8ClampedArray(w * h * 4);
+			}
+			Object.defineProperties(this, { width: { value: w, enumerable: true }, height: { value: h, enumerable: true }, data: { value: data, enumerable: true }, colorSpace: { value: "srgb", enumerable: true } });
+		}
+	}
+	class CanvasGradient {
+		constructor(s, kind, args) { this._k = kind; this._a = args; this._st = []; this._ver = 0; }
+		addColorStop(offset, color) {
+			offset = +offset;
+			if (!(offset >= 0 && offset <= 1)) throw dom("The provided value (" + offset + ") is outside the range (0.0, 1.0).", "IndexSizeError");
+			const c = parseColour(String(color));
+			if (!c) throw dom("The value provided ('" + color + "') could not be parsed as a color.", "SyntaxError");
+			this._st.push([offset, c]);
+			this._ver++;
+		}
+	}
+	class CanvasPattern {
+		constructor(s, src, rep) { this._src = src; this._rep = rep; }
+		setTransform() { }
+	}
+	class TextMetrics {
+		constructor(w, asc, desc) {
+			this.width = w; this.actualBoundingBoxLeft = 0; this.actualBoundingBoxRight = w; this.fontBoundingBoxAscent = asc; this.fontBoundingBoxDescent = desc;
+			this.actualBoundingBoxAscent = asc * 0.78; this.actualBoundingBoxDescent = desc * 0.2; this.emHeightAscent = asc; this.emHeightDescent = desc;
+			this.hangingBaseline = asc * 0.8; this.alphabeticBaseline = 0; this.ideographicBaseline = -desc;
+		}
+	}
+	const idOf = (canvas) => { const c = contexts.get(canvas); return c ? c._id : CV(ATTACH, canvas); };
+	const defaults = () => ({ fs: "#000000", ss: "#000000", fv: 0, sv: 0, alpha: 1, op: "source-over", lw: 1, cap: "butt", join: "miter", miter: 10, dash: [], doff: 0,
+		font: "10px sans-serif", F: { px: 10, weight: 400, italic: false, family: 0 }, align: "start", base: "alphabetic", dir: "ltr",
+		smooth: true, quality: "low", shadowColor: "rgba(0, 0, 0, 0)", shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: 0, filter: "none",
+		letterSpacing: "0px", wordSpacing: "0px", fontKerning: "auto", fontStretch: "normal", fontVariantCaps: "normal", textRendering: "auto" });
+	const rule = (r) => (r === "evenodd" ? 1 : 0);
+
+	class CanvasRenderingContext2D {
+		constructor(s, canvas, id) {
+			if (s !== secret) throw new TypeError("Illegal constructor");
+			this._canvas = canvas; this._id = id; this._s = defaults(); this._stack = [];
+		}
+		get canvas() { return this._canvas; }
+		_reset() { this._s = defaults(); this._stack.length = 0; CV(RESIZE, this._id, this._canvas.width, this._canvas.height); }
+		reset() { this._reset(); }
+		isContextLost() { return false; }
+		getContextAttributes() { return { alpha: true, colorSpace: "srgb", desynchronized: false, willReadFrequently: false }; }
+		save() { this._stack.push(Object.assign({}, this._s)); CV(SAVE, this._id); }
+		restore() { const s = this._stack.pop(); if (s) { this._s = s; CV(RESTORE, this._id); } }
+		/* styles */
+		_style(which, v) {
+			const s = this._s, id = this._id;
+			if (typeof v === "string") {
+				const c = parseColour(v);
+				if (!c) return;
+				CV(STYLE_COLOR, id, which, c[0], c[1], c[2], c[3]);
+				if (which) s.ss = serialise(c); else s.fs = serialise(c);
+			} else if (v instanceof CanvasGradient || v instanceof CanvasPattern) {
+				if (v instanceof CanvasGradient) {
+					const st = v._st.slice().sort((a, b) => a[0] - b[0]), flat = [];
+					for (const [o, c] of st) flat.push(o, c[0], c[1], c[2], c[3]);
+					CV(STYLE_GRADIENT, id, which, v._k, v._a, flat);
+				} else if (!CV(STYLE_PATTERN, id, which, v._src, v._rep)) return;
+				if (which) { s.ss = v; s.sv = v._ver; } else { s.fs = v; s.fv = v._ver; }
+			}
+		}
+		_sync(which) {
+			const s = this._s, v = which ? s.ss : s.fs;
+			if (typeof v !== "string" && v instanceof CanvasGradient && v._ver !== (which ? s.sv : s.fv)) this._style(which, v);
+		}
+		get fillStyle() { return this._s.fs; } set fillStyle(v) { this._style(0, v); }
+		get strokeStyle() { return this._s.ss; } set strokeStyle(v) { this._style(1, v); }
+		createLinearGradient(a, b, c, d) { if (!finite(+a, +b, +c, +d)) throw new TypeError("The provided double value is non-finite."); return new CanvasGradient(secret, 0, [+a, +b, +c, +d]); }
+		createRadialGradient(a, b, c, d, e, f) {
+			if (!finite(+a, +b, +c, +d, +e, +f)) throw new TypeError("The provided double value is non-finite.");
+			if (c < 0 || f < 0) throw dom("The radius provided is negative.", "IndexSizeError");
+			return new CanvasGradient(secret, 1, [+a, +b, +c, +d, +e, +f]);
+		}
+		createPattern(img, rep) {
+			rep = rep === null || rep === undefined || rep === "" ? "repeat" : String(rep);
+			if (!["repeat", "repeat-x", "repeat-y", "no-repeat"].includes(rep)) throw dom("The provided type ('" + rep + "') is not a valid repetition.", "SyntaxError");
+			if (img instanceof HCE) return new CanvasPattern(secret, idOf(img), rep === "no-repeat" ? 0 : 1);
+			if (img && img.nodeType === 1 && img.localName === "img") return new CanvasPattern(secret, img, rep === "no-repeat" ? 0 : 1);
+			throw new TypeError("The provided value is not of type 'CanvasImageSource'.");
+		}
+		/* state */
+		get globalAlpha() { return this._s.alpha; }
+		set globalAlpha(v) { v = +v; if (v >= 0 && v <= 1) { this._s.alpha = v; CV(ALPHA, this._id, v); } }
+		get globalCompositeOperation() { return this._s.op; }
+		set globalCompositeOperation(v) { v = String(v); const i = COMP.indexOf(v); if (i >= 0 || COMP_OTHER.includes(v)) { this._s.op = v; CV(COMPOSITE, this._id, i); } }
+		_line() { const s = this._s; CV(LINE, this._id, s.lw, s.cap === "round" ? 1 : s.cap === "square" ? 2 : 0, s.join === "round" ? 1 : s.join === "bevel" ? 2 : 0, s.miter); }
+		get lineWidth() { return this._s.lw; } set lineWidth(v) { v = +v; if (v > 0 && Number.isFinite(v)) { this._s.lw = v; this._line(); } }
+		get lineCap() { return this._s.cap; } set lineCap(v) { if (["butt", "round", "square"].includes(v)) { this._s.cap = v; this._line(); } }
+		get lineJoin() { return this._s.join; } set lineJoin(v) { if (["miter", "round", "bevel"].includes(v)) { this._s.join = v; this._line(); } }
+		get miterLimit() { return this._s.miter; } set miterLimit(v) { v = +v; if (v > 0 && Number.isFinite(v)) { this._s.miter = v; this._line(); } }
+		setLineDash(a) {
+			a = Array.from(a, Number);
+			if (!a.every((v) => Number.isFinite(v) && v >= 0)) return;
+			if (a.length % 2) a = a.concat(a);
+			this._s.dash = a; CV(DASH, this._id, a.some((v) => v > 0) ? a : [], this._s.doff);
+		}
+		getLineDash() { return this._s.dash.slice(); }
+		get lineDashOffset() { return this._s.doff; } set lineDashOffset(v) { v = +v; if (Number.isFinite(v)) { this._s.doff = v; CV(DASH, this._id, this._s.dash.some((x) => x > 0) ? this._s.dash : [], v); } }
+		get imageSmoothingEnabled() { return this._s.smooth; } set imageSmoothingEnabled(v) { this._s.smooth = !!v; }
+		get imageSmoothingQuality() { return this._s.quality; } set imageSmoothingQuality(v) { if (["low", "medium", "high"].includes(v)) this._s.quality = v; }
+		/* (shadows and filters are kept and not drawn) */
+		get shadowColor() { return this._s.shadowColor; } set shadowColor(v) { const c = parseColour(String(v)); if (c) this._s.shadowColor = serialise(c); }
+		get shadowBlur() { return this._s.shadowBlur; } set shadowBlur(v) { v = +v; if (v >= 0 && Number.isFinite(v)) this._s.shadowBlur = v; }
+		get shadowOffsetX() { return this._s.shadowOffsetX; } set shadowOffsetX(v) { v = +v; if (Number.isFinite(v)) this._s.shadowOffsetX = v; }
+		get shadowOffsetY() { return this._s.shadowOffsetY; } set shadowOffsetY(v) { v = +v; if (Number.isFinite(v)) this._s.shadowOffsetY = v; }
+		get filter() { return this._s.filter; } set filter(v) { this._s.filter = String(v); }
+		/* transforms */
+		scale(x, y) { CV(TRANSFORM, this._id, 0, +x, 0, 0, +y, 0, 0); }
+		rotate(a) { a = +a; CV(TRANSFORM, this._id, 0, Math.cos(a), Math.sin(a), -Math.sin(a), Math.cos(a), 0, 0); }
+		translate(x, y) { CV(TRANSFORM, this._id, 0, 1, 0, 0, 1, +x, +y); }
+		transform(a, b, c, d, e, f) { CV(TRANSFORM, this._id, 0, +a, +b, +c, +d, +e, +f); }
+		setTransform(a, b, c, d, e, f) {
+			if (a !== null && typeof a === "object") { const m = a; [a, b, c, d, e, f] = [m.a, m.b, m.c, m.d, m.e, m.f]; }
+			else if (arguments.length === 0) [a, b, c, d, e, f] = [1, 0, 0, 1, 0, 0];
+			CV(TRANSFORM, this._id, 1, +a, +b, +c, +d, +e, +f);
+		}
+		resetTransform() { CV(TRANSFORM, this._id, 1, 1, 0, 0, 1, 0, 0); }
+		getTransform() {
+			const m = CV(MATRIX, this._id);
+			return typeof G.DOMMatrix === "function" ? new G.DOMMatrix(m) : { a: m[0], b: m[1], c: m[2], d: m[3], e: m[4], f: m[5], m11: m[0], m12: m[1], m21: m[2], m22: m[3], m41: m[4], m42: m[5], is2D: true, isIdentity: m.join() === "1,0,0,1,0,0" };
+		}
+		/* paths */
+		_p(cmd, ...a) { CV(PATH, this._id, cmd, ...a); }
+		beginPath() { CV(PATH, this._id, P_NEW); }
+		fill(a, b) { const p = a instanceof Path2D; this._sync(0); CV(FILL, this._id, rule(p ? b : a), p ? a._c : undefined); }
+		stroke(p) { this._sync(1); CV(STROKE, this._id, 0, p instanceof Path2D ? p._c : undefined); }
+		clip(a, b) { const p = a instanceof Path2D; CV(CLIP, this._id, rule(p ? b : a), p ? a._c : undefined); }
+		isPointInPath(a, b, c, d) { const p = a instanceof Path2D; return CV(POINT, this._id, +(p ? b : a), +(p ? c : b), rule(p ? d : c), p ? a._c : undefined); }
+		isPointInStroke() { return false; }
+		/* rectangles */
+		fillRect(x, y, w, h) { this._sync(0); CV(RECT, this._id, 0, +x, +y, +w, +h); }
+		strokeRect(x, y, w, h) { this._sync(1); CV(RECT, this._id, 1, +x, +y, +w, +h); }
+		clearRect(x, y, w, h) { CV(RECT, this._id, 2, +x, +y, +w, +h); }
+		/* images and pixels */
+		drawImage(img, ...a) {
+			let src;
+			if (img instanceof HCE) src = idOf(img);
+			else if (img && img.nodeType === 1 && img.localName === "img") src = img;
+			else throw new TypeError("The provided value is not of type 'CanvasImageSource'.");
+			if (a.length !== 2 && a.length !== 4 && a.length !== 8) throw new TypeError("Failed to execute 'drawImage': " + (a.length + 1) + " arguments is not valid.");
+			CV(DRAWIMAGE, this._id, 0, src, a.length + 1, ...a.map(Number));
+		}
+		createImageData(a, b) { return a instanceof ImageData ? new ImageData(a.width, a.height) : new ImageData(Math.abs(a), Math.abs(b)); }
+		getImageData(x, y, w, h) {
+			x = Math.trunc(x); y = Math.trunc(y); w = Math.trunc(w); h = Math.trunc(h);
+			if (!w || !h || !finite(x, y, w, h)) throw dom("The source width or height is zero.", "IndexSizeError");
+			if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
+			const buf = CV(GETIMAGE, this._id, x, y, w, h);
+			if (!buf) throw dom("The requested area is too large.", "IndexSizeError");
+			return new ImageData(new Uint8ClampedArray(buf), w, h);
+		}
+		putImageData(d, dx, dy, x = 0, y = 0, w = d && d.width, h = d && d.height) {
+			if (!(d instanceof ImageData)) throw new TypeError("The provided value is not of type 'ImageData'.");
+			[dx, dy, x, y, w, h] = [dx, dy, x, y, w, h].map(Math.trunc);
+			if (!finite(dx, dy, x, y, w, h)) return;
+			if (w < 0) { x += w; w = -w; } if (h < 0) { y += h; h = -h; }
+			const a = d.data, buf = a.byteOffset === 0 && a.byteLength === a.buffer.byteLength ? a.buffer : a.slice().buffer;
+			CV(PUTIMAGE, this._id, buf, d.width, d.height, dx, dy, x, y, w, h);
+		}
+		/* text (filled; an outline is not drawn) */
+		get font() { return this._s.font; }
+		set font(v) { const f = parseFont(v); if (f) { this._s.font = String(v); this._s.F = f; } }
+		get textAlign() { return this._s.align; } set textAlign(v) { if (v in ALIGN) this._s.align = v; }
+		get textBaseline() { return this._s.base; } set textBaseline(v) { if (v in BASE) this._s.base = v; }
+		get direction() { return this._s.dir; } set direction(v) { if (v === "ltr" || v === "rtl" || v === "inherit") this._s.dir = v; }
+		get letterSpacing() { return this._s.letterSpacing; } set letterSpacing(v) { this._s.letterSpacing = String(v); }
+		get wordSpacing() { return this._s.wordSpacing; } set wordSpacing(v) { this._s.wordSpacing = String(v); }
+		get fontKerning() { return this._s.fontKerning; } set fontKerning(v) { this._s.fontKerning = String(v); }
+		get fontStretch() { return this._s.fontStretch; } set fontStretch(v) { this._s.fontStretch = String(v); }
+		get fontVariantCaps() { return this._s.fontVariantCaps; } set fontVariantCaps(v) { this._s.fontVariantCaps = String(v); }
+		get textRendering() { return this._s.textRendering; } set textRendering(v) { this._s.textRendering = String(v); }
+		fillText(text, x, y, max) {
+			const s = this._s, F = s.F;
+			let al = ALIGN[s.align];
+			if (s.dir === "rtl" && (s.align === "start" || s.align === "end")) al = 2 - al;
+			this._sync(0);
+			CV(TEXT, this._id, 0, String(text).replace(/[\t\n\r\f\v]/g, " "), +x, +y, F.px, F.weight, F.italic ? 1 : 0, F.family, al, BASE[s.base], max === undefined ? NaN : +max);
+		}
+		strokeText() { }
+		measureText(text) { const F = this._s.F, m = CV(MEASURE, String(text), F.px, F.weight, F.italic ? 1 : 0, F.family); return new TextMetrics(m[0], m[1], m[2]); }
+	}
+	Object.assign(CanvasRenderingContext2D.prototype, pathMethods);
+	for (const k of Object.keys(pathMethods)) Object.defineProperty(CanvasRenderingContext2D.prototype, k, { enumerable: false });
+	for (const C of [CanvasRenderingContext2D, Path2D, ImageData, CanvasGradient, CanvasPattern, TextMetrics]) def(G, C.name, C);
+
+	/* ---- the element ---- */
+	const resetOn = (name) => {
+		const d = Object.getOwnPropertyDescriptor(HCP, name);
+		const get = d && d.get ? d.get : function () { const v = parseInt(this.getAttribute(name), 10); return v >= 0 ? v : name === "width" ? 300 : 150; };
+		const set = d && d.set ? d.set : function (v) { this.setAttribute(name, String(v >>> 0)); };
+		Object.defineProperty(HCP, name, { get, set(v) { set.call(this, v); const c = contexts.get(this); if (c) c._reset(); }, configurable: true, enumerable: true });
+	};
+	resetOn("width"); resetOn("height");
+	def(HCP, "getContext", function getContext(type) {
+		if (String(type) !== "2d") return null;
+		let c = contexts.get(this);
+		if (!c) {
+			const id = CV(ATTACH, this);
+			if (id < 0) return null;
+			contexts.set(this, c = new CanvasRenderingContext2D(secret, this, id));
+		}
+		return c;
+	});
+	def(HCP, "toDataURL", function toDataURL(type, quality) {
+		const id = idOf(this);
+		if (!this.width || !this.height || id < 0) return "data:,";
+		const jpeg = String(type).toLowerCase() === "image/jpeg";
+		const b = CV(DATAURL, id, jpeg ? 1 : 0, typeof quality === "number" && quality >= 0 && quality <= 1 ? Math.round(quality * 99) + 1 : 92);
+		return b === null ? "data:," : "data:" + (jpeg ? "image/jpeg" : "image/png") + ";base64," + b;
+	});
+	def(HCP, "toBlob", function toBlob(callback, type) {
+		if (typeof callback !== "function") throw new TypeError("The callback provided as parameter 1 is not a function.");
+		const id = idOf(this), buf = id >= 0 && this.width && this.height ? CV(PNG, id) : null;
+		setTimeout(() => {
+			if (!buf) return callback(null);
+			const b = new Blob([], { type: "image/png" });
+			Object.defineProperties(b, { size: { value: buf.byteLength }, arrayBuffer: { value: () => Promise.resolve(buf.slice(0)) } });
+			callback(b);
+		}, 0);
+	});
+	}
+}
+}
 })();

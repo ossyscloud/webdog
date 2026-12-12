@@ -3113,6 +3113,16 @@ static duk_ret_t n_state(duk_context *ctx)
 	return 0;
 }
 
+/* ---- (OSSys) canvas: the 2D context's native calls, paint/canvas2d.c ------------- */
+
+duk_ret_t canvas2d_native(duk_context *ctx);
+
+/* The element a script's object stands for (canvas2d.c draws images and patterns from elements). */
+struct dom_node *ossys_native_node_arg(duk_context *ctx, duk_idx_t idx)
+{
+	return node_arg(ctx, idx);
+}
+
 /* ---- installing ----------------------------------------------------------- */
 
 /* (intl.c, OSSys's Intl on ICU: Intl, and the built-ins' locale methods, made when a page first uses them.) */
@@ -3143,6 +3153,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "navigateWindow", n_navigate_window, 2 }, { "postMessage", n_post_message, 3 },
 		{ "reducedMotion", n_reduced_motion, 0 },
 		{ "state", n_state, 3 },	/* (OSSys element state) */
+		{ "canvas", canvas2d_native, DUK_VARARGS },	/* (OSSys canvas) */
 	};
 	/* (Modules: QuickJS's loader, the runtime's, finds the page by its context.) */
 	JSRuntime *rt = JS_GetRuntime(duk_quickjs_context(ctx));

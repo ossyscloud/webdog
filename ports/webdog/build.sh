@@ -363,6 +363,9 @@ cp "$here"/state/* content/handlers/html/
 cp "$here"/paint/fb_paint.c "$here"/paint/fb_paint.h frontends/framebuffer/
 cp "$here"/paint/html_paint.c "$here"/paint/html_paint.h content/handlers/html/
 cp "$here"/paint/plot_paint.h "$here"/paint/paint_svg.h include/netsurf/
+# (canvas: the 2D context, patches/webzzcanvas.patch)
+cp "$here"/paint/canvas2d.c "$here"/paint/canvas_text.c content/handlers/javascript/duktape/
+cp "$here"/paint/canvas2d.h include/netsurf/
 # A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts
 # never finish holds the browser up for half as long.
 sed -i 's|^#define JS_EXEC_TIMEOUT_MS 10000 .*|#define JS_EXEC_TIMEOUT_MS 5000 /* 5 seconds (OSSys) */|' content/handlers/javascript/duktape/dukky.c
