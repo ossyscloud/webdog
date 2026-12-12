@@ -143,5 +143,38 @@ T("dom.element-style-other-namespaces", function () {
   return (svg.getAttribute("style").indexOf("fill: red") >= 0 && svg.style.fill === "red") || svg.getAttribute("style");
 });
 T("dom.node-interfaces", function () { return typeof CDATASection === "function" && typeof ProcessingInstruction === "function" && CDATASection.prototype instanceof Text && document.createTextNode("x") instanceof Text; });
+T("dom.platform-identity", function () {
+  var d = Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent"), ts = Object.prototype.toString;
+  var r = [setTimeout.name === "setTimeout", /\[native code\]/.test(String(setTimeout)), ts.call(window) === "[object Window]", ts.call(navigator) === "[object Navigator]",
+    !Object.getOwnPropertyDescriptor(navigator, "userAgent"), !!(d && d.get), navigator.webdriver === false, document.implementation.createHTMLDocument("").readyState === "complete",
+    document.createElement("span").textContent === "", document.createDocumentFragment().textContent === "", document.textContent === null];
+  return r.indexOf(false) < 0 || r.join();
+});
+T("dom.form-submit-by-script", function () {
+  var f = document.createElement("iframe"), n = 0;
+  f.onload = function () {
+    var w = f.contentWindow;
+    if (++n === 1) { var d = w.document, fm = d.createElement("form"), i = d.createElement("input"); fm.action = "frame.html"; i.name = "q"; i.value = "z 1"; fm.appendChild(i); d.body.appendChild(fm); fm.submit(); }
+    else { R("dom.form-submitted", w.location.search === "?q=z+1", w.location.search); document.body.removeChild(f); }
+  };
+  f.src = "frame.html"; document.body.appendChild(f);
+  return true;
+});
+T("dom.mutation-observer", function () {
+  var host = document.createElement("div"), p = document.createElement("p"); host.appendChild(p); document.body.appendChild(host);
+  var mo = new MutationObserver(function (r, o) {
+    var s = r.map(function (x) { return x.type + ":" + x.target.nodeName + ":" + x.addedNodes.length + x.removedNodes.length + ":" + x.attributeName + ":" + x.oldValue; }).join();
+    o.disconnect(); document.body.removeChild(host);
+    R("dom.mutation-records", s === "childList:P:10:null:null,attributes:P:00:title:null,attributes:P:00:title:a,childList:DIV:01:null:null" && o === mo, s);
+  });
+  mo.observe(host, { childList: true, subtree: true, attributeOldValue: true });
+  p.appendChild(document.createElement("b")); p.setAttribute("title", "a"); p.setAttribute("title", "b"); host.removeChild(p);
+  return true;
+});
+T("dom.resize-observer", function () {
+  var el = document.createElement("div"); el.style.width = "40px"; el.style.height = "10px"; document.body.appendChild(el);
+  new ResizeObserver(function (e, o) { o.disconnect(); document.body.removeChild(el); R("dom.resize-first", e.length === 1 && e[0].target === el && e[0].contentRect.width === 40, e[0] && e[0].contentRect.width); }).observe(el);
+  return true;
+});
 </script>
 </body></html>

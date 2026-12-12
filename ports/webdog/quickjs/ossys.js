@@ -9,7 +9,13 @@
 (function () {
 "use strict";
 const G = globalThis, N = G.__ossys;
-const def = (o, name, value) => Object.defineProperty(o, name, { value, writable: true, configurable: true, enumerable: false });
+/* (While this file runs, a function it defines without a name is given its property's name, as the platform's own functions
+ * have: setTimeout.name, "function setTimeout() { [native code] }". Page scripts have not run yet; see the end.) */
+let ownDefs = true;
+const def = (o, name, value) => {
+	if (ownDefs && typeof value === "function" && value.name === "" && typeof name === "string") Object.defineProperty(value, "name", { value: name, configurable: true });
+	return Object.defineProperty(o, name, { value, writable: true, configurable: true, enumerable: false });
+};
 const getter = (o, name, get, set) => Object.defineProperty(o, name, { get, set, configurable: true, enumerable: true });
 const protoOf = (name) => (G[name] && G[name].prototype) || null;
 /* (Shadow trees: kept here, used throughout; see "shadow trees" below.) */
@@ -3814,5 +3820,329 @@ if (HIP && IM) {
 		});
 	});
 }
+}
+
+/* ==== (OSSys) platform: what pages' own checks found wrong, and WEBDOG_TRACE ==== */
+{
+	/* HTMLFormElement's submit(): the form submitted as it is now, without a submit event, on the next turn (N.formSubmit).
+	 * (The bindings' own does nothing.) */
+	const FP = protoOf("HTMLFormElement");
+	if (FP) def(FP, "submit", function submit() { N.formSubmit(this); });
+
+	/* textContent: an element or fragment with no text in it has "" (the bindings give undefined), a document or doctype null. */
+	const tc = Object.getOwnPropertyDescriptor(NodeP, "textContent");
+	if (tc && tc.get) Object.defineProperty(NodeP, "textContent", { get() { const v = tc.get.call(this); return v !== undefined ? v : this.nodeType === 9 || this.nodeType === 10 ? null : ""; }, set: tc.set, configurable: true, enumerable: tc.enumerable });
+
+	/* A document no parser made (createHTMLDocument, DOMParser, a frame's initial about:blank) is complete. */
+	const rs = Object.getOwnPropertyDescriptor(DocumentP, "readyState");
+	if (rs && rs.get) getter(DocumentP, "readyState", function () { return this === document ? rs.get.call(this) : "complete"; });
+
+	/* navigator's attributes are the Navigator interface's accessors, as in browsers, not the object's own. */
+	const NP = Object.getPrototypeOf(nav);
+	if (NP && NP !== Object.prototype) for (const k of Object.getOwnPropertyNames(nav)) {
+		const d = Object.getOwnPropertyDescriptor(nav, k);
+		if (!d.configurable) continue;
+		const v = d.value;
+		const acc = d.get ? { get: d.get, set: d.set } : typeof v === "function" ? null : { get: Object.getOwnPropertyDescriptor({ get [k]() { return v; } }, k).get, set: undefined };
+		try {
+			Object.defineProperty(NP, k, acc ? { ...acc, configurable: true, enumerable: true } : { value: v, writable: true, configurable: true, enumerable: true });
+			delete nav[k];
+		} catch (e) { }
+	}
+
+	/* MutationObserver, from the mutation events libdom dispatches for every change (DOMNodeInserted and -Removed,
+	 * DOMAttrModified, DOMCharacterDataModified; N.mutationInfo gives what the bindings leave out): a listener on each
+	 * observed node, in the capturing phase, sees what happens at it and under it; each event makes the records of
+	 * every registration it concerns, delivered to each observer together in a microtask. Nothing is listened to until
+	 * a node is observed. */
+	const regsOf = new WeakMap(), MUTATIONS = ["DOMNodeInserted", "DOMNodeRemoved", "DOMAttrModified", "DOMCharacterDataModified"];
+	/* (A record's lists are made when first read: most callbacks read one of them, or none.) */
+	const nodeList = (a) => list(a);
+	class MutationRecord {
+		#added; #removed; #a = null; #r = null;
+		constructor(o) {
+			this.type = o.type; this.target = o.target; this.#added = o.added; this.#removed = o.removed;
+			this.previousSibling = o.previousSibling || null; this.nextSibling = o.nextSibling || null;
+			this.attributeName = o.attributeName || null; this.attributeNamespace = null; this.oldValue = o.oldValue === undefined ? null : o.oldValue;
+		}
+		get addedNodes() { return this.#a || (this.#a = nodeList(this.#added ? [this.#added] : [])); }
+		get removedNodes() { return this.#r || (this.#r = nodeList(this.#removed ? [this.#removed] : [])); }
+	}
+	const pending = new Set();
+	let flushing = false;
+	const flush = () => {
+		flushing = false;
+		last = null;
+		for (const mo of [...pending]) {
+			pending.delete(mo);
+			const r = mo.takeRecords();
+			if (r.length) try { mo._cb.call(mo, r, mo); } catch (e) { reportError(e); }
+		}
+	};
+	const queue = (mo, rec) => {
+		mo._q.push(new MutationRecord(rec));
+		pending.add(mo);
+		if (!flushing) { flushing = true; Promise.resolve().then(flush); }
+	};
+	/* (The same mutation reaches each observed node it passes, in an event object of its own each time: one that is the
+	 * last one seen again is passed over. No two changes in a row can look alike: a node removed is not in its parent to
+	 * be removed again, and an attribute's old value is the last one's new value.) */
+	let last = null;
+	const onMutation = (e) => {
+		const node = e.target, type = e.type;
+		if (!node || node.nodeType === 2) return;
+		const info0 = type === "DOMAttrModified" || type === "DOMCharacterDataModified" ? N.mutationInfo(e) : null;
+		const sig = [type, node, node.parentNode, info0 && info0[0], info0 && info0[1], info0 && info0[2]];
+		if (last && last.every((x, i) => x === sig[i])) return;
+		last = sig;
+		if (!flushing) { flushing = true; Promise.resolve().then(flush); }
+		let at, rec, info = null;
+		if (type === "DOMNodeInserted" || type === "DOMNodeRemoved") {
+			at = node.parentNode;
+			if (!at) return;
+			const added = type === "DOMNodeInserted";
+			rec = { type: "childList", target: at, added: added ? node : null, removed: added ? null : node, previousSibling: node.previousSibling, nextSibling: node.nextSibling };
+		} else if (type === "DOMAttrModified") {
+			info = info0;
+			if (!info || info[0] === null) return;
+			at = node;
+			rec = { type: "attributes", target: node, attributeName: info[0], oldValue: info[2] === 2 ? null : info[1] };
+		} else {
+			info = info0;
+			at = node;
+			rec = { type: "characterData", target: node, oldValue: info ? info[1] : null };
+		}
+		const done = new Set();
+		for (let a = at, own = true; a; a = parentOrHost(a), own = false) {
+			const regs = regsOf.get(a);
+			if (regs) for (const [mo, o] of regs) {
+				if (done.has(mo) || (!own && !o.subtree)) continue;
+				if (rec.type === "childList" ? !o.childList : rec.type === "attributes" ? !o.attributes || (o.attributeFilter && !o.attributeFilter.includes(rec.attributeName)) : !o.characterData) continue;
+				done.add(mo);
+				const keep = rec.type === "attributes" ? o.attributeOldValue : rec.type === "characterData" ? o.characterDataOldValue : true;
+				queue(mo, keep ? rec : { ...rec, oldValue: null });
+			}
+		}
+	};
+	def(G, "MutationRecord", MutationRecord);
+	def(G, "MutationObserver", class MutationObserver {
+		constructor(cb) {
+			if (typeof cb !== "function") throw new TypeError("Failed to construct 'MutationObserver': parameter 1 is not of type 'MutationCallback'.");
+			def(this, "_cb", cb); def(this, "_q", []); def(this, "_nodes", new Set());
+		}
+		observe(target, options) {
+			if (!target || typeof target.nodeType !== "number") throw new TypeError("Failed to execute 'observe' on 'MutationObserver': parameter 1 is not of type 'Node'.");
+			const o = Object.assign({}, options);
+			if ((o.attributeOldValue !== undefined || o.attributeFilter !== undefined) && o.attributes === undefined) o.attributes = true;
+			if (o.characterDataOldValue !== undefined && o.characterData === undefined) o.characterData = true;
+			if (!o.childList && !o.attributes && !o.characterData) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
+			if (o.attributeOldValue && !o.attributes) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object may only set 'attributeOldValue' to true when 'attributes' is true or not present.");
+			if (o.attributeFilter && !o.attributes) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object may only set 'attributeFilter' when 'attributes' is true or not present.");
+			if (o.characterDataOldValue && !o.characterData) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object may only set 'characterDataOldValue' to true when 'characterData' is true or not present.");
+			const reg = { childList: !!o.childList, attributes: !!o.attributes, characterData: !!o.characterData, subtree: !!o.subtree, attributeOldValue: !!o.attributeOldValue,
+				characterDataOldValue: !!o.characterDataOldValue, attributeFilter: o.attributeFilter ? Array.from(o.attributeFilter, String) : null };
+			let regs = regsOf.get(target);
+			if (!regs) {
+				regsOf.set(target, regs = new Map());
+				for (const t of MUTATIONS) addListener.call(target, t, onMutation, true);
+			}
+			regs.set(this, reg);
+			this._nodes.add(target);
+		}
+		disconnect() {
+			for (const n of this._nodes) {
+				const regs = regsOf.get(n);
+				if (!regs) continue;
+				regs.delete(this);
+				if (regs.size === 0) { regsOf.delete(n); for (const t of MUTATIONS) removeListener.call(n, t, onMutation, true); }
+			}
+			this._nodes.clear();
+			this._q.length = 0;
+			pending.delete(this);
+		}
+		takeRecords() { const r = this._q.slice(); this._q.length = 0; return r; }
+	});
+
+	/* ResizeObserver: each observed element's size is reported once it is laid out (an observation is always made
+	 * first, as browsers make it), and again when the window's size changes and an element's with it. */
+	const box = (el, kind) => {
+		const cs = getComputedStyle(el), px = (k) => parseFloat(cs[k]) || 0;
+		const w = el.offsetWidth || 0, h = el.offsetHeight || 0;
+		if (kind === "border-box") return [w, h];
+		return [Math.max(0, w - px("paddingLeft") - px("paddingRight") - px("borderLeftWidth") - px("borderRightWidth")), Math.max(0, h - px("paddingTop") - px("paddingBottom") - px("borderTopWidth") - px("borderBottomWidth"))];
+	};
+	const resizing = new Set();
+	G.addEventListener("resize", () => { for (const ro of resizing) ro._check(); });
+	def(G, "ResizeObserver", class ResizeObserver {
+		constructor(cb) {
+			if (typeof cb !== "function") throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'ResizeObserverCallback'.");
+			def(this, "_cb", cb); def(this, "_t", new Map()); def(this, "_due", false);
+		}
+		observe(el, o) {
+			if (!el || el.nodeType !== 1) throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+			this._t.set(el, { kind: o && o.box === "border-box" ? "border-box" : "content-box", last: null });
+			resizing.add(this);
+			this._check();
+		}
+		unobserve(el) { this._t.delete(el); if (!this._t.size) resizing.delete(this); }
+		disconnect() { this._t.clear(); resizing.delete(this); }
+		_check() {
+			if (this._due) return;
+			this._due = true;
+			requestAnimationFrame(() => {
+				this._due = false;
+				const entries = [];
+				let again = false;
+				for (const [el, t] of this._t) {
+					/* (An element put in since the last layout has no box yet: its size is reported once it has one,
+					 * or as nothing after some frames, as one without a box is.) */
+					if (el.isConnected && N.geometry(el) === null && (t.tries = (t.tries || 0) + 1) < 30) { again = true; continue; }
+					const [w, h] = box(el, t.kind);
+					if (t.last && t.last[0] === w && t.last[1] === h) continue;
+					t.last = [w, h];
+					const [cw, ch] = box(el, "content-box"), [bw, bh] = box(el, "border-box");
+					const cs = getComputedStyle(el);
+					entries.push({ target: el, contentRect: new DOMRectReadOnly(parseFloat(cs.paddingLeft) || 0, parseFloat(cs.paddingTop) || 0, cw, ch),
+						contentBoxSize: [{ inlineSize: cw, blockSize: ch }], borderBoxSize: [{ inlineSize: bw, blockSize: bh }], devicePixelContentBoxSize: [{ inlineSize: cw, blockSize: ch }] });
+				}
+				if (again) this._check();
+				if (entries.length) try { this._cb.call(this, entries, this); } catch (e) { reportError(e); }
+			});
+		}
+	});
+
+	/* (The end of the platform's own definitions: see def at the top.) Each interface's prototype says what it is, as in
+	 * browsers: Object.prototype.toString gives "[object Window]", "[object Navigator]". */
+	const language = /^(Object|Function|Array|Number|Boolean|String|Symbol|BigInt|Date|RegExp|\w*Error|Promise|Proxy|Reflect|Iterator|AsyncIterator|Map|Set|WeakMap|WeakSet|WeakRef|FinalizationRegistry|ArrayBuffer|SharedArrayBuffer|DataView|\w*Array|Atomics|JSON|Math|Intl|Generator\w*|\w*DisposableStack)$/;
+	ownDefs = false;
+	/* (The bindings' interface objects are on the window's prototype; ours on the window.) */
+	const holders = [G, Object.getPrototypeOf(G)].filter((o) => o && o !== Object.prototype);
+	for (const [h, k] of holders.flatMap((o) => Object.getOwnPropertyNames(o).map((k) => [o, k]))) {
+		if (!/^[A-Z]/.test(k) || language.test(k)) continue;
+		const d = Object.getOwnPropertyDescriptor(h, k), C = d && d.value;
+		if (typeof C !== "function" || !C.prototype || typeof C.prototype !== "object") continue;
+		if (!Object.prototype.hasOwnProperty.call(C.prototype, Symbol.toStringTag)) try { Object.defineProperty(C.prototype, Symbol.toStringTag, { value: k, configurable: true }); } catch (e) { }
+	}
+	if (Object.prototype.hasOwnProperty.call(G, Symbol.toStringTag) && G.Window && G instanceof G.Window) try { delete G[Symbol.toStringTag]; } catch (e) { }
+}
+
+/* With WEBDOG_TRACE set (N.trace, webzdiag.c), what the page asks of the network, of other windows and of timers is
+ * written to the log as "trace: ..." lines; nothing here is installed otherwise. */
+if (N.trace) {
+	const where = () => { try { return location.href.slice(0, 120); } catch (e) { return "?"; } };
+	const line = (...a) => N.traceLine(a.join(" "));
+	const said = new Set();
+	const once = (...a) => { const k = a.join(" "); if (!said.has(k)) { said.add(k); line(...a); } };
+	const callers = () => String(new Error().stack).split("\n").slice(2, 5).map((l) => l.trim().replace(/\?ray=\w+/, "").slice(0, 140)).join(" < ");
+	const fetch0 = N.fetch;
+	N.fetch = function (method, url, headers, body, done) {
+		line("request", method, String(url).slice(0, 200), body == null ? "" : `(${String(body).length} chars)`, "from", where());
+		return fetch0.call(this, method, url, headers, body, (status, head, buf, u, error) => {
+			const h = String(head || ""), ct = /^content-type:\s*(.*)$/im.exec(h), sc = [...h.matchAll(/^set-cookie:\s*([^=;]*)=[^;]*(.*)$/gim)].map((m) => m[1] + m[2]);
+			line("response", status, error === null ? "" : error, String(u || url).slice(0, 200), "|", ct ? ct[1].trim() : "no type", buf ? buf.byteLength + " bytes" : "", sc.length ? "set-cookie: " + sc.join(", ") : "");
+			if (N.trace > 3 && buf && buf.byteLength < 65536) N.traceLine("trace-body " + String(u || url).slice(0, 200) + "\n" + String.fromCharCode.apply(null, new Uint8Array(buf).subarray(0, 65535)) + "\ntrace-body-end");
+			const undo = N.trace > 2 ? watchReads("after response " + (++responses)) : null;
+			/* (Taken out by a task after it, so that the promise jobs the response's handlers began are watched too.) */
+			try { return done(status, head, buf, u, error); } finally { if (undo) st0.call(G, undo, 0); }
+		});
+	};
+	/* (Level 4: what eval and the Function constructor are given, which no script element brings, and responses' bodies.) */
+	if (N.trace > 3) {
+		const ev0 = G.eval, F0 = Function;
+		const dump = (kind, src) => { src = String(src); N.traceLine(`trace-source ${kind} ${src.length} chars\n${src}\ntrace-source-end`); };
+		def(G, "eval", function (x) { if (typeof x === "string") dump("eval", x); return ev0(x); });
+		const F1 = function Function(...a) { if (a.length) dump("Function", a[a.length - 1]); return F0(...a); };
+		F1.prototype = F0.prototype;
+		def(F0.prototype, "constructor", F1);
+		def(G, "Function", F1);
+	}
+	const post0 = N.postMessage, recv0 = N.receiveMessage;
+	N.postMessage = function (w, json, to) { line("postMessage", "to", typeof w === "number" ? "another origin's window" : w === null ? "itself" : "a window", "targetOrigin", to, "from", where()); return post0.apply(this, arguments); };
+	N.receiveMessage = function (json, origin, from) { line("message", "from", origin, "at", where(), json === undefined ? "" : `(${json.length} chars)`); return recv0.apply(this, arguments); };
+	/* (Level 3: the platform's attributes and methods a timer's callback uses when the same callback has come a third
+	 * time, each once by name: what a page that waits by polling is waiting for. The wrappers are put in for the callback
+	 * and taken out after it.) */
+	const readsSeen = new Set(), pollCount = new WeakMap();
+	let responses = 0;
+	const watchReads = (label) => {
+		const undo = [];
+		const watch = (o, name) => {
+			if (!o) return;
+			for (const k of Object.getOwnPropertyNames(o)) {
+				if (k === "constructor" || k === "eval" || /^on/.test(k) || /^[A-Z]/.test(k)) continue;
+				const d = Object.getOwnPropertyDescriptor(o, k);
+				if (!d || !d.configurable || !(d.get || typeof d.value === "function")) continue;
+				const key = name + "." + k;
+				const note = () => { if (!readsSeen.has(key + label)) { readsSeen.add(key + label); line("read", key, label); } };
+				try {
+					if (d.get) Object.defineProperty(o, k, { get() { note(); return d.get.call(this); }, set: d.set, configurable: true, enumerable: d.enumerable });
+					else {
+						const f = d.value;
+						Object.defineProperty(o, k, { value: function (a) {
+							const k2 = key + (typeof a === "string" ? "(" + a.slice(0, 40) + ")" : "");
+							if (!readsSeen.has(k2 + label)) { readsSeen.add(k2 + label); line("read", k2, label); }
+							return f.apply(this, arguments);
+						}, writable: true, configurable: true, enumerable: d.enumerable });
+					}
+					undo.push(() => Object.defineProperty(o, k, d));
+				} catch (e) { }
+			}
+		};
+		watch(DocumentP, "Document"); watch(NodeP, "Node"); watch(ElementP, "Element"); watch(HTMLElementP, "HTMLElement");
+		watch(Object.getPrototypeOf(nav), "Navigator"); watch(Object.getPrototypeOf(G.location), "Location"); watch(G.location, "location");
+		watch(Object.getPrototypeOf(G.history), "History"); watch(G.performance, "performance"); watch(Date, "Date"); watch(Storage.prototype, "Storage");
+		watch(XMLHttpRequest.prototype, "XMLHttpRequest"); watch(G.HTMLFormElement && HTMLFormElement.prototype, "HTMLFormElement");
+		watch(G.HTMLInputElement && HTMLInputElement.prototype, "HTMLInputElement"); watch(URL.prototype, "URL"); watch(G, "window");
+		return () => { for (const u of undo) u(); };
+	};
+	const st0 = G.setTimeout;
+	def(G, "setTimeout", function setTimeout(fn, ms, ...args) {
+		const n = Number(ms) || 0;
+		if (n < 100) return st0.call(G, fn, ms, ...args);
+		const id = st0.call(G, function () {
+			line("timer fired", n, "ms", where());
+			const polls = typeof fn === "function" ? (pollCount.get(fn) || 0) + 1 : 0;
+			if (polls) pollCount.set(fn, polls);
+			const undo = N.trace > 2 && polls > 2 ? watchReads("in a " + n + " ms timer") : null;
+			try { return typeof fn === "function" ? fn.apply(this, arguments) : (0, eval)(String(fn)); } finally { if (undo) undo(); }
+		}, ms, ...args);
+		once("timer set", n, "ms", where(), "|", callers());
+		return id;
+	});
+	if (G.Worker) { const W0 = G.Worker; def(G, "Worker", new Proxy(W0, { construct(t, a, nt) {
+		line("worker", String(a[0]).slice(0, 200), where());
+		const w = Reflect.construct(t, a, nt);
+		for (const k of ["message", "messageerror", "error"]) w.addEventListener(k, (e) => line("worker event", k, e.data === undefined ? "" : typeof e.data, e.message || ""));
+		const post = w.postMessage;
+		def(w, "postMessage", function postMessage(d) { line("to worker", typeof d); return post.apply(this, arguments); });
+		return w;
+	} })); }
+	line("document", where());
+	/* (Listeners added, once for each kind of target and type; navigations; observers; frames asked for.) */
+	const kind = (t) => t === G ? "window" : t === document ? "document" : t && t.nodeName ? t.nodeName.toLowerCase() : t && t.constructor ? t.constructor.name : typeof t;
+	for (const [o, k] of [[EventTargetP, "addEventListener"], [G, "addEventListener"], [Target.prototype, "addEventListener"]]) {
+		const f = o[k];
+		def(o, k, function addEventListener(type) { once("listener", kind(this), type); return f.apply(this, arguments); });
+	}
+	for (const k of ["setLocation", "historyGo", "formSubmit", "navigateWindow"]) if (N[k]) { const f = N[k]; N[k] = function () { line("navigation", k, String(arguments[0] && arguments[0].nodeName || arguments[0]).slice(0, 200)); return f.apply(this, arguments); }; }
+	for (const k of ["MutationObserver", "ResizeObserver", "IntersectionObserver", "PerformanceObserver"]) {
+		const C = G[k];
+		if (C) def(G, k, new Proxy(C, { construct(t, a, nt) { line("observer made", k); return Reflect.construct(t, a, nt); } }));
+	}
+	{
+		const raf = G.requestAnimationFrame;
+		let n = 0;
+		def(G, "requestAnimationFrame", function requestAnimationFrame(fn) { if (++n <= 3 || n % 100 === 0) line("animation frame asked", n, "|", callers()); return raf.call(G, fn); });
+	}
+	{
+		const d = Object.getOwnPropertyDescriptor(DocumentP, "cookie");
+		let last = "";
+		if (d && d.get) Object.defineProperty(DocumentP, "cookie", { configurable: true, enumerable: true,
+			get() { const v = d.get.call(this); const names = String(v).split(/;\s*/).map((c) => c.split("=")[0]).join(","); if (names !== last) { last = names; line("cookie read, names:", names); } return v; },
+			set(v) { line("cookie set", String(v).replace(/=[^;]*/, "=…").slice(0, 200), "|", callers()); d.set.call(this, v); const after = String(d.get.call(this)).split(/;\s*/).map((c) => c.split("=")[0]).join(","); line("cookie names after:", after); } });
+	}
+	G.addEventListener("load", () => line("load", where()));
+	/* (WEBDOG_TRACE=2: the document's markup at load and 8 s after.) */
+	if (N.trace > 1) for (const ms of [0, 8000]) G.addEventListener("load", () => st0.call(G, () => line("markup", where(), "\n" + (document.body || document.documentElement).outerHTML.slice(0, 30000)), ms));
 }
 })();

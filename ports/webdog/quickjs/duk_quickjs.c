@@ -1262,6 +1262,8 @@ duk_int_t duk_safe_call(duk_context *ctx, duk_safe_call_function func, void *uda
 	return rc;
 }
 
+static void wz_script(const char *name, const char *src, size_t len); /* (webzdiag.c) */
+
 /* [source? filename] -> compiled code or an error. */
 static duk_int_t compile(duk_context *ctx, duk_uint_t flags, const char *src, size_t len)
 {
@@ -1270,6 +1272,7 @@ static duk_int_t compile(duk_context *ctx, duk_uint_t flags, const char *src, si
 	char *name = strndup(fname ? fname : "input", flen);
 	JSValue r;
 	if (running == 0) enter_stack(ctx->heap->rt);
+	wz_script(name, src, len);
 	if (flags & DUK_COMPILE_FUNCTION) {
 		/* A function's source, "function (...) {...}": evaluated in parentheses, it is the function. */
 		char *wrapped = malloc(len + 3);

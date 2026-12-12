@@ -1,0 +1,43 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -336,6 +336,7 @@
+ 
+ struct JSRuntime {
+     JSMissingCallback *miss_cb; /* (WebDog) told of a read that found nothing; NULL when off */
++    JSThrowCallback *throw_cb; /* (WebDog) told of every value thrown, caught or not; NULL when off */
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+     JSArenaState arena_state;
+@@ -2394,6 +2395,11 @@
+     rt->miss_cb = cb;
+ }
+ 
++void JS_SetThrowCallback(JSRuntime *rt, JSThrowCallback *cb)
++{
++    rt->throw_cb = cb;
++}
++
+ int JS_AddRuntimeFinalizer(JSRuntime *rt, JSRuntimeFinalizer *finalizer,
+                            void *arg)
+ {
+@@ -8008,6 +8014,8 @@
+ JSValue JS_Throw(JSContext *ctx, JSValue obj)
+ {
+     JSRuntime *rt = ctx->rt;
++    if (unlikely(rt->throw_cb != NULL))
++        rt->throw_cb(ctx, obj);
+     JS_FreeValue(ctx, rt->current_exception);
+     rt->current_exception = obj;
+     return JS_EXCEPTION;
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -529,6 +529,9 @@
+ /* (WebDog) called when a property read finds nothing (obj is the object read from) */
+ typedef void JSMissingCallback(JSContext *ctx, JSValueConst obj, JSAtom prop);
+ JS_EXTERN void JS_SetMissingCallback(JSRuntime *rt, JSMissingCallback *cb);
++/* (WebDog) called with each value thrown, before it becomes the pending exception */
++typedef void JSThrowCallback(JSContext *ctx, JSValueConst obj);
++JS_EXTERN void JS_SetThrowCallback(JSRuntime *rt, JSThrowCallback *cb);
+ JS_EXTERN int JS_AddRuntimeFinalizer(JSRuntime *rt,
+                                      JSRuntimeFinalizer *finalizer, void *arg);
+ typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);

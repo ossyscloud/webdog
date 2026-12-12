@@ -92,6 +92,7 @@
 #include "html/webstate.h"	/* (OSSys element state) */
 #include "html/restyle.h"
 #include "html/html_layer.h"	/* (OSSys painting order) */
+#include "html/form_internal.h"	/* (OSSys platform: form submission) */
 #include "desktop/scrollbar.h"
 #include "desktop/browser_private.h"
 #include "netsurf/window.h"
@@ -3311,10 +3312,199 @@ struct dom_node *ossys_native_node_arg(duk_context *ctx, duk_idx_t idx)
 /* ---- (OSSys) workers: dedicated workers on threads of their own (worker.c) ---- */
 #include "worker.c"
 
+/* ---- (OSSys) platform: what pages' own checks found missing ---- */
+
+/* formSubmit(form): HTMLFormElement's submit(), which the bindings lack: the form as it is now (its action, method,
+ * enctype and target attributes, its controls from the DOM) submitted as NetSurf submits one, without a submit event,
+ * on the next turn (a navigation is a task). A form no longer in its document is not submitted. */
+struct form_job { struct html_content *htmlc; struct browser_window *bw; struct dom_node *node; };
+static struct form_job *form_jobs[8];
+
+static char *form_attr(struct dom_node *n, const char *name)
+{
+	dom_string *k = NULL, *v = NULL;
+	char *r = NULL;
+	if (dom_string_create((const uint8_t *)name, strlen(name), &k) != DOM_NO_ERR) return NULL;
+	if (dom_element_get_attribute((dom_element *)n, k, &v) == DOM_NO_ERR && v != NULL) {
+		r = strndup(dom_string_data(v), dom_string_byte_length(v));
+		dom_string_unref(v);
+	}
+	dom_string_unref(k);
+	return r;
+}
+
+/* (libdom gives a control its form only as the parser makes it: one a script put into the form has none, and would not
+ * be submitted. For the submission, each control under the form that has no form of its own is given this one, and
+ * then none again. These are libdom's own, which its parser binding calls.) */
+dom_exception _dom_html_input_element_set_form(dom_html_input_element *, dom_html_form_element *);
+dom_exception _dom_html_text_area_element_set_form(dom_html_text_area_element *, dom_html_form_element *);
+dom_exception _dom_html_select_element_set_form(dom_html_select_element *, dom_html_form_element *);
+dom_exception _dom_html_button_element_set_form(dom_html_button_element *, dom_html_form_element *);
+
+static int form_adopt(struct dom_node *n, dom_html_form_element *form, struct dom_node **got, int max, int count)
+{
+	struct dom_node *c = NULL, *next;
+	if (dom_node_get_first_child(n, &c) != DOM_NO_ERR) return count;
+	while (c != NULL) {
+		dom_node_type t;
+		dom_string *name = NULL;
+		if (dom_node_get_node_type(c, &t) == DOM_NO_ERR && t == DOM_ELEMENT_NODE && dom_node_get_node_name(c, &name) == DOM_NO_ERR && name != NULL) {
+			const char *s = dom_string_data(name);
+			int kind = strcasecmp(s, "input") == 0 ? 1 : strcasecmp(s, "textarea") == 0 ? 2 : strcasecmp(s, "select") == 0 ? 3 : strcasecmp(s, "button") == 0 ? 4 : 0;
+			dom_html_form_element *own = NULL;
+			if (kind == 1) dom_html_input_element_get_form((dom_html_input_element *)c, &own);
+			else if (kind == 2) dom_html_text_area_element_get_form((dom_html_text_area_element *)c, &own);
+			else if (kind == 3) dom_html_select_element_get_form((dom_html_select_element *)c, &own);
+			else if (kind == 4) dom_html_button_element_get_form((dom_html_button_element *)c, &own);
+			if (own != NULL) dom_node_unref(own);
+			else if (kind != 0 && count < max) {
+				if (kind == 1) _dom_html_input_element_set_form((dom_html_input_element *)c, form);
+				else if (kind == 2) _dom_html_text_area_element_set_form((dom_html_text_area_element *)c, form);
+				else if (kind == 3) _dom_html_select_element_set_form((dom_html_select_element *)c, form);
+				else _dom_html_button_element_set_form((dom_html_button_element *)c, form);
+				dom_node_ref(c);
+				got[count++] = c;
+			}
+			dom_string_unref(name);
+			if (kind == 0 && strcasecmp(s, "form") != 0) count = form_adopt(c, form, got, max, count);
+		}
+		dom_node_get_next_sibling(c, &next);
+		dom_node_unref(c);
+		c = next;
+	}
+	return count;
+}
+
+static void form_unadopt(struct dom_node **got, int count)
+{
+	for (int i = 0; i < count; i++) {
+		struct dom_node *c = got[i];
+		dom_string *name = NULL;
+		if (dom_node_get_node_name(c, &name) == DOM_NO_ERR && name != NULL) {
+			const char *s = dom_string_data(name);
+			if (strcasecmp(s, "input") == 0) _dom_html_input_element_set_form((dom_html_input_element *)c, NULL);
+			else if (strcasecmp(s, "textarea") == 0) _dom_html_text_area_element_set_form((dom_html_text_area_element *)c, NULL);
+			else if (strcasecmp(s, "select") == 0) _dom_html_select_element_set_form((dom_html_select_element *)c, NULL);
+			else _dom_html_button_element_set_form((dom_html_button_element *)c, NULL);
+			dom_string_unref(name);
+		}
+		dom_node_unref(c);
+	}
+}
+
+static void form_job_run(void *pw)
+{
+	struct form_job *j = pw;
+	for (int i = 0; i < 8; i++) if (form_jobs[i] == j) form_jobs[i] = NULL;
+	struct page *p = NULL;
+	for (struct page *q = pages; q != NULL; q = q->next) if (q->htmlc == j->htmlc && q->win == j->bw) p = q;
+	bool connected = false;
+	if (p != NULL) {
+		struct dom_node *at = j->node, *up;
+		dom_node_ref(at);
+		while (at != NULL && dom_node_get_parent_node(at, &up) == DOM_NO_ERR) {
+			if (up == NULL) {
+				dom_node_type t;
+				connected = dom_node_get_node_type(at, &t) == DOM_NO_ERR && t == DOM_DOCUMENT_NODE && at == (struct dom_node *)j->htmlc->document;
+			}
+			dom_node_unref(at);
+			at = up;
+		}
+		if (at != NULL) dom_node_unref(at);
+	}
+	char *action = connected ? form_attr(j->node, "action") : NULL;
+	char *method = connected ? form_attr(j->node, "method") : NULL, *enctype = connected ? form_attr(j->node, "enctype") : NULL;
+	char *charset = connected ? form_attr(j->node, "accept-charset") : NULL, *target = connected ? form_attr(j->node, "target") : NULL;
+	nsurl *url = NULL;
+	if (connected) {
+		nsurl *base = j->htmlc->base_url != NULL ? j->htmlc->base_url : doc_url(p);
+		const char *a = action != NULL && action[0] != '\0' ? action : doc_url(p) != NULL ? nsurl_access(doc_url(p)) : NULL;
+		if (base == NULL || a == NULL || nsurl_join(base, a, &url) != NSERROR_OK) url = NULL;
+	}
+	if (url != NULL) {
+		form_method m = method_GET;
+		if (method != NULL && strcasecmp(method, "post") == 0)
+			m = enctype != NULL && strcasecmp(enctype, "multipart/form-data") == 0 ? method_POST_MULTIPART : method_POST_URLENC;
+		struct browser_window *bw = j->bw;
+		/* (A target of _parent or _top: that window; any other name: this one.) */
+		if (target != NULL && strcasecmp(target, "_top") == 0) while (bw->parent != NULL) bw = bw->parent;
+		else if (target != NULL && strcasecmp(target, "_parent") == 0 && bw->parent != NULL) bw = bw->parent;
+		struct form *f = form_new(j->node, nsurl_access(url), NULL, m, charset, j->htmlc->encoding);
+		if (f != NULL) {
+			struct dom_node *got[256];
+			int adopted = form_adopt(j->node, (dom_html_form_element *)j->node, got, 256, 0);
+			nserror e = form_submit(doc_url(p), bw, f, NULL);
+			form_unadopt(got, adopted);
+			if (e != NSERROR_OK) NSLOG(netsurf, INFO, "form submit by script: %d", e);
+			form_free(f);
+		}
+		nsurl_unref(url);
+	}
+	free(action); free(method); free(enctype); free(charset); free(target);
+	dom_node_unref(j->node);
+	free(j);
+}
+
+static duk_ret_t n_form_submit(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	struct dom_node *n = node_arg(ctx, 0);
+	if (p == NULL || p->htmlc == NULL || p->win == NULL || n == NULL) return 0;
+	/* (One planned at a time for each form: a second call before the first has run is ignored.) */
+	for (int i = 0; i < 8; i++) if (form_jobs[i] != NULL && form_jobs[i]->node == n) return 0;
+	int slot = -1;
+	for (int i = 0; i < 8 && slot < 0; i++) if (form_jobs[i] == NULL) slot = i;
+	if (slot < 0) return 0;
+	struct form_job *j = calloc(1, sizeof *j);
+	if (j == NULL) return 0;
+	j->htmlc = p->htmlc;
+	j->bw = p->win;
+	j->node = n;
+	dom_node_ref(n);
+	form_jobs[slot] = j;
+	guit->misc->schedule(0, form_job_run, j);
+	return 0;
+}
+
+/* mutationInfo(event) -> [attrName, prevValue, attrChange] of a mutation event libdom dispatched (the bindings give
+ * MutationEvent none of its attributes), for MutationObserver's records. */
+static duk_ret_t n_mutation_info(duk_context *ctx)
+{
+	if (!duk_is_object(ctx, 0)) return 0;
+	duk_get_prop_string(ctx, 0, PRIVATE_MAGIC);
+	event_private_t *ep = duk_get_pointer(ctx, -1);
+	duk_pop(ctx);
+	if (ep == NULL || ep->evt == NULL) return 0;
+	dom_mutation_event *e = (dom_mutation_event *)ep->evt;
+	dom_string *name = NULL, *prev = NULL;
+	dom_mutation_type change = 0;
+	duk_push_array(ctx);
+	if (dom_mutation_event_get_attr_name(e, &name) == DOM_NO_ERR && name != NULL) {
+		duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+		dom_string_unref(name);
+	} else duk_push_null(ctx);
+	duk_put_prop_index(ctx, -2, 0);
+	if (dom_mutation_event_get_prev_value(e, &prev) == DOM_NO_ERR && prev != NULL) {
+		duk_push_lstring(ctx, dom_string_data(prev), dom_string_byte_length(prev));
+		dom_string_unref(prev);
+	} else duk_push_null(ctx);
+	duk_put_prop_index(ctx, -2, 1);
+	duk_push_int(ctx, dom_mutation_event_get_attr_change(e, &change) == DOM_NO_ERR ? (int)change : 0);
+	duk_put_prop_index(ctx, -2, 2);
+	return 1;
+}
+
 /* ---- installing ----------------------------------------------------------- */
 
 /* (intl.c, OSSys's Intl on ICU: Intl, and the built-ins' locale methods, made when a page first uses them.) */
 void ossys_intl_install(JSContext *ctx);
+
+/* traceLine(text): a "trace:" line in the log (WEBDOG_TRACE; webzdiag.c). */
+static duk_ret_t n_trace_line(duk_context *ctx)
+{
+	fprintf(stderr, "trace: %s\n", duk_safe_to_string(ctx, 0));
+	return 0;
+}
 
 void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 {
@@ -3344,6 +3534,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "canvas", canvas2d_native, DUK_VARARGS },	/* (OSSys canvas) */
 		{ "image", image_native, DUK_VARARGS },	/* (OSSys images) */
 		{ "worker", n_worker, DUK_VARARGS },	/* (OSSys workers) */
+		{ "formSubmit", n_form_submit, 1 }, { "mutationInfo", n_mutation_info, 1 },	/* (OSSys platform) */
 	};
 	/* (Modules: QuickJS's loader, the runtime's, finds the page by its context.) */
 	JSRuntime *rt = JS_GetRuntime(duk_quickjs_context(ctx));
@@ -3360,6 +3551,12 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		duk_push_c_function(ctx, fns[i].fn, fns[i].nargs);
 		duk_put_prop_string(ctx, -2, fns[i].name);
 	}
+	/* (WEBDOG_TRACE's level, 0 when unset: ossys.js's trace lines; see webzdiag.c.) */
+	const char *trace = getenv("WEBDOG_TRACE");
+	duk_push_number(ctx, trace != NULL && trace[0] > '0' && trace[0] <= '9' ? trace[0] - '0' : 0);
+	duk_put_prop_string(ctx, -2, "trace");
+	duk_push_c_function(ctx, n_trace_line, 1);
+	duk_put_prop_string(ctx, -2, "traceLine");
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_ENUMERABLE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_CONFIGURABLE);
 	duk_pop(ctx);

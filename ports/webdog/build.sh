@@ -334,8 +334,9 @@ grep -q 'SDL_GetWindowSurface' "$src/libnsfb/src/surface/sdl.c" && "$WASI_SDK_PA
 # (NetSurf links libnsfb whole, for its surfaces' constructors: SDL is named apart, below, not pulled in whole with it.)
 sed -i 's/^Requires: sdl$/Requires.private: sdl/' "$deps/lib/pkgconfig/libnsfb.pc"
 # QuickJS-ng, threaded, as a library (libqjs.a, quickjs.h).
-# (Workers: qjs-regexp-ref.patch, a regular expression counted among the objects read back, applied with qjs-diag.patch.)
-cat "$here/patches/qjs-diag.patch" "$here/patches/qjs-regexp-ref.patch" > "$deps/qjs.patch"
+# (Workers: qjs-regexp-ref.patch, a regular expression counted among the objects read back, applied with qjs-diag.patch;
+# qjs-trace.patch: a hook told of every value thrown, for WEBDOG_TRACE.)
+cat "$here/patches/qjs-diag.patch" "$here/patches/qjs-regexp-ref.patch" "$here/patches/qjs-trace.patch" > "$deps/qjs.patch"
 qsrc="$(ns_quickjs "$deps" "-pthread -DNDEBUG" "$deps/qjs.patch")" || exit 1
 # Its qjsc for the build machine (one for each release): ossys.js goes into the program as bytecode, which each
 # page reads instead of compiling the source (patches/quickjs.patch).

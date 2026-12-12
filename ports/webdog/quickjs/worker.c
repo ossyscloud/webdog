@@ -472,6 +472,48 @@ static JSValue w_decode(JSContext *qc, JSValueConst this_val, int argc, JSValueC
 	return JS_NewStringLen(qc, (const char *)b, len);
 }
 
+/* (WEBDOG_TRACE, as webzdiag.c's for pages: every value a worker throws, caught or not, 2000 at most for each
+ * worker, and with WEBDOG_TRACE=2 its script's source.) */
+static __thread int wk_thrown, wk_tracing;
+/* (Through the worker's console, to the page's log: a worker's thread writes nothing of its own.) */
+static void wk_trace_send(JSContext *qc, const char *text)
+{
+	struct wk_item *it = calloc(1, sizeof *it);
+	it->kind = WK_CONSOLE;
+	it->s1 = strdup("log");
+	it->s2 = strdup(text);
+	wk_send(wk_of(qc), it, false);
+}
+static void wk_trace_throw(JSContext *qc, JSValueConst obj)
+{
+	if (wk_tracing || wk_thrown >= 2000) return;
+	wk_tracing = 1;
+	wk_thrown++;
+	const char *v = NULL;
+	JSValue m = JS_UNDEFINED;
+	if (JS_IsError(obj)) { m = JS_GetPropertyStr(qc, obj, "message"); v = JS_IsString(m) ? JS_ToCString(qc, m) : NULL; }
+	else if (!JS_IsObject(obj)) v = JS_ToCString(qc, obj);
+	JSValue e = JS_NewError(qc);
+	JSValue st = JS_IsException(e) ? JS_UNDEFINED : JS_GetPropertyStr(qc, e, "stack");
+	const char *sts = JS_IsString(st) ? JS_ToCString(qc, st) : NULL;
+	const char *nl = sts != NULL ? strchr(sts, '\n') : NULL;
+	char line[600];
+	snprintf(line, sizeof line, "trace: worker throw %s: %.200s | %.*s", JS_IsError(obj) ? "an error" : JS_IsObject(obj) ? "an object" : "a value",
+		v != NULL ? v : "", sts == NULL ? 0 : nl != NULL ? (int)(nl - sts) : 200, sts != NULL ? sts : "");
+	wk_trace_send(qc, line);
+	if (v != NULL) JS_FreeCString(qc, v);
+	if (sts != NULL) JS_FreeCString(qc, sts);
+	JS_FreeValue(qc, st);
+	JS_FreeValue(qc, e);
+	JS_FreeValue(qc, m);
+	wk_tracing = 0;
+}
+static int wk_trace_level(void)
+{
+	const char *t = getenv("WEBDOG_TRACE");
+	return t != NULL && t[0] > '0' && t[0] <= '9' ? t[0] - '0' : 0;
+}
+
 /* evalScript(source, url): a classic script run in the worker's global scope (importScripts). */
 static JSValue w_eval(JSContext *qc, JSValueConst this_val, int argc, JSValueConst *argv)
 {
@@ -723,6 +765,14 @@ static bool wk_start_script(struct wk *w)
 			JS_FreeValue(qc, u);
 		}
 	}
+	if (wk_trace_level() > 1) {
+		char *t = malloc(len + strlen(w->url) + 64);
+		if (t != NULL) {
+			sprintf(t, "trace-source worker %s\n%.*s\ntrace-source-end", w->url, (int)len, src);
+			wk_trace_send(qc, t);
+			free(t);
+		}
+	}
 	/* (JS_Eval wants a NUL after the source.) */
 	char *copy = malloc(len + 1);
 	memcpy(copy, src, len);
@@ -767,6 +817,7 @@ static void *wk_main(void *arg)
 	JS_SetHostPromiseRejectionTracker(rt, wk_rejection, w);
 	JS_SetModuleLoaderFunc2(rt, wk_module_normalize, wk_module_load, NULL, w);
 	JS_SetContextOpaque(qc, w);
+	if (wk_trace_level() > 0) JS_SetThrowCallback(rt, wk_trace_throw);
 	ossys_intl_install(qc);
 	static const JSCFunctionListEntry natives[] = {
 		JS_CFUNC_DEF("post", 3, w_post), JS_CFUNC_DEF("clone", 3, w_clone), JS_CFUNC_DEF("console", 2, w_console),

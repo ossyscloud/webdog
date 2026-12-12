@@ -78,10 +78,97 @@ static void wz_missing(JSContext *ctx, JSValueConst obj, JSAtom atom)
 	wz_busy = 0;
 }
 
+/* With WEBDOG_TRACE=1 in the environment, what a page does that a browser's developer tools would show and the page
+ * itself may hide is written to the log as "trace: ..." lines: every value thrown, caught or not (an error's name and
+ * message, else the value's type, with where it was thrown: a page that swallows its errors in try/catch still shows
+ * them; the same one from the same place once, 4000 at most), every script compiled (its name and length; with
+ * WEBDOG_TRACE=2 its source too, between "trace-source <name>" and "trace-source-end"), and, from ossys.js, which
+ * reads N.trace: fetch and XMLHttpRequest requests and their status, messages posted between windows (origins
+ * only), timers that wait 100 ms or more, workers made, listeners added, navigations, observers made, cookie names.
+ * WEBDOG_TRACE=3 adds what the platform's attributes and methods a response's handlers and a polling timer use;
+ * WEBDOG_TRACE=4 what eval and the Function constructor are given and responses' bodies. A worker's lines come through
+ * its console. Unset, nothing is installed and nothing costs more. */
+static int wz_trace, wz_thrown;
+
+static void wz_line(const char *what, const char *a, const char *b)
+{
+	fprintf(stderr, "trace: %s %s%s%s\n", what, a, b != NULL ? " " : "", b != NULL ? b : "");
+}
+
+static void wz_throw(JSContext *ctx, JSValueConst obj)
+{
+	if (wz_busy || wz_thrown >= 4000) return;
+	wz_busy = 1;
+	char what[300] = "", where[300] = "";
+	if (JS_IsError(obj)) {
+		JSValue n = JS_GetPropertyStr(ctx, obj, "name"), m = JS_GetPropertyStr(ctx, obj, "message");
+		const char *ns = JS_IsString(n) ? JS_ToCString(ctx, n) : NULL, *ms = JS_IsString(m) ? JS_ToCString(ctx, m) : NULL;
+		snprintf(what, sizeof what, "%.60s: %.200s", ns != NULL ? ns : "Error", ms != NULL ? ms : "");
+		if (ns != NULL) JS_FreeCString(ctx, ns);
+		if (ms != NULL) JS_FreeCString(ctx, ms);
+		JS_FreeValue(ctx, n);
+		JS_FreeValue(ctx, m);
+	} else if (JS_IsObject(obj)) {
+		snprintf(what, sizeof what, "(an object that is not an Error)");
+	} else {
+		const char *v = JS_ToCString(ctx, obj);
+		snprintf(what, sizeof what, "(a value) %.200s", v != NULL ? v : "?");
+		if (v != NULL) JS_FreeCString(ctx, v);
+	}
+	/* (Where: the first two frames of a stack made here, which is where the value was thrown.) */
+	JSValue e = JS_NewError(ctx);
+	JSValue st = JS_IsException(e) ? JS_UNDEFINED : JS_GetPropertyStr(ctx, e, "stack");
+	const char *sts = JS_IsString(st) ? JS_ToCString(ctx, st) : NULL;
+	if (sts != NULL) {
+		size_t o = 0;
+		int lines = 0;
+		for (const char *c = sts; *c != '\0' && o + 1 < sizeof where && lines < 2; c++) {
+			if (*c == '\n') { lines++; if (lines < 2) where[o++] = ' '; continue; }
+			if (*c == ' ' && (o == 0 || where[o - 1] == ' ')) continue;
+			where[o++] = *c;
+		}
+		where[o] = '\0';
+		JS_FreeCString(ctx, sts);
+	}
+	JS_FreeValue(ctx, st);
+	JS_FreeValue(ctx, e);
+	/* (Once for each page, value and place.) */
+	char line[620];
+	snprintf(line, sizeof line, "throw %s | %s", what, where);
+	unsigned h = wz_hash(ctx, line);
+	struct wz_seen *s;
+	for (s = wz_table[h]; s != NULL; s = s->next)
+		if (s->ctx == ctx && strcmp(s->name, line) == 0) break;
+	if (s == NULL && (s = malloc(sizeof *s + strlen(line) + 1)) != NULL) {
+		s->ctx = ctx;
+		strcpy(s->name, line);
+		s->next = wz_table[h];
+		wz_table[h] = s;
+		wz_thrown++;
+		fprintf(stderr, "trace: %s\n", line);
+	}
+	wz_busy = 0;
+}
+
+/* A script about to be compiled (duk_quickjs.c's compile). */
+static void wz_script(const char *name, const char *src, size_t len)
+{
+	if (!wz_trace) return;
+	char n[40];
+	snprintf(n, sizeof n, "%zu bytes", len);
+	wz_line("script", name, n);
+	if (wz_trace > 1) fprintf(stderr, "trace-source %s\n%.*s\ntrace-source-end\n", name, (int)len, src);
+}
+
 static void wz_init(JSRuntime *rt)
 {
 	const char *e = getenv("WEBDOG_MISSING");
 	if (e != NULL && e[0] != '\0' && e[0] != '0') JS_SetMissingCallback(rt, wz_missing);
+	e = getenv("WEBDOG_TRACE");
+	if (e != NULL && e[0] > '0' && e[0] <= '9') {
+		wz_trace = e[0] - '0';
+		JS_SetThrowCallback(rt, wz_throw);
+	}
 }
 
 #ifdef WEBDOG_VALIDATE

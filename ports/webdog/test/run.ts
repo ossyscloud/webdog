@@ -70,7 +70,7 @@ const opt = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? ar
 const listAfter = (name: string) => {
   const out: string[] = [];
   for (let i = argv.indexOf(name) + 1; i < argv.length; i++) {
-    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir"].includes(argv[i]!)) i++; continue; }
+    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace"].includes(argv[i]!)) i++; continue; }
     out.push(argv[i]!);
   }
   return out;
@@ -943,8 +943,8 @@ async function addressBar(id: number, out: () => string): Promise<void> {
  * the logs and results.json go to .cache/webdog-suite/<--dir, "sites">; sites-report.ts then makes Chromium's
  * pictures of the same pages and index.html (a row a site) and prints the summary. Options: --wait S (the longest
  * wait for a site to settle, 30), --save TAG (a suffix for the files), --dir NAME, --missing (sets WEBDOG_MISSING,
- * which a program with the hook, built from webzdiag, logs by), --no-report. A word that begins with / is a page of
- * the suite's. */
+ * which a program with the hook, built from webzdiag, logs by), --trace N (sets WEBDOG_TRACE: webzdiag.c's "trace:"
+ * lines), --no-report. A word that begins with / is a page of the suite's. */
 async function sites(urls: string[]): Promise<void> {
   // (The window's page area under the toolbar and beside the scroll bar; the wheel notches that scroll about a screen: 100 pixels each, so 600 and 1200 pixels down.)
   const PAGE = { x: 0, y: 30, w: 944, h: 592 }, SCREEN_NOTCHES = 6;
@@ -953,6 +953,7 @@ async function sites(urls: string[]): Promise<void> {
   const tag = opt("--save") ? `-${opt("--save")}` : "";
   if (urls.length === 0) urls = readFileSync(new URL("sites.txt", import.meta.url), "utf8").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter(Boolean);
   if (argv.includes("--missing")) await s.run("*set WEBDOG_MISSING 1");
+  if (opt("--trace")) await s.run(`*set WEBDOG_TRACE ${opt("--trace")}`);
   const wait = Number(opt("--wait") ?? 30) * 1000;
   const resultsFile = new URL("results.json", dir);
   const results: Record<string, Record<string, unknown>> = existsSync(resultsFile) ? JSON.parse(readFileSync(resultsFile, "utf8")) : {};

@@ -306,6 +306,13 @@ dom.unhandled-rejection-seen
 dom.select-options
 dom.element-style-other-namespaces
 dom.node-interfaces
+dom.platform-identity
+dom.form-submit-by-script
+dom.form-submitted
+dom.mutation-observer
+dom.mutation-records
+dom.resize-observer
+dom.resize-first
 css.var-root-shown
 css.var-inherit-shown
 css.var-fallback-shown
