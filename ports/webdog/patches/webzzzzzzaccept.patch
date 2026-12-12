@@ -1,0 +1,72 @@
+diff -ruN a/content/llcache.c b/content/llcache.c
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -917,7 +917,7 @@
+ 	}
+ 
+ 	/* Generate headers */
+-	headers = malloc(4 * sizeof(char *));
++	headers = malloc(5 * sizeof(char *));
+ 	if (headers == NULL) {
+ 		return NSERROR_NOMEM;
+ 	}
+@@ -955,6 +955,20 @@
+ 		snprintf(headers[header_idx], len, "If-Modified-Since: %s",
+ 				rfc1123_date(object->cache.last_modified));
+ 
++		header_idx++;
++	}
++
++	/* A navigation asks for a page, as a browser does: a server that
++	 * answers by what is accepted (a challenge page, say) can then send it */
++	if (object->fetch.flags & LLCACHE_RETRIEVE_DOCUMENT) {
++		static const char accept[] = "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
++		headers[header_idx] = strdup(accept);
++		if (headers[header_idx] == NULL) {
++			while (--header_idx >= 0)
++				free(headers[header_idx]);
++			free(headers);
++			return NSERROR_NOMEM;
++		}
+ 		header_idx++;
+ 	}
+ 
+diff -ruN a/content/llcache.h b/content/llcache.h
+--- a/content/llcache.h
++++ b/content/llcache.h
+@@ -60,7 +60,9 @@
+ 	/**< No error pages */
+ 	LLCACHE_RETRIEVE_NO_ERROR_PAGES = (1 << 2),
+ 	/**< Stream data (implies that object is not cacheable) */
+-	LLCACHE_RETRIEVE_STREAM_DATA    = (1 << 3)
++	LLCACHE_RETRIEVE_STREAM_DATA    = (1 << 3),
++	/**< A navigation to a document: Accept names the types a page is */
++	LLCACHE_RETRIEVE_DOCUMENT       = (1 << 4)
+ };
+ 
+ /** Low-level cache event types */
+diff -ruN a/desktop/browser_window.c b/desktop/browser_window.c
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -3550,7 +3550,8 @@
+ 	}
+ 
+ 	res = hlcache_handle_retrieve(params->url,
+-				      fetch_flags | HLCACHE_RETRIEVE_SNIFF_TYPE,
++				      fetch_flags | HLCACHE_RETRIEVE_SNIFF_TYPE |
++				      LLCACHE_RETRIEVE_DOCUMENT,
+ 				      params->referrer,
+ 				      fetch_is_post ? &post : NULL,
+ 				      browser_window_callback,
+diff -ruN a/desktop/options.h b/desktop/options.h
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -84,7 +84,7 @@
+ NSOPTION_STRING(font_fantasy, NULL)
+ 
+ /** Accept-Language header. */
+-NSOPTION_STRING(accept_language, NULL)
++NSOPTION_STRING(accept_language, "en-GB,en;q=0.9")
+ 
+ /** Accept-Charset header. */
+ NSOPTION_STRING(accept_charset, NULL)
