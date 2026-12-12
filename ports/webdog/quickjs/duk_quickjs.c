@@ -1394,7 +1394,27 @@ static void report_rejections(void)
 	while (nrejected > 0) {
 		struct rejected r = rejected[--nrejected];
 		duk_context *ctx = JS_GetContextOpaque(r.qc);
-		if (ctx != NULL && !ctx->ended) report_exception(ctx, r.reason, "Uncaught (in promise) ");
+		if (ctx != NULL && !ctx->ended) {
+			/* (The page's window hears of it first: __ossys.unhandled(promise, reason) says whether a listener
+			 * of unhandledrejection called preventDefault.) */
+			bool prevented = false;
+			js_enter(ctx);
+			JSValue g = JS_GetGlobalObject(r.qc);
+			JSValue o = JS_GetPropertyStr(r.qc, g, "__ossys");
+			JSValue f = JS_IsObject(o) ? JS_GetPropertyStr(r.qc, o, "unhandled") : JS_UNDEFINED;
+			if (JS_IsFunction(r.qc, f)) {
+				JSValue a[2] = { r.promise, r.reason };
+				JSValue res = JS_Call(r.qc, f, o, 2, a);
+				if (JS_IsException(res)) JS_FreeValue(r.qc, JS_GetException(r.qc));
+				else prevented = JS_ToBool(r.qc, res) > 0;
+				JS_FreeValue(r.qc, res);
+			}
+			JS_FreeValue(r.qc, f);
+			JS_FreeValue(r.qc, o);
+			JS_FreeValue(r.qc, g);
+			js_leave(ctx->heap);
+			if (!prevented) report_exception(ctx, r.reason, "Uncaught (in promise) ");
+		}
 		JS_FreeValue(r.qc, r.promise);
 		JS_FreeValue(r.qc, r.reason);
 		JS_FreeContext(r.qc);

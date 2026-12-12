@@ -44,7 +44,7 @@
  *   shadowAdopted(root, text): its adopted style sheets' text.
  *   inputDetails(type), focused(): the user's input (html/webinput.c): what the input event being
  *   dispatched carries, and the element with the keyboard.
- *   frameWindow(el), relative(kind, w?), frameList(w?), frameElement(), windowFor(w), windowAlive(w),
+ *   realm(), frameWindow(el), relative(kind, w?), frameList(w?), frameElement(), windowFor(w), windowAlive(w),
  *   navigateWindow(w, url), postMessage(w, json, targetOrigin): the windows of frames and iframes (see
  *   "the windows of frames" below).
  *   reducedMotion(): whether the page's (prefers-reduced-motion) reads "reduce" (NetSurf calls
@@ -2828,6 +2828,20 @@ static duk_ret_t n_frame_window(duk_context *ctx)
 	return 1;
 }
 
+/* realm() -> the global object of a new context of this runtime: a window's worth of the language's own built-ins
+ * (Object, Function, Array, eval...) and nothing else, for ossys.js to make the window of a frame no browser
+ * window is there for (frameRealm). */
+static duk_ret_t n_realm(duk_context *ctx)
+{
+	JSContext *qc = JS_NewContext(JS_GetRuntime(duk_quickjs_context(ctx)));
+	if (qc == NULL) return duk_error(ctx, DUK_ERR_ERROR, "out of memory");
+	JSValue g = JS_GetGlobalObject(qc);
+	/* (The built-ins hold the context, and the context its global object: the collector has them.) */
+	JS_FreeContext(qc);
+	duk_quickjs_push(ctx, g);
+	return 1;
+}
+
 /* relative(kind, window?) -> 0 its parent, 1 its top: of this page's window, or of a window a number
  * names; null for none. */
 static duk_ret_t n_relative(duk_context *ctx)
@@ -3149,7 +3163,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "scrollElement", n_scroll_element, 3 }, { "computedStyle", n_computed_style, 1 },
 		{ "ceActive", n_ce_active, 1 }, { "ceDefined", n_ce_defined, 1 }, { "shadowAttach", n_shadow_attach, 2 },
 		{ "shadowAdopted", n_shadow_adopted, 2 }, { "inputDetails", n_input_details, 1 }, { "focused", n_focused, 0 },
-		{ "frameWindow", n_frame_window, 1 }, { "relative", n_relative, 2 }, { "frameList", n_frame_list, 1 },
+		{ "realm", n_realm, 0 }, { "frameWindow", n_frame_window, 1 }, { "relative", n_relative, 2 }, { "frameList", n_frame_list, 1 },
 		{ "frameElement", n_frame_element, 0 }, { "windowFor", n_window_for, 1 }, { "windowAlive", n_window_alive, 1 },
 		{ "navigateWindow", n_navigate_window, 2 }, { "postMessage", n_post_message, 3 },
 		{ "reducedMotion", n_reduced_motion, 0 },

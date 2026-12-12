@@ -341,6 +341,10 @@ grep -q 'dom_string_byte_length(str)' "$src/nsgenbind/src/duk-libdom-generated.c
 icusrc="$ports/icu4c-79.1-sources/source" icuhost="$ports/icu-host"
 iw="$work/intl"
 mkdir -p "$iw/out" "$iw/tmp"
+# (genrb compiles each collation tailoring against the root collator, ucadata.icu, which it looks for as
+# <-i directory>/icudt79l/coll/: the build machine's own data has no collation, so out/icudt79l is out itself.
+# Without it the tailorings come out empty, with a warning, and sv, de-u-co-phonebk and the like sort as root.)
+ln -sfn . "$iw/out/icudt79l"
 [ -f "$icusrc/data/locales/root.txt" ] && [ -x "$icuhost/bin/pkgdata" ] || { echo "port: webdog: ICU's data sources or tools are missing (toolchains/ports/icu)" >&2; exit 1; }
 (cd "$icusrc/python" && LD_LIBRARY_PATH="$icuhost/lib" quietly "$work/icu-data.log" python3 -m icutools.databuilder --mode unix-exec \
   --src_dir "$icusrc/data" --filter_file "$here/intl/icu-filter.json" --out_dir "$iw/out" --tmp_dir "$iw/tmp" --tool_dir "$icuhost/bin") || exit 1

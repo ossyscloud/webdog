@@ -65,5 +65,83 @@ T("dom.location-parts", function () {
 T("dom.input-type-reflects", function () { var i = document.createElement("input"); i.type = "hidden"; i.value = "v"; return (i.getAttribute("type") === "hidden" && i.type === "hidden") || i.getAttribute("type") + " " + i.type; });
 T("dom.link-relList", function () { var l = document.createElement("link"); l.rel = "stylesheet preload"; return (l.relList.contains("preload") && l.relList.length === 2 && l.relList.supports("stylesheet") && !l.relList.supports("modulepreload")) || l.relList.value; });
 T("dom.DOMParser", function () { var d = new DOMParser().parseFromString("<p id=q>z</p>", "text/html"); return d.getElementById("q").textContent === "z"; });
+// Interfaces pages ask for (what a script that tests for them, or reads them at once, finds).
+T("dom.navigator-fields", function () {
+  var n = navigator;
+  return (typeof n.platform === "string" && n.platform !== "" && Array.isArray(n.languages) && n.languages.length > 0 && n.language === n.languages[0] && typeof n.vendor === "string"
+    && n.onLine === true && n.cookieEnabled === true && n.maxTouchPoints === 0 && n.hardwareConcurrency >= 1 && n.plugins.length === 0) || [n.platform, n.languages, n.vendor, n.onLine, n.cookieEnabled].join();
+});
+T("dom.html-document", function () { return typeof HTMLDocument === "function" && document instanceof HTMLDocument && document.firstElementChild === document.documentElement && document.contentType === "text/html"; });
+T("dom.style-sheets", function () {
+  var s = document.createElement("style"); s.textContent = "p.zz { color: red } @media print { p { color: blue } }"; document.head.appendChild(s);
+  var all = document.styleSheets, sh = s.sheet, ok = all.length >= 1 && all.item(all.length - 1) === sh && sh.ownerNode === s && sh.cssRules.length === 2 && sh.cssRules[0].selectorText === "p.zz" && sh.cssRules[1].type === 4;
+  sh.insertRule("b { color: green }", 0); ok = ok && sh.cssRules.length === 3 && /b \{ color: green \}/.test(s.textContent);
+  sh.deleteRule(0); ok = ok && sh.cssRules.length === 2 && s.textContent.indexOf("green") < 0;
+  document.head.removeChild(s);
+  return ok || "rules " + sh.cssRules.length;
+});
+T("dom.init-events", function () {
+  var c = document.createEvent("CustomEvent"); c.initCustomEvent("zz", true, true, { a: 1 });
+  var m = document.createEvent("MouseEvents"); m.initMouseEvent("click", true, true, window, 1, 2, 3, 4, 5, false, true, false, false, 0, null);
+  var seen = null; document.addEventListener("zz", function (e) { seen = e.detail && e.detail.a; });
+  document.dispatchEvent(c);
+  return (seen === 1 && c.type === "zz" && c.bubbles && c.cancelable && m.clientX === 4 && m.clientY === 5 && m.screenX === 2 && m.altKey === true && m.type === "click") || [seen, m.clientX, m.altKey].join();
+});
+T("dom.form-elements-named", function () {
+  var f = document.createElement("form"); f.innerHTML = "<input name=a><input id=b><select name=a></select><button name=c></button>";
+  var e = f.elements;
+  return (e.length === 4 && e.namedItem("b") === f.querySelector("#b") && e.namedItem("c").nodeName === "BUTTON" && e.namedItem("a").length === 2 && e.b === e.namedItem("b") && e.namedItem("none") === null) || e.length;
+});
+T("dom.video-refuses", function () {
+  var v = document.createElement("video");
+  if (typeof v.play !== "function" || v.canPlayType("video/mp4") !== "" || v.paused !== true || typeof document.createElement("div").play !== "undefined") return "shape";
+  var r = v.play();
+  r.then(function () { R("dom.video-rejects", false, "resolved"); }, function (e) { R("dom.video-rejects", e && e.name === "NotSupportedError", e && e.name); });
+  return true;
+});
+T("dom.window-event", function () {
+  var seen = "unset", d = document.createElement("div"); d.addEventListener("click", function (e) { seen = window.event === e; });
+  d.dispatchEvent(new Event("click")); return (seen === true && window.event === undefined) || seen;
+});
+T("dom.selector-unclosed", function () { return document.querySelectorAll('a[itemprop="url"').length === 0 && document.querySelector("p[id=nothing") === null; });
+T("dom.collection-past-end", function () { return document.getElementsByTagName("*")[1e6] === undefined && document.querySelectorAll("p")[1e6] === undefined && document.getElementsByTagName("body")[0] === document.body; });
+T("dom.list-names", function () { return ["FileList", "DOMStringList", "TouchList", "DOMRectList", "SVGLengthList"].every(function (n) { return typeof window[n] === "function"; }) && typeof setImmediate === "undefined"; });
+T("dom.performance-navigation", function () { return performance.navigation.type === 0 && performance.navigation.redirectCount === 0 && typeof window.name === "string"; });
+T("dom.frame-realm", function () {
+  var f = document.createElement("iframe"); document.body.appendChild(f);
+  var w = f.contentWindow, d = f.contentDocument;
+  var ok = w && d && w.eval("1 + 2") === 3 && d === w.document && w.document.defaultView === w && w.parent === window && w.frameElement === f && w.Object !== Object
+    && w.Function("return this")() === w && w.eval("typeof document.body") === "object" && d.body.nodeName === "BODY" && w.location.href === "about:blank" && w.eval("typeof setTimeout") === "function";
+  var p = d.createElement("p"); p.textContent = "in"; d.body.appendChild(p);
+  ok = ok && d.querySelector("p").textContent === "in" && document.querySelector("p") !== p;
+  document.body.removeChild(f);
+  return ok && f.contentWindow === null || "frame " + (w && w.eval("1 + 2"));
+});
+T("dom.frame-load-event", function () {
+  var f = document.createElement("iframe"), n = 0; f.onload = function () { n++; };
+  document.body.appendChild(f); f.contentWindow;
+  setTimeout(function () { R("dom.frame-loaded-once", n === 1, n); document.body.removeChild(f); }, 100);
+  return true;
+});
+T("dom.unhandled-rejection", function () {
+  var got = null, handler = function (e) { got = e; e.preventDefault(); };
+  window.addEventListener("unhandledrejection", handler);
+  var p = Promise.reject(new Error("zz-unhandled"));
+  setTimeout(function () { window.removeEventListener("unhandledrejection", handler); R("dom.unhandled-rejection-seen", got !== null && got.promise === p && got.reason.message === "zz-unhandled" && got.type === "unhandledrejection" && typeof PromiseRejectionEvent === "function"); }, 300);
+  return true;
+});
+T("dom.select-options", function () {
+  var s = document.createElement("select"); s.innerHTML = "<option value=a>A<optgroup label=g><option value=b>B</optgroup><option value=c>C";
+  var o = s.options, ok = o.length === 3 && s.length === 3 && s.selectedIndex === 0 && o[1].index === 1 && s.selectedOptions.length === 1 && o.item(2).value === "c" && o.namedItem("zz") === null;
+  s.selectedIndex = 2; ok = ok && s.value === "c" && s.selectedOptions[0] === o[2] && s.options.selectedIndex === 2;
+  var n = document.createElement("option"); n.value = "d"; s.add(n); s.add(document.createElement("option"), 0);
+  ok = ok && s.options.length === 5 && s.options[0].value === "" && s.options[4] === n; s.remove(0); ok = ok && s.options.length === 4 && s.options[3] === n;
+  return ok || [s.length, s.selectedIndex, s.value].join();
+});
+T("dom.element-style-other-namespaces", function () {
+  var svg = document.createElementNS("http://www.w3.org/2000/svg", "rect"); svg.style.zIndex = "3"; svg.style.fill = "red";
+  return (svg.getAttribute("style").indexOf("fill: red") >= 0 && svg.style.fill === "red") || svg.getAttribute("style");
+});
+T("dom.node-interfaces", function () { return typeof CDATASection === "function" && typeof ProcessingInstruction === "function" && CDATASection.prototype instanceof Text && document.createTextNode("x") instanceof Text; });
 </script>
 </body></html>

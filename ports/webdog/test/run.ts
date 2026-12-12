@@ -58,7 +58,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { brotliCompressSync, constants as zlibConstants, deflateSync, crc32 } from "node:zlib";
 import { bootStack, install, NodeRelay, root, runProgram, surfaceOf } from "@ossys/test-kit";
 
-const app = new URL(".cache/ports/out/apps/Internet/!WebDog/", root);
+// (With WEBDOG_PROGRAM, the Resources and Fonts beside that program: a build with its own data (ICU's) is tried with it.)
+const app = process.env.WEBDOG_PROGRAM ? new URL("./", `file://${process.env.WEBDOG_PROGRAM}`) : new URL(".cache/ports/out/apps/Internet/!WebDog/", root);
 const fonts = new URL(".cache/ports/out/usr/share/fonts/dejavu/", root);
 const pagesDir = new URL("pages/", import.meta.url);
 const keep = new URL(".cache/webdog-suite/", root);

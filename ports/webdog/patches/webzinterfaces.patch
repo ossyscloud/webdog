@@ -1,0 +1,13 @@
+--- a/content/handlers/javascript/duktape/generics.js
++++ b/content/handlers/javascript/duktape/generics.js
+@@ -22,7 +22,9 @@ var NetSurf = {
+ 	    get: function(target, key) {
+ 		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9][0-9]*)$/.test(key))) {
+ 		    key = +key;
+-		    return target.item(key);
++		    /* (An index past the end is undefined, as the standard has it: item() says null.) */
++		    var item = target.item(key);
++		    return item === null ? undefined : item;
+ 		} else {
+ 		    return target[key];
+ 		}

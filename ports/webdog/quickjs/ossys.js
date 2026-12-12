@@ -84,8 +84,10 @@ function removeListener(type, fn, options) {
 	if (i >= 0) { l[i].removed = true; l.splice(i, 1); }
 }
 /* Calls the listeners of one target for one phase (1 capture, 2 target, 3 bubble). */
+let currentEvent; /* window.event: the event whose listeners are running */
 function invoke(t, e, phase, st) {
-	const l = listenersOf(t, e.type, false);
+	const l = listenersOf(t, e.type, false), outer = currentEvent;
+	currentEvent = e;
 	const own = (k, v) => { try { Object.defineProperty(e, k, { value: v, configurable: true }); } catch (x) { } };
 	own("currentTarget", t);
 	own("eventPhase", phase);
@@ -103,6 +105,7 @@ function invoke(t, e, phase, st) {
 			try { if (h.call(t, e) === false) e.preventDefault(); } catch (err) { reportError(err); }
 		}
 	}
+	currentEvent = outer;
 }
 function dispatch(target, e) {
 	const st = { stop: false, immediate: false, native: false };
@@ -192,7 +195,8 @@ def(G, "addEventListener", addListener);
 def(G, "removeEventListener", removeListener);
 def(G, "dispatchEvent", function (e) { return dispatch(G, e); });
 function fireOnWindow(e) { return dispatch(G, e); }
-function reportError(err) { Promise.reject(err); }
+const selfReported = new WeakSet(); /* promises made only to put an error on the console: no unhandledrejection for them */
+function reportError(err) { const p = Promise.reject(err); selfReported.add(p); }
 /* (Called by NetSurf for the window's load event, before the onload handler.) */
 def(N, "fireWindowEvent", function (type) {
 	if (type === "load") setReady("complete");
@@ -305,7 +309,8 @@ def(G, "EventTarget", Target);
 
 const ELEMENT = 1, TEXT = 3, DOCUMENT = 9, FRAGMENT = 11;
 function elementChildren(n) { const r = []; for (let c = n.firstChild; c; c = c.nextSibling) if (c.nodeType === ELEMENT) r.push(c); return r; }
-function list(arr) { def(arr, "item", function (i) { return this[i] === undefined ? null : this[i]; }); return arr; }
+function list(arr) { def(arr, "item", function (i) { return this[i] === undefined ? null : this[i]; }); def(arr, "namedItem", namedItem); return arr; }
+function namedItem(name) { name = String(name); for (const e of this) if (e && (e.id === name || (e.getAttribute && e.getAttribute("name") === name))) return e; return null; }
 function toNode(x) { return typeof x === "object" && x !== null && "nodeType" in x ? x : document.createTextNode(String(x)); }
 function nodesOf(args) {
 	if (args.length === 1) return toNode(args[0]);
@@ -412,8 +417,8 @@ function parseSelector(text) {
 					ws();
 					if (/[iI]/.test(src[i] || "") && /\s*\]/.test(src.slice(i + 1, i + 3))) { ci = true; i++; ws(); }
 				}
-				if (src[i] !== "]") throw new SyntaxError(`'${src}' is not a valid selector`);
-				i++;
+				/* (An attribute selector left open at the end of the text is closed by it.) */
+				if (src[i] === "]") i++; else if (i < src.length) throw new SyntaxError(`'${src}' is not a valid selector`);
 				c.attrs.push({ name: name.toLowerCase(), op, value, ci });
 				any = true; continue;
 			}
@@ -1031,7 +1036,13 @@ getter(HTMLElementP, "innerText", function () { return this.textContent; }, func
 /* Forms. */
 const FormP = protoOf("HTMLFormElement");
 if (FormP) {
-	getter(FormP, "elements", function () { return list([...this.querySelectorAll("input, select, textarea, button")]); });
+	getter(FormP, "elements", function () {
+		const a = list([...this.querySelectorAll("input, select, textarea, button, fieldset, object, output")]);
+		/* (Named access: by id or name, the elements of one name together.) */
+		def(a, "namedItem", function (name) { const m = namedItem.call(this, name); if (m === null) return null; const all = this.filter((e) => e.id === name || e.getAttribute("name") === name); return all.length > 1 ? list(all) : m; });
+		for (const e of a) for (const k of [e.id, e.getAttribute("name")]) if (k && !(k in a)) def(a, k, a.namedItem(k));
+		return a;
+	});
 	def(FormP, "requestSubmit", function () { if (this.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) && this.submit) this.submit(); });
 	def(FormP, "reportValidity", function () { return true; });
 	def(FormP, "checkValidity", function () { return true; });
@@ -1398,9 +1409,12 @@ def(N, "receiveMessage", function (json, origin, from) {
 	const source = from === null || from === undefined ? null : windowOf(N.windowFor(from));
 	dispatch(G, new MessageEvent("message", { data, origin, source, ports: [] }));
 });
+/* (A frame NetSurf has no window for yet, or never will, as an iframe made by a script has none until
+ * the layout comes: the window it has in a browser as it goes into the tree, the initial about:blank,
+ * of this origin. See frameRealm below.) */
 for (const P of [protoOf("HTMLIFrameElement"), protoOf("HTMLFrameElement")]) if (P) {
-	Object.defineProperty(P, "contentWindow", { get() { return windowOf(N.frameWindow(this)); }, configurable: true, enumerable: true });
-	Object.defineProperty(P, "contentDocument", { get() { const w = N.frameWindow(this); return w !== null && typeof w === "object" ? w.document : null; }, configurable: true, enumerable: true });
+	Object.defineProperty(P, "contentWindow", { get() { return windowOf(N.frameWindow(this)) || initialWindow(this); }, configurable: true, enumerable: true });
+	Object.defineProperty(P, "contentDocument", { get() { const w = N.frameWindow(this); return w === null ? (initialWindow(this) || {}).document || null : typeof w === "object" ? w.document : null; }, configurable: true, enumerable: true });
 }
 def(G, "isSecureContext", /^(https:|file:|https?:\/\/(localhost|127\.0\.0\.1)[:/])/.test(G.location.href));
 def(G, "origin", G.location.origin);
@@ -3171,4 +3185,236 @@ if (HCP && N.canvas) {
 	}
 }
 }
+
+/* ---- what pages ask for and test for ------------------------------------------------ */
+{
+	/* A getter's value, or the one given where it has none (null or undefined: the bindings' empty ones). */
+	const orElse = (o, k, v) => {
+		let h = o, d;
+		while (h && !(d = Object.getOwnPropertyDescriptor(h, k))) h = Object.getPrototypeOf(h);
+		try {
+			if (!d) Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: true });
+			else if (d.get) Object.defineProperty(h, k, { get() { const r = d.get.call(this); return r == null ? v : r; }, set: d.set, configurable: true, enumerable: d.enumerable });
+			else if (d.value == null) Object.defineProperty(h, k, { value: v, writable: true, configurable: true, enumerable: d.enumerable });
+		} catch (e) { }
+	};
+	const langs = Object.freeze(["en-GB", "en"]);
+	const noList = Object.freeze(list([]));
+	for (const [k, v] of Object.entries({ platform: "OSSys", vendor: "", vendorSub: "", productSub: "20100101", language: "en-GB", languages: langs, onLine: true, maxTouchPoints: 0,
+		hardwareConcurrency: 1, webdriver: false, pdfViewerEnabled: false, plugins: noList, mimeTypes: noList })) orElse(nav, k, v);
+	/* (The bindings say cookies are off; document.cookie works.) */
+	try { Object.defineProperty(nav, "cookieEnabled", { value: true, configurable: true, enumerable: true }); } catch (e) { }
+	if (!nav.javaEnabled) def(nav, "javaEnabled", () => false);
+	orElse(G, "name", ""); orElse(G, "status", ""); orElse(G, "closed", false);
+	getter(G, "event", () => currentEvent, () => { });
+	/* (Legacy: performance.navigation, as pages that read how the page was reached do.) */
+	def(G.performance, "navigation", Object.freeze({ type: 0, redirectCount: 0, TYPE_NAVIGATE: 0, TYPE_RELOAD: 1, TYPE_BACK_FORWARD: 2, TYPE_RESERVED: 255 }));
+	if (G.Document) def(G, "HTMLDocument", G.Document);
+
+	/* The *List interfaces that exist as names (nothing is made of them here: a page asks whether they are there). */
+	for (const n of ["ClientRectList", "CSSValueList", "DOMRectList", "DOMStringList", "FileList", "PaintRequestList", "SourceBufferList", "SVGLengthList", "SVGNumberList",
+		"SVGPathSegList", "SVGPointList", "SVGStringList", "SVGTransformList", "TouchList"]) if (!(n in G)) {
+		const C = function () { throw new TypeError("Illegal constructor"); };
+		Object.defineProperty(C, "name", { value: n, configurable: true });
+		Object.defineProperty(C.prototype, Symbol.toStringTag, { value: n, configurable: true });
+		def(G, n, C);
+	}
+
+	/* The init...Event methods of the legacy event objects document.createEvent makes. */
+	const setAll = (e, o) => { for (const k in o) def(e, k, o[k]); };
+	def(EventP, "initCustomEvent", function (type, bubbles, cancelable, detail) { this.initEvent(type, bubbles, cancelable); setAll(this, { detail: detail === undefined ? null : detail }); });
+	def(EventP, "initUIEvent", function (type, bubbles, cancelable, view, detail) { this.initEvent(type, bubbles, cancelable); setAll(this, { view: view || null, detail: detail | 0 }); });
+	def(EventP, "initMouseEvent", function (type, bubbles, cancelable, view, detail, screenX, screenY, clientX, clientY, ctrlKey, altKey, shiftKey, metaKey, button, relatedTarget) {
+		this.initEvent(type, bubbles, cancelable);
+		setAll(this, { view: view || null, detail: detail | 0, screenX: screenX | 0, screenY: screenY | 0, clientX: clientX | 0, clientY: clientY | 0, ctrlKey: !!ctrlKey, altKey: !!altKey,
+			shiftKey: !!shiftKey, metaKey: !!metaKey, button: button | 0, relatedTarget: relatedTarget || null });
+	});
+	def(EventP, "initKeyboardEvent", function (type, bubbles, cancelable, view, key, location, ctrlKey, altKey, shiftKey, metaKey) {
+		this.initEvent(type, bubbles, cancelable);
+		setAll(this, { view: view || null, key: key === undefined ? "" : String(key), location: location | 0, ctrlKey: !!ctrlKey, altKey: !!altKey, shiftKey: !!shiftKey, metaKey: !!metaKey });
+	});
+	def(EventP, "initMessageEvent", function (type, bubbles, cancelable, data, origin, lastEventId, source, ports) {
+		this.initEvent(type, bubbles, cancelable);
+		setAll(this, { data: data === undefined ? null : data, origin: origin === undefined ? "" : String(origin), lastEventId: lastEventId === undefined ? "" : String(lastEventId), source: source || null, ports: ports || [] });
+	});
+
+	/* unhandledrejection: what C calls for a rejection nobody handled, before it is put on the console (true: a listener
+	 * called preventDefault, so it is not). */
+	eventClass("PromiseRejectionEvent", ["promise", "reason"], { promise: null, reason: undefined });
+	def(N, "unhandled", function (promise, reason) {
+		if (selfReported.has(promise) || (!listenersOf(G, "unhandledrejection", false) && typeof G.onunhandledrejection !== "function")) return false;
+		const e = new PromiseRejectionEvent("unhandledrejection", { cancelable: true, promise, reason });
+		dispatch(G, e);
+		return e.defaultPrevented;
+	});
+
+	/* Media elements (the bindings make them plain HTMLElements, so these are on HTMLElement, and only a video or audio
+	 * element has them): nothing is played here. play() is refused as a browser refuses what it cannot decode, and no
+	 * type is supported. */
+	const isMedia = (e) => e.localName === "video" || e.localName === "audio";
+	const playFails = function play() { return Promise.reject(new DOMException("The media could not be played: no media is supported.", "NotSupportedError")); };
+	const nothing = function () { };
+	const notSupported = function canPlayType() { return ""; };
+	for (const [k, v] of Object.entries({ play: playFails, pause: nothing, load: nothing, canPlayType: notSupported, paused: true, ended: false, seeking: false, readyState: 0, networkState: 3,
+		currentTime: 0, duration: NaN, error: null, volume: 1, playbackRate: 1, defaultPlaybackRate: 1, buffered: null, played: null, seekable: null }))
+		if (!(k in HTMLElementP)) getter(HTMLElementP, k, function () { return isMedia(this) ? v : undefined; }, function (x) { Object.defineProperty(this, k, { value: x, writable: true, configurable: true, enumerable: true }); });
+	for (const k of ["autoplay", "loop", "controls", "muted", "defaultMuted"]) {
+		const a = k === "defaultMuted" ? "muted" : k;
+		if (!(k in HTMLElementP)) getter(HTMLElementP, k, function () { return isMedia(this) ? this.hasAttribute(a) : undefined; },
+			function (v) { if (isMedia(this)) { if (v) this.setAttribute(a, ""); else this.removeAttribute(a); } else Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); });
+	}
+	if (!G.Audio) {
+		const A = function Audio(src) { const a = document.createElement("audio"); if (src !== undefined) a.setAttribute("src", String(src)); return a; };
+		if (protoOf("HTMLAudioElement")) A.prototype = protoOf("HTMLAudioElement");
+		def(G, "Audio", A);
+	}
+
+	/* The document: what a page reads of it that the bindings leave out. */
+	getter(DocumentP, "firstElementChild", function () { return this.documentElement; });
+	getter(DocumentP, "lastElementChild", function () { return this.documentElement; });
+	getter(DocumentP, "childElementCount", function () { return this.documentElement ? 1 : 0; });
+	orElse(DocumentP, "contentType", "text/html");
+	orElse(DocumentP, "designMode", "off");
+	orElse(DocumentP, "lastModified", (() => { const d = new Date(), z = (n) => String(n).padStart(2, "0"); return `${z(d.getMonth() + 1)}/${z(d.getDate())}/${d.getFullYear()} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`; })());
+
+	/* document.styleSheets: the style elements and the linked style sheets, in the order of the document. A style
+	 * element's sheet has its rules (cut from its text as new CSSStyleSheet() cuts them: each rule's text, its
+	 * selector, and its kind); a linked one has none here (its text is NetSurf's). Rules inserted or deleted are
+	 * written back to the element. */
+	const sheetOfEl = new WeakMap();
+	const ruleType = (c) => (c[0] !== "@" ? 1 : /^@import/i.test(c) ? 3 : /^@media/i.test(c) ? 4 : /^@font-face/i.test(c) ? 5 : /^@page/i.test(c) ? 6 : /^@(-\w+-)?keyframes/i.test(c) ? 7 : /^@supports/i.test(c) ? 12 : 1);
+	const ruleOf = (c, sheet) => ({ cssText: c, type: ruleType(c), selectorText: c[0] === "@" ? undefined : c.slice(0, c.indexOf("{")).trim(), parentStyleSheet: sheet });
+	class DocumentSheet {
+		constructor(el) { def(this, "ownerNode", el); def(this, "_text", null); def(this, "_rules", []); this.disabled = false; }
+		get cssRules() {
+			const el = this.ownerNode;
+			if (el.localName === "style") {
+				const text = el.textContent;
+				if (text !== this._text) {
+					const s = new CSSStyleSheet(); s.replaceSync(text);
+					this._text = text;
+					this._rules = s.cssRules.map((r) => ruleOf(r.cssText, this));
+				}
+			}
+			return this._rules;
+		}
+		get rules() { return this.cssRules; }
+		get href() { return this.ownerNode.localName === "link" ? this.ownerNode.href || null : null; }
+		get title() { return this.ownerNode.getAttribute("title"); }
+		get parentStyleSheet() { return null; }
+		get ownerRule() { return null; }
+		get type() { return "text/css"; }
+		get media() { const m = this.ownerNode.getAttribute("media") || ""; return { mediaText: m, length: m ? 1 : 0 }; }
+		insertRule(rule, index) {
+			const r = this.cssRules; index = index === undefined ? 0 : index >>> 0;
+			if (index > r.length) throw new DOMException("insertRule: index out of range", "IndexSizeError");
+			r.splice(index, 0, ruleOf(String(rule).trim(), this));
+			this._write();
+			return index;
+		}
+		deleteRule(index) { const r = this.cssRules; if ((index >>> 0) >= r.length) throw new DOMException("deleteRule: index out of range", "IndexSizeError"); r.splice(index >>> 0, 1); this._write(); }
+		addRule(sel, style, index) { return this.insertRule(`${sel} { ${style} }`, index === undefined ? this.cssRules.length : index); }
+		removeRule(index) { this.deleteRule(index || 0); }
+		_write() { if (this.ownerNode.localName !== "style") return; const text = this._rules.map((r) => r.cssText).join("\n"); this._text = text; this.ownerNode.textContent = text; }
+	}
+	Object.setPrototypeOf(DocumentSheet.prototype, CSSStyleSheet.prototype);
+	const sheetOf = (el) => { let s = sheetOfEl.get(el); if (!s) sheetOfEl.set(el, s = new DocumentSheet(el)); return s; };
+	const isSheetLink = (e) => /(^|\s)stylesheet(\s|$)/i.test(e.getAttribute("rel") || "");
+	getter(DocumentP, "styleSheets", function () {
+		return list([...this.querySelectorAll("style, link[rel]")].filter((e) => (e.localName === "style" ? !e.hasAttribute("data-ossys-adopted") : isSheetLink(e))).map(sheetOf));
+	});
+	for (const n of ["HTMLStyleElement", "HTMLLinkElement"]) {
+		const P = protoOf(n);
+		if (P) getter(P, "sheet", function () { return this.isConnected && (this.localName === "style" || isSheetLink(this)) ? sheetOf(this) : null; });
+	}
+
+	/* Elements of other namespaces (SVG, MathML) have a style too, as the ones of HTML do. */
+	if (!("style" in ElementP)) { const d = Object.getOwnPropertyDescriptor(HTMLElementP, "style"); if (d) getter(ElementP, "style", d.get, d.set); }
+	/* The node interfaces a polyfill walks (nothing makes one: a document of HTML has no CDATA sections). */
+	for (const [n, base] of [["CDATASection", "Text"], ["ProcessingInstruction", "CharacterData"]]) if (!G[n]) {
+		const C = function () { throw new TypeError("Illegal constructor"); };
+		Object.defineProperty(C, "name", { value: n, configurable: true });
+		C.prototype = Object.create(protoOf(base) || NodeP);
+		def(C.prototype, "constructor", C);
+		Object.defineProperty(C.prototype, Symbol.toStringTag, { value: n, configurable: true });
+		def(G, n, C);
+	}
+
+	/* select and option: the bindings give a select its value and little else. */
+	const SelectP = protoOf("HTMLSelectElement"), OptionP = protoOf("HTMLOptionElement");
+	if (SelectP) {
+		const optionsOf = (s) => { const r = []; for (const c of s.children) { if (c.localName === "option") r.push(c); else if (c.localName === "optgroup") for (const o of c.children) if (o.localName === "option") r.push(o); } return r; };
+		/* (A select showing one option has one selected: the first not disabled, when none was chosen.) */
+		const chosen = (s, o) => { const c = o.filter((x) => x.selected); if (c.length || s.multiple || o.length === 0) return c; const f = o.find((x) => !x.disabled); return f ? [f] : []; };
+		const indexIn = (s, o) => { const c = chosen(s, o); return c.length ? o.indexOf(c[0]) : -1; };
+		getter(SelectP, "options", function () {
+			const s = this, a = list(optionsOf(s));
+			def(a, "selectedIndex", indexIn(s, a));
+			def(a, "add", (el, before) => s.add(el, before));
+			def(a, "remove", (i) => s.remove(i));
+			return a;
+		});
+		getter(SelectP, "length", function () { return optionsOf(this).length; });
+		getter(SelectP, "selectedIndex", function () { return indexIn(this, optionsOf(this)); },
+			function (i) { const o = optionsOf(this); i = Number(i); for (let k = 0; k < o.length; k++) o[k].selected = k === i; });
+		getter(SelectP, "selectedOptions", function () { return list(chosen(this, optionsOf(this))); });
+		getter(SelectP, "size", function () { return parseInt(this.getAttribute("size"), 10) || 0; }, function (v) { this.setAttribute("size", String(v >>> 0)); });
+		def(SelectP, "item", function (i) { return optionsOf(this)[i] || null; });
+		def(SelectP, "namedItem", function (n) { return namedItem.call(optionsOf(this), n); });
+		def(SelectP, "add", function (el, before) {
+			const ref = typeof before === "number" ? optionsOf(this)[before] || null : before || null;
+			(ref && ref.parentNode ? ref.parentNode : this).insertBefore(el, ref);
+		});
+		const removeSelf = ElementP.remove;
+		def(SelectP, "remove", function (i) { if (arguments.length === 0) { if (removeSelf) removeSelf.call(this); else if (this.parentNode) this.parentNode.removeChild(this); } else { const o = optionsOf(this)[i >>> 0]; if (o) o.parentNode.removeChild(o); } });
+		if (OptionP) {
+			getter(OptionP, "index", function () { let s = this.parentNode; if (s && s.localName === "optgroup") s = s.parentNode; return s && s.localName === "select" ? optionsOf(s).indexOf(this) : 0; });
+			getter(OptionP, "form", function () { return this.closest("form"); });
+		}
+	}
+}
+
+/* ---- a window for every frame ---------------------------------------------------------- */
+
+/* A frame that is in the tree has a window and a document as it goes in, though NetSurf makes its browser window
+ * only when the layout comes (and none for one with no src). Until it has one (and for good where it never will),
+ * that is the initial about:blank document of the frame: a realm of its own, a new QuickJS context in this runtime with
+ * its own Object, Function, Array, eval... over this window's DOM (the constructors and functions of this page's
+ * window, found through its prototype), and a document of its own, of this page's origin. It is not drawn. */
+const initialOf = new WeakMap();
+function initialWindow(el) {
+	if (!el.isConnected) return null;
+	let w = initialOf.get(el);
+	if (!w) {
+		initialOf.set(el, w = frameRealm(el));
+		/* (A frame with no src is complete at once, as a browser's is.) */
+		if (!el.getAttribute("src")) setTimeout(() => { try { el.dispatchEvent(new Event("load")); } catch (e) { reportError(e); } }, 0);
+	}
+	return w;
+}
+function frameRealm(el) {
+	const w = N.realm(), doc = G.document.implementation.createHTMLDocument();
+	const through = new Proxy(G, {
+		get(t, k) {
+			const v = Reflect.get(G, k);
+			return typeof v === "function" && typeof k === "string" && /^[a-z]/.test(k) ? v.bind(G) : v;
+		},
+		has(t, k) { return k in G; },
+	});
+	Object.setPrototypeOf(w, through);
+	const events = new Target();
+	const own = {
+		window: w, self: w, frames: w, parent: G, top: G.top, document: doc, frameElement: el, opener: null, length: 0, closed: false, name: el.getAttribute("name") || "",
+		addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events),
+		postMessage(data, o) { const origin = G.location.origin; setTimeout(() => events.dispatchEvent(new MessageEvent("message", { data: cloneIn(data), origin, source: G, ports: [] })), 0); },
+		focus() { }, blur() { }, close() { }, stop() { },
+		location: Object.freeze({ href: "about:blank", protocol: "about:", host: "", hostname: "", port: "", pathname: "blank", search: "", hash: "", origin: G.location.origin,
+			toString() { return "about:blank"; }, assign() { }, replace() { }, reload() { } }),
+	};
+	for (const k in own) Object.defineProperty(w, k, { value: own[k], writable: true, configurable: true, enumerable: false });
+	Object.defineProperty(doc, "defaultView", { value: w, configurable: true });
+	return w;
+}
+function cloneIn(data) { try { return data === undefined ? undefined : JSON.parse(JSON.stringify(data)); } catch (e) { throw new DOMException("The message could not be cloned.", "DataCloneError"); } }
+
 })();
