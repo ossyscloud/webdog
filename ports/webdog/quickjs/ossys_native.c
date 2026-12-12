@@ -51,6 +51,8 @@
  *   load event of a frame's element.
  *   reducedMotion(): whether the page's (prefers-reduced-motion) reads "reduce" (NetSurf calls
  *   __ossys.mediaChanged when that changes: ossys_native_media_changed).
+ *   worker(op, ...): dedicated workers, each a runtime on a thread of its own, and structured clone
+ *   (worker.c, included below).
  *
  * And module scripts: QuickJS's module loader and import(), over the same fetchers (see "module
  * scripts" below), with import maps, for html/script.c (ossys_scripts.h).
@@ -3235,6 +3237,9 @@ struct dom_node *ossys_native_node_arg(duk_context *ctx, duk_idx_t idx)
 	return node_arg(ctx, idx);
 }
 
+/* ---- (OSSys) workers: dedicated workers on threads of their own (worker.c) ---- */
+#include "worker.c"
+
 /* ---- installing ----------------------------------------------------------- */
 
 /* (intl.c, OSSys's Intl on ICU: Intl, and the built-ins' locale methods, made when a page first uses them.) */
@@ -3267,12 +3272,15 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "state", n_state, 3 },	/* (OSSys element state) */
 		{ "canvas", canvas2d_native, DUK_VARARGS },	/* (OSSys canvas) */
 		{ "image", image_native, DUK_VARARGS },	/* (OSSys images) */
+		{ "worker", n_worker, DUK_VARARGS },	/* (OSSys workers) */
 	};
 	/* (Modules: QuickJS's loader, the runtime's, finds the page by its context.) */
 	JSRuntime *rt = JS_GetRuntime(duk_quickjs_context(ctx));
 	JS_SetModuleLoaderFunc2(rt, module_normalize, module_loader2, module_check_attributes, NULL);
 	JS_SetModuleNormalizeFunc2(rt, module_normalize2);
 	JS_SetDynamicImportFunc(rt, dynamic_import, NULL);
+	/* (OSSys workers: SharedArrayBuffers' memory counted, so that a worker may share it; set before any is made.) */
+	JS_SetSharedArrayBufferFunctions(rt, &wk_sab_fns);
 	ossys_intl_install(duk_quickjs_context(ctx));
 	duk_push_global_object(ctx);
 	duk_push_string(ctx, "__ossys");
@@ -3296,6 +3304,7 @@ void ossys_native_close(duk_context *ctx)
 		request_free(r);
 	}
 	modules_close(p);
+	workers_close(p);	/* (OSSys workers) */
 	p->win = NULL;
 	p->htmlc = NULL;
 }

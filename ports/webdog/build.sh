@@ -324,7 +324,9 @@ grep -q 'SDL_GetWindowSurface' "$src/libnsfb/src/surface/sdl.c" && "$WASI_SDK_PA
 # (NetSurf links libnsfb whole, for its surfaces' constructors: SDL is named apart, below, not pulled in whole with it.)
 sed -i 's/^Requires: sdl$/Requires.private: sdl/' "$deps/lib/pkgconfig/libnsfb.pc"
 # QuickJS-ng, threaded, as a library (libqjs.a, quickjs.h).
-qsrc="$(ns_quickjs "$deps" "-pthread -DNDEBUG" "$here/patches/qjs-diag.patch")" || exit 1
+# (Workers: qjs-regexp-ref.patch, a regular expression counted among the objects read back, applied with qjs-diag.patch.)
+cat "$here/patches/qjs-diag.patch" "$here/patches/qjs-regexp-ref.patch" > "$deps/qjs.patch"
+qsrc="$(ns_quickjs "$deps" "-pthread -DNDEBUG" "$deps/qjs.patch")" || exit 1
 # Its qjsc for the build machine (one for each release): ossys.js goes into the program as bytecode, which each
 # page reads instead of compiling the source (patches/quickjs.patch).
 qjsc="$ns_host/bin/qjsc-$(basename "$ns_qjs_url" .tar.gz)"
@@ -369,6 +371,8 @@ for f in "$here"/patches/*.patch; do
   patch -p1 -s < "$f" || exit 1
 done
 cp "$here"/quickjs/* content/handlers/javascript/duktape/
+# (Workers: worker.js, a worker's global scope, as bytecode for worker.c, which ossys_native.c includes.)
+"$qjsc" -C -s -n worker.js -N worker_js -o content/handlers/javascript/duktape/worker.js.inc "$here/quickjs/worker.js" || exit 1
 cp "$here"/shadow/* content/handlers/html/
 cp "$here"/css/* content/handlers/html/
 cp "$here"/input/* content/handlers/html/
@@ -565,6 +569,9 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
                       ossys/ossys_native.c and .h (what pages need that the bindings lack),
                       copied into content/handlers/javascript/duktape/ (ossys.js goes into the
                       program as bytecode, made by QuickJS-ng's own qjsc of the same release);
+                      ossys/worker.c and ossys/worker.js, dedicated workers (each a QuickJS
+                      runtime on a thread of its own; worker.js as bytecode), included by
+                      ossys_native.c and copied with it;
                       ossys/dom-changes.patch (in netsurf/): the box tree built again when
                       scripts change the DOM, a page's iframes and a frameset's frames
                       kept across it, pictures arriving for the new tree while it is built
@@ -750,7 +757,7 @@ EOT
   echo "says in its own name names WebDog)."
   echo
   echo "New files, OSSys's own, copied into the tree: ossys/duk_quickjs.c and .h, ossys/ossys.js,"
-  echo "ossys/ossys_native.c and .h and ossys/ossys_scripts.h (content/handlers/javascript/duktape/),"
+  echo "ossys/ossys_native.c and .h, ossys/ossys_scripts.h, ossys/worker.c and ossys/worker.js (content/handlers/javascript/duktape/),"
   echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
   echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h and ossys/restyle.c and .h"
   echo "(content/handlers/html/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"

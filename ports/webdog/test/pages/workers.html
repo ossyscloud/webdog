@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html><head><title>Workers</title><script src="check.js"></script></head>
+<body><h1>Workers</h1>
+<script>
+/* Structured clone on the page. */
+T("workers.structured-clone", function () {
+  var o = { m: new Map([[1, { d: new Date(3) }]]), s: new Set(["x"]), u: new Uint16Array([1, 2]), e: new TypeError("t") };
+  o.o = o;
+  var c = structuredClone(o);
+  return c !== o && c.o === c && c.m.get(1).d.getTime() === 3 && c.s.has("x") && c.u instanceof Uint16Array && c.u[1] === 2 &&
+    c.e instanceof TypeError && c.e.message === "t" || JSON.stringify(Object.keys(c));
+});
+T("workers.clone-refused", function () { try { structuredClone({ f: function () { } }); return "cloned"; } catch (e) { return e.name === "DataCloneError" || e.name; } });
+T("workers.cross-origin", function () { try { new Worker("http://example.invalid/w.js"); return "made"; } catch (e) { return e.name === "SecurityError" || e.name; } });
+
+/* A worker that answers: structured data both ways, transfers, fetch and synchronous XMLHttpRequest in it, an error. */
+var w = new Worker("wkecho.js", { name: "echo" });
+var sent = { n: 1, s: "café", a: [1, 2, 3], d: new Date(5), m: new Map([["k", 1]]), set: new Set([1]), re: /x/g, u8: new Uint8Array([1, 2, 3]),
+  big: 12345678901234567890n, err: new RangeError("bad"), blob: new Blob(["blob text"]) };
+sent.self = sent;
+w.postMessage(sent);
+var buf = new ArrayBuffer(16);
+new Uint8Array(buf)[0] = 7;
+w.postMessage({ cmd: "transfer", buf: buf }, [buf]);
+R("workers.transfer-detached", buf.byteLength === 0, String(buf.byteLength));
+w.postMessage({ cmd: "back" });
+w.postMessage({ cmd: "fetch" });
+w.postMessage({ cmd: "xhr" });
+w.onmessage = function (e) {
+  var d = e.data;
+  if (d.kind === "echo") {
+    var v = d.value;
+    T("workers.echo", function () {
+      var bad = [], ok = { n: v.n === 1, s: v.s === "café", a: v.a.join() === "1,2,3", d: v.d instanceof Date && +v.d === 5, m: v.m instanceof Map && v.m.get("k") === 1,
+        set: v.set instanceof Set && v.set.has(1), re: v.re instanceof RegExp && v.re.source === "x" && v.re.flags === "g", u8: v.u8 instanceof Uint8Array && v.u8[2] === 3,
+        big: v.big === 12345678901234567890n, self: v !== sent && v.self === v, err: v.err instanceof RangeError && v.err.message === "bad", blob: v.blob instanceof Blob };
+      for (var k in ok) if (!ok[k]) bad.push(k);
+      return bad.length === 0 || "wrong: " + bad.join();
+    });
+    v.blob.text().then(function (t) { R("workers.echo-blob", v.blob instanceof Blob && t === "blob text", t); });
+  } else if (d.kind === "transfer") R("workers.transfer", d.len === 16 && d.first === 7, d.len + " " + d.first);
+  else if (d.kind === "back") R("workers.transfer-back", d.buf instanceof ArrayBuffer && d.buf.byteLength === 8 && new Uint8Array(d.buf)[0] === 9);
+  else if (d.kind === "back-detached") R("workers.transfer-back-detached", d.len === 0, String(d.len));
+  else if (d.kind === "fetch") R("workers.fetch", d.ok, String(d.why));
+  else if (d.kind === "xhr") { R("workers.xhr-sync", d.ok, String(d.why)); w.postMessage({ cmd: "throw" }); }
+};
+w.onerror = function (e) {
+  R("workers.error", e instanceof ErrorEvent && /boom/.test(e.message) && /wkecho\.js$/.test(e.filename) && e.lineno > 0, e.message + " " + e.filename + ":" + e.lineno);
+  e.preventDefault();
+};
+
+/* Workers from an object URL (revoked at once) and a data: URL, and a module worker. */
+var u = URL.createObjectURL(new Blob(["postMessage(6 * 7)"], { type: "text/javascript" }));
+var wb = new Worker(u);
+URL.revokeObjectURL(u);
+wb.onmessage = function (e) { R("workers.blob-url", e.data === 42, String(e.data)); };
+new Worker("data:text/javascript,postMessage('from%20data')").onmessage = function (e) { R("workers.data-url", e.data === "from data", String(e.data)); };
+var wm = new Worker("wkmod.js", { type: "module" }), got = [];
+wm.onmessage = function (e) { got.push(e.data); if (got.length === 2) R("workers.module", got.indexOf("static:lib:true") >= 0 && got.indexOf("dynamic:lib") >= 0, got.join()); };
+wm.onerror = function (e) { R("workers.module", false, e.message); };
+var bad = new Worker("no-such-worker.js");
+bad.onerror = function (e) { R("workers.load-error", e.type === "error"); };
+
+/* A worker that spins, counting in memory the page shares: the page stays responsive, and terminate() stops it. */
+var counter = new Int32Array(new SharedArrayBuffer(8));
+var spin = new Worker(URL.createObjectURL(new Blob(["onmessage = function (e) { var a = new Int32Array(e.data); postMessage('spinning'); for (;;) Atomics.add(a, 0, 1); };"])));
+spin.postMessage(counter.buffer);
+spin.onmessage = function () {
+  var t0 = Date.now();
+  setTimeout(function () {
+    var n = Atomics.load(counter, 0);
+    R("workers.responsive", Date.now() - t0 < 1000, (Date.now() - t0) + " ms");
+    R("workers.shared-memory", n > 0, String(n));
+    spin.terminate();
+    setTimeout(function () {
+      var c = Atomics.load(counter, 0);
+      setTimeout(function () { R("workers.terminated", Atomics.load(counter, 0) === c, c + " then " + Atomics.load(counter, 0)); }, 300);
+    }, 200);
+  }, 50);
+};
+
+/* Atomics.wait in a worker blocks it alone, until the page notifies it. */
+var flag = new Int32Array(new SharedArrayBuffer(4));
+var waiter = new Worker(URL.createObjectURL(new Blob(["onmessage = function (e) { var a = new Int32Array(e.data); postMessage('waiting'); var r = Atomics.wait(a, 0, 0, 5000); postMessage('woken ' + r); };"])));
+waiter.postMessage(flag.buffer);
+waiter.onmessage = function (e) {
+  if (e.data === "waiting") setTimeout(function () { Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); }, 100);
+  else R("workers.atomics-wait", e.data === "woken ok", e.data);
+};
+</script>
+</body></html>

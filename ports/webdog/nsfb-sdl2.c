@@ -14,6 +14,7 @@
  *   - Key codes: SDL 2's are SDL 1.2's for the printable keys; the others are mapped here.
  *   - The wheel is buttons 4 and 5, as SDL 1.2 had it; a resize of the window is NSFB_EVENT_RESIZE.
  *   - A wait with a timeout is SDL_WaitEventTimeout, not a timer thread.
+ *   - Another thread may have a function called on the main thread (nsfb_sdl2_call: WebDog's workers).
  *   - The window taking the keyboard is counted in nsfb_sdl2_focus_gained (and returned as a
  *     timeout, so that the front end looks at once): the front end then asks the desktop's settings
  *     again.
@@ -50,6 +51,20 @@ static bool have_pending;
 unsigned int nsfb_sdl2_focus_gained;
 /* The window's pixels to each of its points (1 but on a dense screen). */
 static float density = 1;
+
+/* (WebDog's workers) A function to call on the main thread: any thread may ask, through SDL's event queue,
+ * which wakes the main thread's wait; it is called when that thread next looks for events, and the wait
+ * returns at once (as a timeout), so the front end runs what the function scheduled. 0 if asked. */
+#define NSFB_SDL2_CALL 0x57444f47
+int nsfb_sdl2_call(void (*fn)(void))
+{
+	SDL_Event e;
+	SDL_zero(e);
+	e.type = SDL_USEREVENT;
+	e.user.code = NSFB_SDL2_CALL;
+	e.user.data1 = (void *)fn;
+	return SDL_PushEvent(&e) == 1 ? 0 : -1;
+}
 
 float nsfb_sdl2_density(void)
 {
@@ -339,6 +354,15 @@ static bool translate(nsfb_t *nsfb, const SDL_Event *e, nsfb_event_t *event)
 	case SDL_QUIT:
 		event->type = NSFB_EVENT_CONTROL;
 		event->value.controlcode = NSFB_CONTROL_QUIT;
+		return true;
+
+	case SDL_USEREVENT:
+		/* (nsfb_sdl2_call) */
+		if (e->user.code != NSFB_SDL2_CALL || e->user.data1 == NULL)
+			return false;
+		((void (*)(void))e->user.data1)();
+		event->type = NSFB_EVENT_CONTROL;
+		event->value.controlcode = NSFB_CONTROL_TIMEOUT;
 		return true;
 
 	case SDL_WINDOWEVENT:

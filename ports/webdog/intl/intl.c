@@ -39,6 +39,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <pthread.h>
 
 #include "quickjs.h"
 
@@ -146,7 +147,18 @@ static void pick_zone(const char *tz)
 	}
 }
 
+static bool load_data(void);
+/* (A page and a worker, each on its thread, may both be first: the data is read once, under a lock.) */
 static bool ensure_data(void)
+{
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	pthread_mutex_lock(&lock);
+	bool ok = load_data();
+	pthread_mutex_unlock(&lock);
+	return ok;
+}
+
+static bool load_data(void)
 {
 	if (data_state != 0) return data_state > 0;
 	data_state = -1;

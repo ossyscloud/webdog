@@ -1,0 +1,22 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -40367,9 +40367,16 @@
+         return JS_ThrowInternalError(ctx, "bad regexp bytecode");
+     }
+ 
+-    return js_regexp_constructor_internal(ctx, JS_UNDEFINED,
+-                                          JS_MKPTR(JS_TAG_STRING, pattern),
+-                                          JS_MKPTR(JS_TAG_STRING, bc));
++    /* (WebDog) a regular expression is counted among the objects read, as the writer counts it, so that
++       references to the objects after it find them */
++    JSValue obj = js_regexp_constructor_internal(ctx, JS_UNDEFINED,
++                                                 JS_MKPTR(JS_TAG_STRING, pattern),
++                                                 JS_MKPTR(JS_TAG_STRING, bc));
++    if (!JS_IsException(obj) && BC_add_object_ref(s, obj)) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
++    return obj;
+ }
+ 
+ static JSValue JS_ReadDate(BCReaderState *s)

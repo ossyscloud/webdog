@@ -2765,7 +2765,209 @@ class XMLHttpRequest extends Target {
 for (const [k, v] of Object.entries({ UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2, LOADING: 3, DONE: 4 })) { XMLHttpRequest[k] = v; XMLHttpRequest.prototype[k] = v; }
 def(G, "XMLHttpRequest", XMLHttpRequest);
 def(G, "WebSocket", class WebSocket extends Target { constructor(url) { super(); this.url = url; this.readyState = 3; setTimeout(() => { this.dispatchEvent(simpleEvent("error")); this.dispatchEvent(simpleEvent("close", { code: 1006, reason: "", wasClean: false })); }, 0); } send() { } close() { } });
-def(G, "Worker", class Worker extends Target { constructor() { super(); throw new DOMException("NetSurf has no workers", "SecurityError"); } });
+/* ---- (OSSys) workers: dedicated workers, each a runtime on a thread of its own (worker.c, worker.js) ---- */
+{
+/* Object URLs for Blobs (a worker's script among them), known until revoked or the page goes. */
+const blobURLs = new Map();
+URL.createObjectURL = function createObjectURL(b) {
+	if (!(b instanceof Blob)) throw new TypeError("createObjectURL: a Blob is required");
+	const u = `blob:${G.location.origin}/${G.crypto.randomUUID()}`;
+	blobURLs.set(u, b);
+	return u;
+};
+URL.revokeObjectURL = function revokeObjectURL(u) { blobURLs.delete(String(u)); };
+/* A data: URL's type and bytes, or null. */
+function dataOf(u) {
+	const i = u.indexOf(",");
+	if (!/^data:/i.test(u) || i < 0) return null;
+	const meta = u.slice(5, i), raw = u.slice(i + 1);
+	let bytes;
+	if (/;base64$/i.test(meta)) {
+		const s = atob(decodeURIComponent(raw)), a = new Uint8Array(s.length);
+		for (let k = 0; k < s.length; k++) a[k] = s.charCodeAt(k);
+		bytes = a.buffer;
+	} else {
+		let s;
+		try { s = decodeURIComponent(raw); } catch (e) { s = unescape(raw); }
+		bytes = N.encode(s);
+	}
+	return { type: meta.replace(/;base64$/i, "") || "text/plain", bytes };
+}
+
+/* Structured clone: plain data, arrays, typed arrays, ArrayBuffers, SharedArrayBuffers, Map, Set, Date and RegExp
+ * are written as they are by worker.c (QuickJS's own serialisation, references kept); a value holding Errors,
+ * Blobs or getters is first copied with stand-ins for them, made what they were again when read. */
+const cloneError = (e) => new DOMException(String(e && e.message || e), "DataCloneError");
+function specialKind(o) {
+	if (o instanceof Blob) return o instanceof G.File ? "File" : "Blob";
+	if (o instanceof Error || Object.prototype.toString.call(o) === "[object Error]") return "Error";
+	return null;
+}
+function prep(v) {
+	let special = false;
+	const seen = new Set();
+	const check = (x) => {
+		if (typeof x === "function" || typeof x === "symbol") throw cloneError(`${typeof x === "symbol" ? String(x) : "a function"} could not be cloned`);
+		if (x === null || typeof x !== "object" || seen.has(x)) return;
+		seen.add(x);
+		if (ArrayBuffer.isView(x)) { if (x instanceof DataView) throw cloneError("a DataView could not be cloned"); return; }
+		if (x instanceof ArrayBuffer || x instanceof SharedArrayBuffer || x instanceof Date || x instanceof RegExp) return;
+		if (specialKind(x)) { special = true; return; }
+		if (x instanceof Target || x instanceof Promise || x instanceof WeakMap || x instanceof WeakSet) throw cloneError(`${Object.prototype.toString.call(x)} could not be cloned`);
+		if (x instanceof Map) { for (const [k, y] of x) { check(k); check(y); } return; }
+		if (x instanceof Set) { for (const y of x) check(y); return; }
+		if (Array.isArray(x)) { for (let i = 0; i < x.length; i++) { const y = x[i]; if (typeof y === "object" || typeof y === "function" || typeof y === "symbol") check(y); } return; }
+		for (const k of Object.keys(x)) {
+			const d = Object.getOwnPropertyDescriptor(x, k);
+			if (!d) continue;
+			if (d.get || d.set) { special = true; check(x[k]); } else check(d.value);
+		}
+	};
+	check(v);
+	if (!special) return [v, 0];
+	const memo = new Map(), specials = [];
+	const copy = (x) => {
+		if (x === null || typeof x !== "object") return x;
+		if (memo.has(x)) return memo.get(x);
+		let r;
+		const kind = specialKind(x);
+		if (kind) {
+			r = {}; memo.set(x, r);
+			specials.push([r, kind, kind === "Error" ? { name: String(x.name), message: String(x.message), stack: String(x.stack || "") } : { s: x._s, type: x.type, name: x.name, lastModified: x.lastModified }]);
+			return r;
+		}
+		if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer || x instanceof SharedArrayBuffer || x instanceof Date || x instanceof RegExp) return x;
+		if (x instanceof Map) { r = new Map(); memo.set(x, r); for (const [k, y] of x) r.set(copy(k), copy(y)); return r; }
+		if (x instanceof Set) { r = new Set(); memo.set(x, r); for (const y of x) r.add(copy(y)); return r; }
+		if (Array.isArray(x)) { r = new Array(x.length); memo.set(x, r); for (let i = 0; i < x.length; i++) if (i in x) r[i] = copy(x[i]); return r; }
+		r = {}; memo.set(x, r);
+		for (const k of Object.keys(x)) r[k] = copy(x[k]);
+		return r;
+	};
+	return [[copy(v), specials], 1];
+}
+const errorTypes = { EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
+function unprep(v, env) {
+	if (!env) return v;
+	for (const [o, kind, d] of v[1]) {
+		if (kind === "Error") {
+			Object.setPrototypeOf(o, (errorTypes[d.name] || Error).prototype);
+			def(o, "message", d.message);
+			def(o, "stack", d.stack);
+		} else {
+			Object.setPrototypeOf(o, (kind === "File" ? G.File : Blob).prototype);
+			def(o, "_s", d.s);
+			o.type = d.type;
+			if (kind === "File") { o.name = d.name; o.lastModified = d.lastModified; }
+		}
+	}
+	return v[0];
+}
+function transferList(t) {
+	const l = Array.isArray(t) ? t : t && typeof t === "object" && Array.isArray(t.transfer) ? t.transfer : [];
+	for (const x of l) if (!(x instanceof ArrayBuffer)) throw cloneError("only ArrayBuffers can be transferred");
+	if (new Set(l).size !== l.length) throw cloneError("an ArrayBuffer is in the transfer list twice");
+	return l;
+}
+def(G, "structuredClone", function structuredClone(v, o) {
+	const t = transferList(o);
+	const [p, env] = prep(v);
+	let r;
+	try { r = N.worker("clone", p, t, env); } catch (e) { throw cloneError(e); }
+	return unprep(r, env);
+});
+
+/* Workers: the page's Worker objects, by their numbers in worker.c. */
+const workers = new Map();
+class Worker extends Target {
+	constructor(url, options) {
+		super();
+		if (arguments.length === 0) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
+		const o = options || {};
+		const type = o.type === undefined ? "classic" : String(o.type);
+		if (type !== "classic" && type !== "module") throw new TypeError(`Failed to construct 'Worker': '${type}' is not a valid value for the type.`);
+		let href;
+		try { href = new URL(String(url), document.baseURI).href; } catch (e) { throw new DOMException(`Failed to construct 'Worker': the script URL '${url}' is invalid.`, "SyntaxError"); }
+		let src = null;
+		/* (An object URL is read now, as browsers do: it is often revoked as soon as the worker is made.) */
+		if (/^blob:/i.test(href)) { const b = blobURLs.get(href); if (b) src = b._s; }
+		else if (/^data:/i.test(href)) { const d = dataOf(href); if (d) src = N.decode(d.bytes); }
+		else if (new URL(href).origin !== G.location.origin) throw new DOMException(`Failed to construct 'Worker': Script at '${href}' cannot be accessed from origin '${G.location.origin}'.`, "SecurityError");
+		this.onmessage = null; this.onmessageerror = null; this.onerror = null;
+		const nav = G.navigator;
+		const info = { platform: nav.platform, language: nav.language, languages: Array.from(nav.languages || []), hardwareConcurrency: nav.hardwareConcurrency,
+			origin: G.location.origin, page: G.location.href };
+		def(this, "_name", o.name === undefined ? "" : String(o.name));
+		def(this, "_id", N.worker("start", href, src, this._name, type === "module", nav.userAgent, JSON.stringify(info)));
+		workers.set(this._id, this);
+	}
+	postMessage(data, transfer) {
+		if (arguments.length === 0) throw new TypeError("Failed to execute 'postMessage' on 'Worker': 1 argument required, but only 0 present.");
+		const t = transferList(transfer);
+		const [p, env] = prep(data);
+		try { N.worker("post", this._id, p, t, env); } catch (e) { throw cloneError(e); }
+	}
+	terminate() { if (workers.delete(this._id)) N.worker("terminate", this._id); }
+}
+def(G, "Worker", Worker);
+/* A request a worker asks the page to make (its script, importScripts, modules, fetch, XMLHttpRequest). */
+function answer(id, req, method, url, headers, body) {
+	const reply = (status, head, buf, final, error) => { try { N.worker("reply", id, req, status, head, buf, final, error); } catch (e) { } };
+	try {
+		if (/^blob:/i.test(url)) {
+			const b = blobURLs.get(url);
+			if (b) reply(200, `content-type: ${b.type || "application/octet-stream"}\n`, N.encode(b._s), url, null);
+			else reply(0, "", null, url, "no such object URL");
+			return;
+		}
+		if (/^data:/i.test(url)) {
+			const d = dataOf(url);
+			if (d) reply(200, `content-type: ${d.type}\n`, d.bytes, url, null); else reply(0, "", null, url, "a malformed data: URL");
+			return;
+		}
+		N.fetch(method, url, headers, body, reply);
+	} catch (e) { reply(0, "", null, url, String(e && e.message || e)); }
+}
+/* (What worker.c calls with what a worker sent.) */
+def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
+	const w = workers.get(id);
+	switch (kind) {
+	case "message": {
+		if (!w) break;
+		let data;
+		try { data = unprep(a, b); } catch (x) { w.dispatchEvent(new MessageEvent("messageerror", { data: null })); break; }
+		w.dispatchEvent(new MessageEvent("message", { data, origin: "", lastEventId: "", ports: [] }));
+		break;
+	}
+	case "messageerror":
+		if (w) w.dispatchEvent(new MessageEvent("messageerror", { data: null }));
+		break;
+	case "error": {
+		/* (An error the worker did not handle: the Worker's error event, and if that does not prevent it,
+		 * the page's console.) */
+		if (w) {
+			const ev = new ErrorEvent("error", { message: a, filename: b, lineno: c, colno: d, cancelable: true });
+			w.dispatchEvent(ev);
+			if (ev.defaultPrevented) break;
+		}
+		con.error("%s", `${a}\n    at ${b}:${c}:${d} (worker)`);
+		break;
+	}
+	case "loaderror":
+		if (w) { workers.delete(id); w.dispatchEvent(new Event("error")); }
+		break;
+	case "console":
+		(typeof con[a] === "function" ? con[a] : con.log).call(con, "%s", `(worker${w && w._name ? " " + w._name : ""}) ${b}`);
+		break;
+	case "fetch":
+		answer(id, a, b, c, d, e);
+		break;
+	case "closed":
+		workers.delete(id);
+		break;
+	}
+});
+}
 /* ---- (OSSys) element state: focus, dialog, popover, details (html/webstate.c) ---- */
 {
 	const S = N.state;

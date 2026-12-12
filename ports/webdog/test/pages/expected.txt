@@ -874,3 +874,27 @@ fonts.cjk-cell-shrinks
 fonts.cjk-drawn
 fonts.emoji-colour
 fonts.canvas-text
+# (workers)
+workers.structured-clone
+workers.clone-refused
+workers.cross-origin
+workers.transfer-detached
+workers.echo
+workers.echo-blob
+workers.transfer
+workers.transfer-back
+workers.transfer-back-detached
+workers.fetch
+workers.xhr-sync
+workers.error
+workers.blob-url
+workers.data-url
+workers.module
+workers.load-error
+workers.responsive
+workers.shared-memory
+workers.terminated
+workers.atomics-wait
+workers.import-scripts
+workers.scope
+workers.timers
