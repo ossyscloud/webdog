@@ -14,6 +14,10 @@ body { margin: 0; background: #ffffff; }
 <div class="f"><img id="p2" width="40" height="40" src="/img/2040c0.png"></div>
 <div id="many"></div>
 <p id="count">0</p>
+<!-- An inline element with children that is hidden while the tree is built again: its node still held its box
+     in the tree shown, and the end of the element paired a new INLINE_END with it (archive.org, once in
+     20 loads on a busy machine). -->
+<p>before <span id="hid"><b>one</b> two</span> after <span id="hid2"><i>three</i></span></p>
 <script>
 (function () {
   var many = document.getElementById("many"), html = "";
@@ -25,10 +29,13 @@ window.addEventListener("load", function () {
   function change() {
     // (each change has the tree built again; the next waits for the last to have been laid out)
     document.getElementById("count").textContent = String(++n);
+    if (n === 3) document.getElementById("hid").style.display = "none";
+    if (n === 5) document.getElementById("hid2").style.display = "none";
     if (n < 8) { setTimeout(change, 150); return; }
     setTimeout(function () {
       R("rebuild.objects-in-floats", true, n + " rebuilds");
       var a = document.getElementById("p1").getBoundingClientRect(), b = document.getElementById("p2").getBoundingClientRect();
+      R("rebuild.hidden-inline", document.getElementById("hid").getBoundingClientRect().width === 0 && document.getElementById("count").textContent === "8", "hidden inline");
       R("rebuild.floats-placed", a.left === 0 && b.left === 50 && a.width === 40 && b.top === a.top,
         "p1 at " + a.left + "," + a.top + " (" + a.width + "), p2 at " + b.left + "," + b.top);
     }, 600);

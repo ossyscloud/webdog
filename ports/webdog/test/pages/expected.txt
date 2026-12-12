@@ -540,6 +540,7 @@ windows.child-parent-same
 windows.child-parent-cross
 rebuild.objects-in-floats
 rebuild.floats-placed
+rebuild.hidden-inline
 rebuild.drawn
 partial.text-grows
 partial.hidden-then-shown

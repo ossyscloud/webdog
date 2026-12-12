@@ -1,0 +1,21 @@
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -666,6 +666,18 @@
+ 		box->styles = NULL;
+ 		box->style = NULL;
+ 
++		/* (OSSys: the element has no box in this tree. While the tree
++		 * is built again its node may still hold its box in the one
++		 * shown (or in one given up), and the end of the element would
++		 * pair its new INLINE_END with that box, and write to it: the
++		 * element's end finds boxes by node, box_for_node.) */
++		{
++			void *was = NULL;
++			dom_node_set_user_data(ctx->n,
++				corestring_dom___ns_key_box_node_data, NULL,
++				NULL, &was);
++		}
++
+ 		/* Invalidate associated gadget, if any */
+ 		if (box->gadget != NULL) {
+ 			box->gadget->box = NULL;
