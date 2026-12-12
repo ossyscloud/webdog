@@ -1,0 +1,107 @@
+diff -ruN a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -970,12 +970,61 @@
+  * \post  block->min_width and block->max_width filled in,
+  *        0 <= block->min_width <= block->max_width
+  */
++/**
++ * (OSSys) A flex item's share of its container's widths when it has a width
++ * of its own: that width, within its min-width and max-width, with its
++ * margins (and its padding and border, if the width is of its content box).
++ * A flex item's widths are of its content, for the flex layout; this is what
++ * it adds to its container's.
++ *
++ * \return false if its width is auto or a percentage
++ */
++static bool layout_flex_item_width(const struct box *b,
++		const html_content *content, int *w)
++{
++	css_fixed len = 0, value = 0;
++	css_unit unit = CSS_UNIT_PX, vunit = CSS_UNIT_PX;
++	int fixed = 0, v;
++	float frac = 0;
++	bool content_box;
++
++	if (b->style == NULL || css_computed_width(b->style, &len, &unit) !=
++			CSS_WIDTH_SET || NS_PCTLIKE(unit, len))
++		return false;
++	v = FIXTOINT(css_unit_len2device_px(b->style, &content->unit_len_ctx,
++			len, unit));
++	if (css_computed_min_width(b->style, &value, &vunit) ==
++			CSS_MIN_WIDTH_SET && !NS_PCTLIKE(vunit, value)) {
++		int m = FIXTOINT(css_unit_len2device_px(b->style,
++				&content->unit_len_ctx, value, vunit));
++		if (v < m)
++			v = m;
++	}
++	if (css_computed_max_width(b->style, &value, &vunit) ==
++			CSS_MAX_WIDTH_SET && !NS_PCTLIKE(vunit, value)) {
++		int m = FIXTOINT(css_unit_len2device_px(b->style,
++				&content->unit_len_ctx, value, vunit));
++		if (m >= 0 && v > m)
++			v = m;
++	}
++	content_box = css_computed_box_sizing(b->style) !=
++			CSS_BOX_SIZING_BORDER_BOX;
++	calculate_mbp_width(&content->unit_len_ctx, b->style, LEFT, true,
++			content_box, content_box, &fixed, &frac);
++	calculate_mbp_width(&content->unit_len_ctx, b->style, RIGHT, true,
++			content_box, content_box, &fixed, &frac);
++	v += fixed;
++	*w = v < 0 ? 0 : v;
++	return true;
++}
++
+ static void layout_minmax_block(
+ 		struct box *block,
+ 		const struct gui_layout_table *font_func,
+ 		const html_content *content)
+ {
+ 	struct box *child;
++	int child_min, child_max;
+ 	int min = 0, max = 0;
+ 	int extra_fixed = 0;
+ 	float extra_frac = 0;
+@@ -1128,6 +1177,14 @@
+ 				continue;
+ 			}
+ 
++			child_min = child->min_width;
++			child_max = child->max_width;
++			if (lh__box_is_flex_container(block) &&
++			    !lh__box_is_grid(block) &&
++			    layout_flex_item_width(child, content,
++					&child_max))
++				child_min = child_max;
++
+ 			if (lh__box_is_flex_container(block) &&
+ 			    !lh__box_is_grid(block) &&
+ 			    lh__flex_main_is_horizontal(block)) {
+@@ -1135,18 +1192,18 @@
+ 				if (block->style != NULL &&
+ 				    css_computed_flex_wrap(block->style) ==
+ 						CSS_FLEX_WRAP_NOWRAP) {
+-					min += child->min_width;
++					min += child_min;
+ 				} else {
+-					if (min < child->min_width)
+-						min = child->min_width;
++					if (min < child_min)
++						min = child_min;
+ 				}
+-				max += child->max_width;
++				max += child_max;
+ 
+ 			} else {
+-				if (min < child->min_width)
+-					min = child->min_width;
+-				if (max < child->max_width)
+-					max = child->max_width;
++				if (min < child_min)
++					min = child_min;
++				if (max < child_max)
++					max = child_max;
+ 			}
+ 
+ 			if (child_has_height)

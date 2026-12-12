@@ -127,6 +127,7 @@ static uint8_t kind_of(const struct box *b, const css_computed_style *s,
 		k |= L_POSITIONED;
 	if (b->parent != NULL && (b->object != NULL ||
 			b->type == BOX_BLOCK || b->type == BOX_INLINE_BLOCK ||
+			b->type == BOX_FLEX || b->type == BOX_INLINE_FLEX ||
 			b->type == BOX_TABLE_CELL)) {
 		if (css_computed_overflow_x(s) != CSS_OVERFLOW_VISIBLE)
 			k |= L_CLIP_X;

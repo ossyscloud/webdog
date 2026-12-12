@@ -1,0 +1,27 @@
+diff -ruN a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2008,6 +2008,7 @@
+ 		if (need_clip &&
+ 		    (box->type == BOX_BLOCK ||
+ 		     box->type == BOX_INLINE_BLOCK ||
++		     box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX ||
+ 		     box->type == BOX_TABLE_CELL || box->object)) {
+ 			if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+ 				return false;
+@@ -2199,6 +2200,7 @@
+ 		return false;
+ 
+ 	if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
++			box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX ||
+ 			box->type == BOX_TABLE_CELL || box->type == BOX_INLINE)
+ 		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+ 			return false;
+@@ -2255,6 +2257,7 @@
+ 	}
+ 
+ 	if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
++	    box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX ||
+ 	    box->type == BOX_TABLE_CELL || box->type == BOX_INLINE) {
+ 		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+ 			return false;

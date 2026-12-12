@@ -874,10 +874,18 @@ bool html_paint_fetch_mask(struct html_content *html, struct box *box)
 		return true;
 	if (nsurl_create(lwc_string_data(t), &url) != NSERROR_OK)
 		return true;
+	struct hlcache_handle *background = box->background;
 	ok = html_fetch_object(html, url, box, CONTENT_IMAGE, true);
-	/* (the one just added is the list's first) */
-	if (ok && html->object_list != NULL && html->object_list->box == box)
+	/* (the one just added is the list's first; a picture the page had
+	 * already came with it, as a background: object.c) */
+	if (ok && html->object_list != NULL && html->object_list->box == box) {
 		html->object_list->mask = true;
+		if (html->object_list->finished &&
+				box->background == html->object_list->content) {
+			box->background = background;
+			box->mask = html->object_list->content;
+		}
+	}
 	nsurl_unref(url);
 	return ok;
 }

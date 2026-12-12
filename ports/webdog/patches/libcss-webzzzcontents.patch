@@ -1,0 +1,89 @@
+diff -ruN a/include/libcss/properties.h b/include/libcss/properties.h
+--- a/include/libcss/properties.h
++++ b/include/libcss/properties.h
+@@ -580,7 +580,8 @@
+ 	CSS_DISPLAY_FLEX			= 0x11,
+ 	CSS_DISPLAY_INLINE_FLEX			= 0x12,
+ 	CSS_DISPLAY_GRID			= 0x13,
+-	CSS_DISPLAY_INLINE_GRID			= 0x14
++	CSS_DISPLAY_INLINE_GRID			= 0x14,
++	CSS_DISPLAY_CONTENTS			= 0x15
+ };
+ 
+ enum css_empty_cells_e {
+diff -ruN a/src/bytecode/opcodes.h b/src/bytecode/opcodes.h
+--- a/src/bytecode/opcodes.h
++++ b/src/bytecode/opcodes.h
+@@ -375,7 +375,8 @@
+ 	DISPLAY_FLEX			= 0x0010,
+ 	DISPLAY_INLINE_FLEX		= 0x0011,
+ 	DISPLAY_GRID			= 0x0012,
+-	DISPLAY_INLINE_GRID		= 0x0013
++	DISPLAY_INLINE_GRID		= 0x0013,
++	DISPLAY_CONTENTS		= 0x0014
+ };
+ 
+ enum op_elevation {
+diff -ruN a/src/parse/properties/properties.gen b/src/parse/properties/properties.gen
+--- a/src/parse/properties/properties.gen
++++ b/src/parse/properties/properties.gen
+@@ -16,7 +16,7 @@
+ 
+ direction:CSS_PROP_DIRECTION IDENT:( INHERIT: INITIAL: REVERT: UNSET: LTR:0,DIRECTION_LTR RTL:0,DIRECTION_RTL IDENT:)
+ 
+-display:CSS_PROP_DISPLAY IDENT:( INHERIT: INITIAL: REVERT: UNSET: INLINE:0,DISPLAY_INLINE BLOCK:0,DISPLAY_BLOCK LIST_ITEM:0,DISPLAY_LIST_ITEM RUN_IN:0,DISPLAY_RUN_IN INLINE_BLOCK:0,DISPLAY_INLINE_BLOCK TABLE:0,DISPLAY_TABLE INLINE_TABLE:0,DISPLAY_INLINE_TABLE TABLE_ROW_GROUP:0,DISPLAY_TABLE_ROW_GROUP TABLE_HEADER_GROUP:0,DISPLAY_TABLE_HEADER_GROUP TABLE_FOOTER_GROUP:0,DISPLAY_TABLE_FOOTER_GROUP TABLE_ROW:0,DISPLAY_TABLE_ROW TABLE_COLUMN_GROUP:0,DISPLAY_TABLE_COLUMN_GROUP TABLE_COLUMN:0,DISPLAY_TABLE_COLUMN TABLE_CELL:0,DISPLAY_TABLE_CELL TABLE_CAPTION:0,DISPLAY_TABLE_CAPTION NONE:0,DISPLAY_NONE FLEX:0,DISPLAY_FLEX INLINE_FLEX:0,DISPLAY_INLINE_FLEX GRID:0,DISPLAY_GRID INLINE_GRID:0,DISPLAY_INLINE_GRID IDENT:)
++display:CSS_PROP_DISPLAY IDENT:( INHERIT: INITIAL: REVERT: UNSET: INLINE:0,DISPLAY_INLINE BLOCK:0,DISPLAY_BLOCK LIST_ITEM:0,DISPLAY_LIST_ITEM RUN_IN:0,DISPLAY_RUN_IN INLINE_BLOCK:0,DISPLAY_INLINE_BLOCK TABLE:0,DISPLAY_TABLE INLINE_TABLE:0,DISPLAY_INLINE_TABLE TABLE_ROW_GROUP:0,DISPLAY_TABLE_ROW_GROUP TABLE_HEADER_GROUP:0,DISPLAY_TABLE_HEADER_GROUP TABLE_FOOTER_GROUP:0,DISPLAY_TABLE_FOOTER_GROUP TABLE_ROW:0,DISPLAY_TABLE_ROW TABLE_COLUMN_GROUP:0,DISPLAY_TABLE_COLUMN_GROUP TABLE_COLUMN:0,DISPLAY_TABLE_COLUMN TABLE_CELL:0,DISPLAY_TABLE_CELL TABLE_CAPTION:0,DISPLAY_TABLE_CAPTION NONE:0,DISPLAY_NONE FLEX:0,DISPLAY_FLEX INLINE_FLEX:0,DISPLAY_INLINE_FLEX GRID:0,DISPLAY_GRID INLINE_GRID:0,DISPLAY_INLINE_GRID CONTENTS:0,DISPLAY_CONTENTS IDENT:)
+ 
+ empty_cells:CSS_PROP_EMPTY_CELLS IDENT:( INHERIT: INITIAL: REVERT: UNSET: SHOW:0,EMPTY_CELLS_SHOW HIDE:0,EMPTY_CELLS_HIDE IDENT:)
+ 
+diff -ruN a/src/parse/propstrings.c b/src/parse/propstrings.c
+--- a/src/parse/propstrings.c
++++ b/src/parse/propstrings.c
+@@ -575,6 +575,7 @@
+ 	SMAP("end"),
+ 	SMAP("self-start"),
+ 	SMAP("self-end"),
++	SMAP("contents"),
+ 
+ 	SMAP("aliceblue"),
+ 	SMAP("antiquewhite"),
+diff -ruN a/src/parse/propstrings.h b/src/parse/propstrings.h
+--- a/src/parse/propstrings.h
++++ b/src/parse/propstrings.h
+@@ -126,7 +126,7 @@
+ 	VERTICAL_LR, CONTENT_BOX, BORDER_BOX, STRETCH, INLINE_FLEX, FLEX_START,
+ 	FLEX_END, SPACE_BETWEEN, SPACE_AROUND, SPACE_EVENLY, ROW, ROW_REVERSE,
+ 	COLUMN_REVERSE, WRAP_STRING, WRAP_REVERSE, AND, OR, ONLY, INFINITE,
+-	GRID, INLINE_GRID, STICKY, START, END, SELF_START, SELF_END,
++	GRID, INLINE_GRID, STICKY, START, END, SELF_START, SELF_END, CONTENTS,
+ 
+ 	/* Named colours */
+ 	FIRST_COLOUR,
+diff -ruN a/src/select/computed.c b/src/select/computed.c
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -1417,6 +1417,11 @@
+ 	if (display == CSS_DISPLAY_NONE)
+ 		return display; /* 1. */
+ 
++	/* display: contents: the element has no box, so position and float
++	 * do not apply; the root element's box is a block */
++	if (display == CSS_DISPLAY_CONTENTS)
++		return root ? CSS_DISPLAY_BLOCK : display;
++
+ 	if ((position == CSS_POSITION_ABSOLUTE ||
+ 			position == CSS_POSITION_FIXED) /* 2. */ ||
+ 			css_computed_float(style) != CSS_FLOAT_NONE /* 3. */ ||
+diff -ruN a/src/select/properties/display.c b/src/select/properties/display.c
+--- a/src/select/properties/display.c
++++ b/src/select/properties/display.c
+@@ -83,6 +83,9 @@
+ 		case DISPLAY_INLINE_GRID:
+ 			value = CSS_DISPLAY_INLINE_GRID;
+ 			break;
++		case DISPLAY_CONTENTS:
++			value = CSS_DISPLAY_CONTENTS;
++			break;
+ 		}
+ 	}
+ 

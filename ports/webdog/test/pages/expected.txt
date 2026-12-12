@@ -81,9 +81,11 @@ events.input
 events.keydown
 events.CustomEvent
 events.window-listener
+events.EventTarget-prototype
 events.kept-target
 events.img-load-once
 events.img-complete-natural
+events.img-available
 timers.setTimeout
 timers.order
 timers.setTimeout-args
@@ -227,6 +229,10 @@ style.computed-colours
 style.computed-font
 style.computed-none
 style.computed-after-change
+geometry.contents
+geometry.flex-item-width
+style.computed-contents
+geometry.contents-added
 style.computed-border-box
 module.async
 script.MessageChannel
@@ -830,6 +836,7 @@ paint.clip-polygon
 paint.object-position
 paint.group-opacity
 paint.z-index
+paint.flex-clip
 # Stacking contexts, the top layer, ::backdrop and inertness (layers.html; 12 Dec 2026), judged by elementFromPoint,
 # the runner's layersInput (a click outside the modal dialog, Tab) and pixels.
 layers.nested-context

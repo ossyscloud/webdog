@@ -2551,6 +2551,9 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 	struct box *b = box_for_node(n);
 	const css_computed_style *s = b != NULL ? b->style : NULL;
 	bool boxed = s != NULL;
+	/* (display: contents: its own style, kept in a box in no tree) */
+	struct box *cb = b == NULL ? box_contents_for_node(n) : NULL;
+	if (cb != NULL) s = cb->style;
 	if (!boxed) {
 		/* (The nearest ancestor with a box: what is inherited is its.) */
 		struct dom_node *a = NULL, *next = NULL;
@@ -2571,7 +2574,8 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 	int32_t z = 0;
 	duk_push_object(ctx);
 
-	if (!boxed) put(ctx, "display", "none");
+	if (cb != NULL) put(ctx, "display", "contents");
+	else if (!boxed) put(ctx, "display", "none");
 	else PUT_ENUM("display", css_computed_display(s, b->parent == NULL), "", "inline", "block", "list-item", "run-in", "inline-block",
 		 "table", "inline-table", "table-row-group", "table-header-group", "table-footer-group", "table-row",
 		 "table-column-group", "table-column", "table-cell", "table-caption", "none", "flex", "inline-flex", "grid", "inline-grid");

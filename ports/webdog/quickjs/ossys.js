@@ -264,16 +264,30 @@ def(N, "animEvent", function (type, el, name, elapsed) {
 });
 Object.defineProperty(EventP, "composedPath", { value: function () { const p = []; for (let n = this.target; n; n = parentOrHost(n)) p.push(n); p.push(G); return p; }, configurable: true, writable: true });
 
-/* A plain EventTarget, for objects of our own (XMLHttpRequest, AbortSignal, ...). */
+/* A plain EventTarget, for objects of our own (XMLHttpRequest, AbortSignal, ...). Its methods are
+ * EventTarget.prototype's, which pages also call on nodes and the window
+ * (EventTarget.prototype.addEventListener.call(window, ...)): those go to theirs. */
+const nodeOrWindow = (t) => t === G || t === undefined || t === null || EventTargetP.isPrototypeOf(t);
+function ownListeners(t) {
+	if (t === null || typeof t !== "object" || !(t._l instanceof Map)) throw new TypeError("Illegal invocation");
+	return t._l;
+}
 class Target {
 	constructor() { def(this, "_l", new Map()); }
 	addEventListener(type, fn, o) {
+		if (nodeOrWindow(this)) return addListener.call(this, type, fn, o);
+		const m = ownListeners(this);
 		if (fn == null) return;
-		let l = this._l.get(type); if (!l) this._l.set(type, l = []);
+		let l = m.get(type); if (!l) m.set(type, l = []);
 		if (!l.some((x) => x.fn === fn)) l.push({ fn, once: typeof o === "object" && o !== null && !!o.once });
 	}
-	removeEventListener(type, fn) { const l = this._l.get(type); if (l) { const i = l.findIndex((x) => x.fn === fn); if (i >= 0) l.splice(i, 1); } }
+	removeEventListener(type, fn, o) {
+		if (nodeOrWindow(this)) return removeListener.call(this, type, fn, o);
+		const l = ownListeners(this).get(type); if (l) { const i = l.findIndex((x) => x.fn === fn); if (i >= 0) l.splice(i, 1); }
+	}
 	dispatchEvent(e) {
+		if (nodeOrWindow(this)) return EventTargetP.dispatchEvent.call(this === undefined || this === null ? G : this, e);
+		ownListeners(this);
 		if (typeof e === "object") { try { def(e, "target", this); def(e, "currentTarget", this); } catch (x) { } }
 		const h = this["on" + e.type];
 		if (typeof h === "function") { try { h.call(this, e); } catch (err) { reportError(err); } }

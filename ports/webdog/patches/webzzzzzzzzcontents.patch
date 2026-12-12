@@ -1,0 +1,124 @@
+diff -ruN a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -120,8 +120,39 @@
+ 	BOX_FLEX,            /* CSS_DISPLAY_GRID (OSSys: a flex container's
+ 	                        box, laid out by layout_grid.c) */
+ 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_GRID */
++	BOX_NONE,            /* CSS_DISPLAY_CONTENTS (OSSys: box_contents) */
+ };
+ 
++/* (OSSys) display: contents. The element makes no box: its children's boxes
++ * go where its own would have gone, and they inherit from it. Its style (and
++ * the link an a element makes) are kept in a box of its own that is in no
++ * tree, on its node under a key of its own, for box_extract_properties; its
++ * box key holds none, as for display: none. Until a page has had such an
++ * element, nothing is asked of its nodes. */
++static dom_string *contents_key;
++static bool contents_seen;
++
++static void contents_set(dom_node *n, struct box *box)
++{
++	void *was = NULL;
++	if (contents_key == NULL && dom_string_create((const uint8_t *)
++			"__ns_key_contents_node_data", 27, &contents_key) !=
++			DOM_NO_ERR)
++		return;
++	dom_node_set_user_data(n, contents_key, box, NULL, &was);
++}
++
++/* exported function documented in html/box_construct.h */
++struct box *box_contents_for_node(dom_node *n)
++{
++	struct box *box = NULL;
++	if (!contents_seen || contents_key == NULL ||
++			dom_node_get_user_data(n, contents_key, (void *) &box) !=
++			DOM_NO_ERR)
++		return NULL;
++	return box;
++}
++
+ 
+ /**
+  * determine if a box is the root node
+@@ -181,6 +212,10 @@
+ 				break;
+ 
+ 			parent_box = box_for_node(parent_node);
++			/* (OSSys: an ancestor of display: contents is the one
++			 * inherited from, not the one whose box holds these) */
++			if (parent_box == NULL)
++				parent_box = box_contents_for_node(parent_node);
+ 
+ 			if (parent_box != NULL) {
+ 				/* (OSSys: the element's own style, not one an
+@@ -646,6 +681,53 @@
+ 		}
+ 	}
+ 
++	/* (OSSys) display: contents (box_contents_for_node) */
++	if (contents_seen && box_contents_for_node(ctx->n) != NULL)
++		contents_set(ctx->n, NULL);
++	if (props.node_is_root == false && ns_computed_display(box->style,
++			false) == CSS_DISPLAY_CONTENTS) {
++		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++		void *was = NULL;
++		dom_node_set_user_data(ctx->n,
++				corestring_dom___ns_key_box_node_data, NULL,
++				NULL, &was);
++		dom_html_element_get_tag_type(ctx->n, &tag);
++		switch (tag) {
++		case DOM_HTML_ELEMENT_TYPE_AUDIO:
++		case DOM_HTML_ELEMENT_TYPE_BR:
++		case DOM_HTML_ELEMENT_TYPE_CANVAS:
++		case DOM_HTML_ELEMENT_TYPE_EMBED:
++		case DOM_HTML_ELEMENT_TYPE_FRAME:
++		case DOM_HTML_ELEMENT_TYPE_FRAMESET:
++		case DOM_HTML_ELEMENT_TYPE_IFRAME:
++		case DOM_HTML_ELEMENT_TYPE_IMG:
++		case DOM_HTML_ELEMENT_TYPE_INPUT:
++		case DOM_HTML_ELEMENT_TYPE_METER:
++		case DOM_HTML_ELEMENT_TYPE_OBJECT:
++		case DOM_HTML_ELEMENT_TYPE_PROGRESS:
++		case DOM_HTML_ELEMENT_TYPE_SELECT:
++		case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
++		case DOM_HTML_ELEMENT_TYPE_VIDEO:
++		case DOM_HTML_ELEMENT_TYPE_WBR:
++			/* (replaced elements and form controls: as for
++			 * display: none) */
++			*convert_children = false;
++			return true;
++		case DOM_HTML_ELEMENT_TYPE_A:
++			/* (what is in it is the link still) */
++			if (convert_special_elements(ctx->n, ctx->content, box,
++					convert_children) == false)
++				return false;
++			break;
++		default:
++			break;
++		}
++		box->type = BOX_NONE;
++		contents_seen = true;
++		contents_set(ctx->n, box);
++		return true;
++	}
++
+ 	if (convert_special_elements(ctx->n,
+ 				     ctx->content,
+ 				     box,
+diff -ruN a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -105,6 +105,12 @@
+ struct box *box_for_node(struct dom_node *node);
+ 
+ /**
++ * (OSSys) The box that keeps the style of an element of display: contents,
++ * which is in no box tree, or NULL if the element is not one.
++ */
++struct box *box_contents_for_node(struct dom_node *node);
++
++/**
+  * Extract a URL from a relative link, handling junk like whitespace and
+  * attempting to read a real URL from "javascript:" links.
+  *

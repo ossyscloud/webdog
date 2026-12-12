@@ -25,6 +25,9 @@ div, img { position: absolute; }
 #zwrap { left: 250px; top: 300px; width: 90px; height: 40px; }
 #za { left: 0; top: 0; width: 60px; height: 40px; background: #d04010; z-index: 2; }
 #zb { left: 30px; top: 0; width: 60px; height: 40px; background: #10d040; z-index: 1; }
+/* overflow: hidden on a flex container: its wrapped lines are not drawn, a positioned item's neither */
+#fclip { left: 450px; top: 220px; width: 60px; height: 40px; display: flex; flex-wrap: wrap; overflow: hidden; }
+#fclip span { display: block; flex: none; width: 60px; height: 40px; background: #3070b0; }
 #text { left: 250px; top: 220px; font-size: 20px; color: #202020; text-shadow: 2px 2px 2px #ff00ff; }
 </style></head>
 <body>
@@ -40,5 +43,6 @@ div, img { position: absolute; }
 <img id="objpos" src="/img/60c0e0.png">
 <div id="group"><div style="left: 0"></div><div style="left: 30px"></div></div>
 <div id="zwrap"><div id="za"></div><div id="zb"></div></div>
+<div id="fclip"><span></span><span></span><span style="position: relative"></span></div>
 <div id="text">Shadowed</div>
 </body></html>

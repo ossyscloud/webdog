@@ -22,6 +22,9 @@ body { margin: 0; font-family: sans-serif; }
 <div id="spacer"></div>
 <div style="position: absolute; left: 600px; top: 0; width: 300px">
 <div id="early" style="width: 123px; height: 45px"></div>
+<div id="cflex" style="display: flex; width: 300px"><ul id="cul" style="display: contents; color: rgb(0, 128, 0); margin: 9px; padding: 0; list-style: none; background: red"><li id="cl1" style="width: 50px; height: 10px">a</li><li id="cl2" style="width: 60px; height: 10px">b</li></ul></div>
+<div style="display: flex; width: 300px"><div id="fiw" style="display: flex; padding-left: 6px"><span style="display: block; width: 98px; height: 5px; margin-right: 2px"></span><span style="display: block; width: 36px; height: 5px; padding: 0 2px"></span></div><div style="flex: 1">rest</div></div>
+<div><img id="cimg" src="/img/00ff00.png" alt="alt" style="display: contents"></div>
 <script>
 // Asked as the page is parsed, nothing after it is in the DOM yet: it is laid out for this.
 T("geometry.early", function () { var e = document.getElementById("early"), r = e.getBoundingClientRect(); return (e.offsetWidth === 123 && r.width === 123 && r.height === 45 && getComputedStyle(e).width === "123px") || [e.offsetWidth, r.width, r.height].join(); });
@@ -80,6 +83,22 @@ window.addEventListener("load", function () {
   T("style.computed-none", function () { return getComputedStyle(hidden).display === "none" && getComputedStyle(document.getElementById("deep")).display === "none"; });
   T("style.computed-after-change", function () { a.style.color = "#00ff00"; a.className = "x"; return getComputedStyle(a).color === "rgb(0, 255, 0)" || getComputedStyle(a).color; });
   T("style.computed-border-box", function () { var c = getComputedStyle(document.getElementById("bb")); return (c.width === "100px" && c.boxSizing === "border-box") || [c.width, c.boxSizing].join(); });
+  // (display: contents: the list makes no box, its items are the flex container's, and inherit from it;
+  // an img of display: contents is not shown, as for display: none)
+  T("geometry.contents", function () {
+    var a = document.getElementById("cl1").getBoundingClientRect(), b = document.getElementById("cl2").getBoundingClientRect(),
+      f = document.getElementById("cflex").getBoundingClientRect(), u = document.getElementById("cul").getBoundingClientRect();
+    return (a.top === f.top && b.top === f.top && a.left === f.left && b.left === f.left + 50 && f.height === 10 && u.width === 0 &&
+      document.getElementById("cimg").getBoundingClientRect().width === 0) || [a.top, b.top, f.top, a.left, b.left, f.left, f.height, u.width].join();
+  });
+  // (a flex container sized by its content: its items' own widths count, not only what is in them)
+  T("geometry.flex-item-width", function () { var w = document.getElementById("fiw").getBoundingClientRect().width; return w === 146 || w; });
+  T("style.computed-contents", function () { return (getComputedStyle(document.getElementById("cul")).display === "contents" && getComputedStyle(document.getElementById("cl1")).color === "rgb(0, 128, 0)") || getComputedStyle(document.getElementById("cul")).display + " " + getComputedStyle(document.getElementById("cl1")).color; });
+  T("geometry.contents-added", function () {
+    var li = document.createElement("li"); li.style.width = "70px"; li.style.height = "10px"; document.getElementById("cul").appendChild(li);
+    var r = li.getBoundingClientRect(), f = document.getElementById("cflex").getBoundingClientRect();
+    return (r.top === f.top && r.left === f.left + 110) || [r.top, f.top, r.left, f.left].join();
+  });
   // (Left scrolled down: the runner sees that the blue box went up out of the window.)
   scrollTo(0, 400);
   R("geometry.scrolled", scrollY === 400, "scrollY " + scrollY);

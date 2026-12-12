@@ -76,6 +76,14 @@ T("events.CustomEvent", function () {
   return d !== null && d.x === 1;
 });
 T("events.window-listener", function () { var n = 0; window.addEventListener("wtest", function () { n++; }); window.dispatchEvent(new Event("wtest")); return n === 1; });
+// (EventTarget.prototype's methods are every target's: called on the window and on an element too)
+T("events.EventTarget-prototype", function () {
+  var n = 0, f = function () { n++; }, b = document.getElementById("btn"), P = EventTarget.prototype;
+  P.addEventListener.call(window, "etp", f); P.addEventListener.call(b, "etp", f);
+  window.dispatchEvent(new Event("etp")); P.dispatchEvent.call(b, new Event("etp"));
+  P.removeEventListener.call(window, "etp", f); window.dispatchEvent(new Event("etp"));
+  return n === 2 || n;
+});
 // (images: load once for an image in the page, told to the attribute and to a listener made after the parse)
 var picListener = 0;
 document.getElementById("pic").addEventListener("load", function () { picListener++; });
@@ -94,6 +102,14 @@ setTimeout(function () {
   var p = document.getElementById("pic");
   T("events.img-load-once", function () { return (window.picAttr === 1 && picListener === 1 && !window.picErr) || window.picAttr + " " + picListener; });
   T("events.img-complete-natural", function () { return (p.complete === true && p.naturalWidth === 80 && p.naturalHeight === 40 && p.currentSrc === p.src) || p.complete + " " + p.naturalWidth; });
+  // (A picture the page has already is shown at once by another img with its address: laid out at its size
+  // as soon as it is asked, not first as alt text while the cache catches up.)
+  T("events.img-available", function () {
+    var q = document.createElement("img"); q.alt = "a much longer alt text than eighty pixels"; q.src = p.src;
+    document.body.appendChild(q);
+    var r = q.getBoundingClientRect();
+    return (r.width === 80 && r.height === 40) || r.width + "x" + r.height;
+  });
 }, 2500);
 </script>
 </body></html>

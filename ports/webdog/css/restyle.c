@@ -706,6 +706,27 @@ static bool is_root(dom_node *n)
 	return type != DOM_ELEMENT_NODE;
 }
 
+/* An element of display: contents has no boxes: its children's are its
+ * nearest ancestor's with boxes of its own, built again for it. *n becomes
+ * that ancestor and *b its box; false (and *n let go) if there is none. */
+static bool shown_through_contents(dom_node **n, struct box **b)
+{
+	while (*b == NULL && box_contents_for_node(*n) != NULL) {
+		dom_node *p = parent_element(*n);
+		dom_node_unref(*n);
+		*n = p;
+		if (p == NULL)
+			return false;
+		*b = box_for_node(p);
+	}
+	if (*b == NULL) {
+		dom_node_unref(*n);
+		*n = NULL;
+		return false;
+	}
+	return true;
+}
+
 /* Whether an element's boxes can be built again on their own: one box of
  * its own (a block, flex or grid container, an inline block), in a tree. */
 static bool suitable(dom_node *n, struct box *b)
@@ -1647,7 +1668,7 @@ bool html_restyle_parts(html_content *c)
 			own = false;
 		}
 		b = box_for_node(n);
-		if (b == NULL) {
+		if (b == NULL && box_contents_for_node(n) == NULL) {
 			/* Not shown when the tree was built: if its own style
 			 * cannot have changed, it is still not, nor anything
 			 * under it. */
@@ -1660,7 +1681,8 @@ bool html_restyle_parts(html_content *c)
 			dom_node_unref(n);
 			if (p == NULL)
 				goto whole;
-			if (box_for_node(p) == NULL) {
+			if (box_for_node(p) == NULL &&
+					box_contents_for_node(p) == NULL) {
 				/* (its parent is not shown) */
 				dom_node_unref(p);
 				continue;
@@ -1668,6 +1690,8 @@ bool html_restyle_parts(html_content *c)
 			n = p;
 			b = box_for_node(n);
 		}
+		if (b == NULL && !shown_through_contents(&n, &b))
+			goto whole;
 		while (!suitable(n, b)) {
 			dom_node *p;
 			if (is_root(n)) {
@@ -1680,10 +1704,8 @@ bool html_restyle_parts(html_content *c)
 				goto whole;
 			n = p;
 			b = box_for_node(n);
-			if (b == NULL) {
-				dom_node_unref(n);
+			if (b == NULL && !shown_through_contents(&n, &b))
 				goto whole;
-			}
 		}
 		/* (once each) */
 		{

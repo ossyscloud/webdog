@@ -392,7 +392,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "webfonts.html" ? ["webfonts.block-hidden", "webfonts.block-shown"]
     : page === "transforms.html" ? ["transform.drawn-moved", "transform.drawn-scaled", "transform.drawn-rotated", "transform.drawn-rotated-shape", "transform.drawn-nested"]
     : page === "layers.html" ? ["layers.backdrop-drawn", "layers.modal-drawn"] // (layers)
-    : page === "paint.html" ? ["paint.round", "paint.corner", "paint.shadow", "paint.inset", "paint.blur", "paint.grayscale", "paint.clip-circle", "paint.mask-gradient", "paint.clip-polygon", "paint.object-position", "paint.group-opacity", "paint.z-index"] // (paint)
+    : page === "paint.html" ? ["paint.round", "paint.corner", "paint.shadow", "paint.inset", "paint.blur", "paint.grayscale", "paint.clip-circle", "paint.mask-gradient", "paint.clip-polygon", "paint.object-position", "paint.group-opacity", "paint.z-index", "paint.flex-clip"] // (paint)
     : page === "anim.html" ? ["anim.opacity-drawn", "anim.opacity-zero-hidden", "anim.moved-drawn"]
     : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped"]
     : page === "elements.html" ? ["ce.drawn", "ce.defined-css", "ce.not-defined-css", "shadow.shown", "shadow.host-styled", "shadow.style-own", "shadow.changed-shown", "shadow.fallback-shown", "shadow.unassigned-hidden", "shadow.adopted-shown", "dom.template-hidden"] : [];
@@ -557,6 +557,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       results["paint.object-position"] = { ok: pixel(11, 221) === 0x60c0e0 && pixel(95, 270) === 0xffffff, info: `${pixel(11, 221).toString(16)} at the top left, ${pixel(95, 270).toString(16)} at the centre's right` };
       results["paint.group-opacity"] = { ok: near(c(0x8080ff), 3600, 40), info: `${c(0x8080ff)} pixels of the half-blue group` };
       results["paint.z-index"] = { ok: c(0xd04010) === 2400 && c(0x10d040) === 1200, info: `${c(0xd04010)} of the higher, ${c(0x10d040)} of the lower` };
+      results["paint.flex-clip"] = { ok: c(0x3070b0) === 2400, info: `${c(0x3070b0)} pixels of the flex container's lines` };
     } else if (page === "anim.html") {
       // (A red box at opacity 0.5 over white: pink; a green one at opacity 0: not drawn; a blue box
       // slid by its animation 300 pixels to the right, and held there.)
