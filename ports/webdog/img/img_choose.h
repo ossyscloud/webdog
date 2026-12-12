@@ -43,6 +43,15 @@ struct nsurl *ossys_img_url(struct html_content *c, struct dom_node *img,
 		float *density, bool *responsive);
 
 /**
+ * As ossys_img_url, and the size the width and height attributes give (of
+ * the source chosen if it has both, else the img's): *hw and *hh, both 0
+ * when there is no pair of them (a percentage is none). A browser maps them
+ * to aspect-ratio: auto hw / hh.
+ */
+struct nsurl *ossys_img_url_ratio(struct html_content *c, struct dom_node *img,
+		float *density, bool *responsive, int *hw, int *hh);
+
+/**
  * A source element's attribute changed: if it is in a picture, the part of
  * the box tree with the picture's img is to be built again, and true.
  */

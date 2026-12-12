@@ -1,0 +1,413 @@
+diff -ruN a/content/handlers/html/box.h b/content/handlers/html/box.h
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -89,7 +89,8 @@
+ 	REPLACE_DIM = 1 << 9,	/* replaced element has given dimensions */
+ 	IFRAME      = 1 << 10,	/* box contains an iframe */
+ 	CONVERT_CHILDREN = 1 << 11,  /* wanted children converting */
+-	IS_REPLACED = 1 << 12	/* box is a replaced element */
++	IS_REPLACED = 1 << 12,	/* box is a replaced element */
++	HINT_DIM    = 1 << 13	/* (OSSys) picture not here: width and height attributes give its ratio */
+ } box_flags;
+ 
+ 
+@@ -468,6 +469,16 @@
+ 	 */
+ 	float img_density;
+ 
++	/**
++	 * (OSSys) The size the width and height attributes of an img give
++	 * (both set with HINT_DIM): until the picture arrives the box has
++	 * their ratio, as browsers' aspect-ratio: auto w / h. img_fit says
++	 * how the last layout used it: 1 height from width, 2 width from
++	 * height, 3 both from the attributes' own size.
++	 */
++	int img_hw, img_hh;
++	unsigned char img_fit;
++
+ 
+ 	/**
+ 	 * Object in this box (usually an image), or NULL if none.
+@@ -492,6 +503,8 @@
+  * (OSSys) A size of an img element's picture as the page sees it: the
+  * content's own divided by the density of the srcset candidate chosen.
+  */
++bool layout_hint_holds(struct box *box, struct hlcache_handle *object);
++
+ #define BOX_IMG_SIZE(box, v) ((box)->img_density > 0 ? \
+ 		(int) ((v) / (box)->img_density + 0.5f) : (v))
+ 
+diff -ruN a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -160,6 +160,8 @@
+ 	box->background = NULL;
+ 	box->mask = NULL;
+ 	box->img_density = 0;
++	box->img_hw = box->img_hh = 0;
++	box->img_fit = 0;
+ 	box->object = NULL;
+ 	box->object_params = NULL;
+ 	box->iframe = NULL;
+diff -ruN a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1223,6 +1223,7 @@
+ 	css_fixed value = 0;
+ 	css_unit wunit = CSS_UNIT_PX;
+ 	css_unit hunit = CSS_UNIT_PX;
++	int hint_w = 0, hint_h = 0;
+ 
+ 	if (box->style && ns_computed_display(box->style,
+ 			box_is_root(n)) == CSS_DISPLAY_NONE)
+@@ -1256,7 +1257,8 @@
+ 	{
+ 		float density = 1;
+ 		bool responsive;
+-		url = ossys_img_url(content, n, &density, &responsive);
++		url = ossys_img_url_ratio(content, n, &density, &responsive,
++				&hint_w, &hint_h);
+ 		if (url == NULL)
+ 			return true;
+ 		box->img_density = density != 1 ? density : 0;
+@@ -1277,6 +1279,13 @@
+ 		/* We know the dimensions the image will be shown at
+ 		 * before it's fetched. */
+ 		box->flags |= REPLACE_DIM;
++	} else if (hint_w > 0 && hint_h > 0 && box->object == NULL &&
++			(wtype == CSS_WIDTH_SET || htype == CSS_HEIGHT_SET)) {
++		/* (OSSys) The width and height attributes give the ratio:
++		 * the box has it until the picture, and its own, arrive. */
++		box->flags |= REPLACE_DIM | HINT_DIM;
++		box->img_hw = hint_w;
++		box->img_hh = hint_h;
+ 	}
+ 
+ 	return ok;
+diff -ruN a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -226,6 +226,89 @@
+ 	}
+ }
+ 
++/**
++ * (OSSys) Dimensions of a box whose picture has not arrived, from the ratio
++ * of its width and height attributes (a browser's aspect-ratio: auto w / h):
++ * the same rules as layout_get_object_dimensions, with the attributes in
++ * place of the picture's own size. Sets box->img_fit (see box.h).
++ */
++static void layout_hint_dimensions(struct box *box,
++		int *width, int *height,
++		int min_width, int max_width,
++		int min_height, int max_height)
++{
++	int iw = box->img_hw, ih = box->img_hh;
++	bool scaled = false;
++
++	if (*width == AUTO && *height == AUTO) {
++		box->img_fit = 3;
++		*width = iw;
++		*height = ih;
++		if (min_width > 0 && min_width > *width) {
++			*width = min_width;
++			scaled = true;
++		}
++		if (max_width >= 0 && max_width < *width) {
++			*width = max_width;
++			scaled = true;
++		}
++		if (scaled)
++			*height = (*width * ih) / iw;
++		scaled = false;
++		if (min_height > 0 && min_height > *height) {
++			*height = min_height;
++			scaled = true;
++		}
++		if (max_height >= 0 && max_height < *height) {
++			*height = max_height;
++			scaled = true;
++		}
++		if (scaled)
++			*width = (*height * iw) / ih;
++	} else if (*width == AUTO) {
++		box->img_fit = 2;
++		*width = (*height * iw) / ih;
++		if (min_width > 0 && min_width > *width)
++			*width = min_width;
++		if (max_width >= 0 && max_width < *width)
++			*width = max_width;
++	} else if (*height == AUTO) {
++		box->img_fit = 1;
++		if (min_width > 0 && min_width > *width)
++			*width = min_width;
++		if (max_width >= 0 && max_width < *width)
++			*width = max_width;
++		*height = (*width * ih) / iw;
++	} else {
++		box->img_fit = 0;
++	}
++}
++
++/**
++ * (OSSys) Whether a picture that has arrived fills the box laid out for it
++ * from its attributes' ratio exactly (so that nothing need be laid out
++ * again), by the rules of layout_get_object_dimensions.
++ */
++bool layout_hint_holds(struct box *box, struct hlcache_handle *object)
++{
++	int iw, ih;
++
++	if (box->img_fit == 0 || box->img_hw <= 0 || content_can_reformat(object))
++		return false;
++	iw = BOX_IMG_SIZE(box, content_get_width(object));
++	ih = BOX_IMG_SIZE(box, content_get_height(object));
++	if (iw <= 0 || ih <= 0)
++		return false;
++	switch (box->img_fit) {
++	case 1:
++		return (box->width * ih) / iw == box->height;
++	case 2:
++		return (box->height * iw) / ih == box->width;
++	default:
++		return iw == box->width && ih == box->height;
++	}
++}
++
+ 
+ /**
+  * Calculate the text-indent length.
+@@ -731,6 +814,13 @@
+ 						&width, &temp_height,
+ 						INT_MIN, INT_MAX,
+ 						INT_MIN, INT_MAX);
++			} else if (b->flags & HINT_DIM) {
++				int temp_height = height;
++				unsigned char fit = b->img_fit;
++				layout_hint_dimensions(b, &width, &temp_height,
++						INT_MIN, INT_MAX,
++						INT_MIN, INT_MAX);
++				b->img_fit = fit;
+ 			}
+ 
+ 			fixed = frac = 0;
+@@ -1564,6 +1654,10 @@
+ 		/* block-level replaced element, see 10.3.4 and 10.6.2 */
+ 		layout_get_object_dimensions(box, &width, &height,
+ 				min_width, max_width, min_height, max_height);
++	} else if (box->flags & HINT_DIM) {
++		/* (OSSys) its picture not here: the attributes' ratio */
++		layout_hint_dimensions(box, &width, &height,
++				min_width, max_width, min_height, max_height);
+ 	}
+ 
+ 	box->width = layout_solve_width(box, available_width, width, lm, rm,
+@@ -2550,6 +2644,10 @@
+ 		 * See 10.3.6 and 10.6.2 */
+ 		layout_get_object_dimensions(box, &width, &height,
+ 				min_width, max_width, min_height, max_height);
++	} else if (box->flags & HINT_DIM) {
++		/* (OSSys) its picture not here: the attributes' ratio */
++		layout_hint_dimensions(box, &width, &height,
++				min_width, max_width, min_height, max_height);
+ 	} else if (box->gadget && (box->gadget->type == GADGET_TEXTBOX ||
+ 			box->gadget->type == GADGET_PASSWORD ||
+ 			box->gadget->type == GADGET_FILE ||
+@@ -3110,6 +3208,11 @@
+ 			layout_get_object_dimensions(b, &b->width, &b->height,
+ 					min_width, max_width,
+ 					min_height, max_height);
++		} else if (b->flags & HINT_DIM) {
++			/* (OSSys) its picture not here: the attributes' ratio */
++			layout_hint_dimensions(b, &b->width, &b->height,
++					min_width, max_width,
++					min_height, max_height);
+ 		} else if (b->flags & IFRAME) {
+ 			/* TODO: should we look at the content dimensions? */
+ 			if (b->width == AUTO)
+@@ -4783,6 +4886,12 @@
+ 			margin, padding, border);
+ 	box->float_container = NULL;
+ 
++	if (box->flags & HINT_DIM) {
++		/* (OSSys) its picture not here: the attributes' ratio */
++		layout_hint_dimensions(box, &width, &height,
++				min_width, max_width, 0, -1);
++	}
++
+ 	/* 10.3.7 */
+ 	NSLOG(layout, DEBUG,
+ 	      "%i + %i + %i + %i + %i + %i + %i + %i + %i = %i",
+@@ -5613,6 +5722,7 @@
+ 					&content->base)));
+ 
+ 	content->layout_gen++;
++	content->objects_dirty = false;
+ 
+ 	layout_minmax_block(doc, font_func, content);
+ 
+diff -ruN a/content/handlers/html/object.c b/content/handlers/html/object.c
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -105,7 +105,7 @@
+  * Update a box whose content has completed rendering.
+  */
+ 
+-static void
++static bool
+ html_object_done(struct box *box,
+ 		 hlcache_handle *object,
+ 		 bool background,
+@@ -115,15 +115,24 @@
+ 
+ 	if (mask) {
+ 		box->mask = object;
+-		return;
++		return false;
+ 	}
+ 	if (background) {
+ 		box->background = object;
+-		return;
++		return false;
+ 	}
+ 
+ 	box->object = object;
+ 
++	/* (OSSys) A box laid out from its attributes' ratio, and now the
++	 * picture, of the size it was given: only the box is drawn again. */
++	if (box->flags & HINT_DIM) {
++		bool held = layout_hint_holds(box, object);
++		box->flags &= ~(HINT_DIM | REPLACE_DIM);
++		if (held)
++			return true;
++	}
++
+ 	/* Normalise the box type, now it has been replaced. */
+ 	switch (box->type) {
+ 	case BOX_TABLE:
+@@ -145,6 +154,7 @@
+ 			box->next = box->next->next;
+ 		}
+ 	}
++	return false;
+ }
+ 
+ 
+@@ -174,6 +184,22 @@
+ 
+ 
+ /**
++ * (OSSys) A reformat that the time since the last one put off, for objects
++ * that came meanwhile.
++ */
++static void html_objects_reflow(void *p)
++{
++	html_content *c = p;
++
++	c->objects_reflow_pending = false;
++	if (c->objects_dirty && c->layout != NULL &&
++			(c->base.status == CONTENT_STATUS_READY ||
++			 c->base.status == CONTENT_STATUS_DONE))
++		content__reformat(&c->base, false, c->base.available_width,
++				c->base.available_height);
++}
++
++/**
+  * Callback for hlcache_handle_retrieve() for objects with a box.
+  */
+ static nserror
+@@ -185,8 +211,11 @@
+ 	html_content *c = (html_content *) o->parent;
+ 	int x, y;
+ 	struct box *box;
++	bool held = false;
++	unsigned int flags0;
+ 
+ 	box = o->box;
++	flags0 = box != NULL ? box->flags : 0;
+ 
+ 	/* (OSSys: an img element hears load or error once its object has
+ 	 * settled, whoever asks; image_load.c) */
+@@ -229,10 +258,10 @@
+ 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
+ 		o->finished = true;
+ 
+-		html_object_done(box, object, o->background, o->mask);
++		held = html_object_done(box, object, o->background, o->mask);
+ 
+ 		if (c->base.status != CONTENT_STATUS_LOADING &&
+-				box->flags & REPLACE_DIM) {
++				(held || box->flags & REPLACE_DIM)) {
+ 			union content_msg_data data;
+ 
+ 			if (c->had_initial_layout == false) {
+@@ -528,18 +557,28 @@
+ 		break;
+ 	}
+ 
++	/* (OSSys: a picture of the size its box was laid out for changes
++	 * nothing but the box's pixels) */
++	if (!held && !(box != NULL && !o->background && !o->mask &&
++			(flags0 & REPLACE_DIM) && (!(flags0 & HINT_DIM) ||
++			event->type != CONTENT_MSG_DONE)))
++		c->objects_dirty = true;
++
+ 	if (c->base.status == CONTENT_STATUS_READY &&
+ 	    c->base.active == 0 &&
+ 	    (event->type == CONTENT_MSG_LOADING ||
+ 	     event->type == CONTENT_MSG_DONE ||
+ 	     event->type == CONTENT_MSG_ERROR)) {
+ 		/* all objects have arrived */
+-		content__reformat(&c->base, false, c->base.available_width,
+-				c->base.available_height);
++		if (c->objects_dirty)
++			content__reformat(&c->base, false,
++					c->base.available_width,
++					c->base.available_height);
+ 		content_set_done(&c->base);
+ 	} else if (nsoption_bool(incremental_reflow) &&
+ 		   event->type == CONTENT_MSG_DONE &&
+ 		   box != NULL &&
++		   !held &&
+ 		   !(box->flags & REPLACE_DIM) &&
+ 		   (c->base.status == CONTENT_STATUS_READY ||
+ 		    c->base.status == CONTENT_STATUS_DONE)) {
+@@ -561,6 +600,13 @@
+ 					  false,
+ 					  c->base.available_width,
+ 					  c->base.available_height);
++		} else if (!c->objects_reflow_pending) {
++			/* (OSSys) later, when it is time: nothing else may
++			 * come to ask, now that pictures of the size their
++			 * boxes had do not) */
++			c->objects_reflow_pending = true;
++			guit->misc->schedule((int) (c->base.reformat_time -
++					ms_now) + 1, html_objects_reflow, c);
+ 		}
+ 	}
+ 
+@@ -741,6 +787,8 @@
+ /* exported interface documented in html/object.h */
+ nserror html_object_free_objects(html_content *html)
+ {
++	guit->misc->schedule(-1, html_objects_reflow, html);
++	html->objects_reflow_pending = false;
+ 	while (html->object_list != NULL) {
+ 		struct content_html_object *victim = html->object_list;
+ 
+diff -ruN a/content/handlers/html/private.h b/content/handlers/html/private.h
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -267,6 +267,12 @@
+ 	 * (html/restyle.c), or NULL */
+ 	struct html_restyle *restyle;
+ 
++	/** (OSSys) An object has come, or failed, since the last layout, in
++	 * a way that may change it (not a picture of the size its box was
++	 * laid out for). */
++	bool objects_dirty;
++	/** (OSSys) A reformat for them is scheduled (object.c). */
++	bool objects_reflow_pending;
+ } html_content;
+ 
+ /**

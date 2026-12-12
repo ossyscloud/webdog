@@ -3260,6 +3260,10 @@ static duk_ret_t n_state(duk_context *ctx)
 		if (n == NULL || !dukky_push_node(ctx, n)) duk_push_null(ctx);
 		return 1;
 	}
+	if (strcmp(what, "layouts") == 0) {	/* (the layouts done: for the tests) */
+		duk_push_uint(ctx, c->layout_gen);
+		return 1;
+	}
 	if (strcmp(what, "counts") == 0) {
 		unsigned r = 0, pa = 0, w = 0;
 		html_restyle_counts(c, &r, &pa, &w);

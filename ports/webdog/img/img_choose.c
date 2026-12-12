@@ -736,7 +736,7 @@ static char *choose(const char *srcset, const char *sizes, const struct mctx *m,
 
 /* --- the element's attributes ---------------------------------------------------------- */
 
-static dom_string *a_srcset, *a_sizes, *a_media, *a_type, *a_src;
+static dom_string *a_srcset, *a_sizes, *a_media, *a_type, *a_src, *a_width, *a_height;
 
 static bool have_names(void)
 {
@@ -746,7 +746,9 @@ static bool have_names(void)
 		dom_string_create((const uint8_t *) "sizes", 5, &a_sizes) == DOM_NO_ERR &&
 		dom_string_create((const uint8_t *) "media", 5, &a_media) == DOM_NO_ERR &&
 		dom_string_create((const uint8_t *) "type", 4, &a_type) == DOM_NO_ERR &&
-		dom_string_create((const uint8_t *) "src", 3, &a_src) == DOM_NO_ERR;
+		dom_string_create((const uint8_t *) "src", 3, &a_src) == DOM_NO_ERR &&
+		dom_string_create((const uint8_t *) "width", 5, &a_width) == DOM_NO_ERR &&
+		dom_string_create((const uint8_t *) "height", 6, &a_height) == DOM_NO_ERR;
 }
 
 /* A copy of an attribute's value, or NULL if it has none. */
@@ -796,10 +798,27 @@ static bool type_ok(const char *t)
 	return false;
 }
 
+/* A width or height attribute as a size for the ratio the attributes map to:
+ * a non-negative number, a unit after it ignored; 0 if it is not one, or
+ * a percentage (which gives no ratio). */
+static int size_attr(dom_node *n, dom_string *name)
+{
+	char *v = get(n, name), *e;
+	double d;
+	int r = 0;
+	if (v == NULL)
+		return 0;
+	d = strtod(v, &e);
+	if (e != v && d > 0 && d < 1e6 && *e != '%' && v[0] != '+' && v[0] != '-')
+		r = (int) (d + 0.5);
+	free(v);
+	return r;
+}
+
 /* The raw address chosen from the picture's sources before the img, or
  * NULL if none suits; *density is set when one does. */
 static char *from_picture(dom_node *img, dom_node *picture, const struct mctx *m,
-		float *density)
+		float *density, int *sw, int *sh)
 {
 	dom_node *child = NULL, *next;
 	char *url = NULL;
@@ -819,6 +838,10 @@ static char *from_picture(dom_node *img, dom_node *picture, const struct mctx *m
 					char *sizes = get(child, a_sizes);
 					url = choose(srcset, sizes, m, density);
 					free(sizes);
+					if (url != NULL) {
+						*sw = size_attr(child, a_width);
+						*sh = size_attr(child, a_height);
+					}
 				}
 				free(srcset);
 			}
@@ -833,10 +856,11 @@ static char *from_picture(dom_node *img, dom_node *picture, const struct mctx *m
 	return url;
 }
 
-struct nsurl *ossys_img_url(struct html_content *c, struct dom_node *img,
-		float *density, bool *responsive)
+struct nsurl *ossys_img_url_ratio(struct html_content *c, struct dom_node *img,
+		float *density, bool *responsive, int *hw, int *hh)
 {
 	char *raw = NULL, *srcset;
+	int sw = 0, sh = 0;
 	dom_node *parent = NULL;
 	dom_string *ds = NULL;
 	struct nsurl *url = NULL;
@@ -845,6 +869,7 @@ struct nsurl *ossys_img_url(struct html_content *c, struct dom_node *img,
 
 	*density = 1;
 	*responsive = false;
+	*hw = *hh = 0;
 	if (!have_names())
 		return NULL;
 	srcset = get(img, a_srcset);
@@ -859,7 +884,7 @@ struct nsurl *ossys_img_url(struct html_content *c, struct dom_node *img,
 		*responsive = true;
 		mctx_of(c, &m);
 		if (picture)
-			raw = from_picture(img, parent, &m, density);
+			raw = from_picture(img, parent, &m, density, &sw, &sh);
 		if (raw == NULL && srcset != NULL) {
 			char *sizes = get(img, a_sizes);
 			raw = choose(srcset, sizes, &m, density);
@@ -869,6 +894,15 @@ struct nsurl *ossys_img_url(struct html_content *c, struct dom_node *img,
 	if (parent != NULL)
 		dom_node_unref(parent);
 	free(srcset);
+	/* the ratio the attributes give: the chosen source's, else the img's */
+	if (sw <= 0 || sh <= 0) {
+		sw = size_attr(img, a_width);
+		sh = size_attr(img, a_height);
+	}
+	if (sw > 0 && sh > 0) {
+		*hw = sw;
+		*hh = sh;
+	}
 	if (raw == NULL) {
 		*density = 1;
 		raw = get(img, a_src);
@@ -881,6 +915,13 @@ struct nsurl *ossys_img_url(struct html_content *c, struct dom_node *img,
 	}
 	free(raw);
 	return url;
+}
+
+struct nsurl *ossys_img_url(struct html_content *c, struct dom_node *img,
+		float *density, bool *responsive)
+{
+	int hw, hh;
+	return ossys_img_url_ratio(c, img, density, responsive, &hw, &hh);
 }
 
 bool ossys_img_source_changed(struct html_content *c, struct dom_node *node)

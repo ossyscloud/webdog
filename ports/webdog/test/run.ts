@@ -290,7 +290,9 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
     const c = parseInt(img[1]!, 16), iw = Number(url.searchParams.get("w") ?? 80), ih = Number(url.searchParams.get("h") ?? 40);
     const pixels = new Uint8Array(iw * ih * 4);
     for (let i = 0; i < pixels.length; i += 4) { pixels[i] = c >> 16; pixels[i + 1] = (c >> 8) & 0xff; pixels[i + 2] = c & 0xff; pixels[i + 3] = 255; }
-    res.writeHead(200, { "content-type": "image/png" }); res.end(png({ pixels, width: iw, height: ih }));
+    // (?delay=ms holds a picture back: objects.html's pictures that arrive after the layout)
+    setTimeout(() => { res.writeHead(200, { "content-type": "image/png" }); res.end(png({ pixels, width: iw, height: ih })); },
+      Number(url.searchParams.get("delay") ?? 0));
     return;
   }
   if (url.pathname.startsWith("/font/")) {
@@ -369,7 +371,7 @@ const results: Results = {};
 const framesSeen: { a?: Map<number, number>; b?: Map<number, number> } = {};
 const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]

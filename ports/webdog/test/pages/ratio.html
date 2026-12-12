@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html><head><title>Pictures take their space</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+.col { width: 200px; }
+.fluid { max-width: 100%; height: auto; }
+.full { width: 100%; height: auto; }
+.flex { display: flex; width: 300px; }
+.grid { display: grid; grid-template-columns: 100px; }
+.cnt { vertical-align: top; }
+</style></head>
+<body>
+<!-- the width and height attributes give a picture its ratio before it arrives (aspect-ratio: auto w / h); the picture's own ratio replaces it -->
+<div class="col">
+<img id="a" class="fluid" width="80" height="40" src="/img/2080f0.png?delay=800">
+<br><img id="b" class="full" width="80" height="40" src="/img/f08020.png?w=80&h=80&delay=800">
+<br><img id="c" class="fluid" width="300" height="150" style="display: block; max-width: 50px" src="/img/20c060.png?w=300&h=150&delay=800">
+<br><img id="d" class="fluid" width="80" src="/img/c020c0.png?delay=800">
+<br><img id="e" class="full" width="100" height="50" src="/img/nothing.png">
+<br><picture><source type="image/png" srcset="/img/808000.png?w=100&h=100&delay=800" width="100" height="100"><img id="f" class="full" width="100" height="50" src="/img/30d0d0.png?delay=800"></picture>
+<br><img id="g" class="fluid" width="80" height="40" style="width: 50px; height: auto; float: left" src="/img/2080f0.png?delay=800">
+<div style="clear: both"></div>
+</div>
+<div class="flex"><img id="h" class="fluid" width="100" height="50" src="/img/e04040.png?delay=800"></div>
+<div class="grid"><img id="i" class="full" width="100" height="50" src="/img/40e040.png?delay=800"></div>
+<div id="many"></div>
+<script>
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+function want(id, w, h) { var b = r(id); return (Math.abs(b.width - w) <= 1 && Math.abs(b.height - h) <= 1) || b.width + " by " + b.height; }
+var layouts = function () { return window.__ossysLayoutCount ? __ossysLayoutCount() : -1; };
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    // (the pictures are held back: only the attributes are known)
+    T("ratio.early-width-100", function () { return want("a", 80, 40); });
+    T("ratio.early-width-percent", function () { return want("b", 200, 100); });
+    T("ratio.early-max-width", function () { return want("c", 50, 25); });
+    T("ratio.early-failing", function () { return want("e", 200, 100); });
+    T("ratio.early-source-size", function () { return want("f", 200, 200); });
+    T("ratio.early-float", function () { return want("g", 50, 25); });
+    T("ratio.early-flex", function () { return want("h", 100, 50); });
+    T("ratio.early-grid", function () { return want("i", 100, 50); });
+    var tries = 0;
+    (function arrived() {
+      if (want("d", 80, 40) !== true && ++tries < 100) { setTimeout(arrived, 100); return; }
+      setTimeout(function () {
+        T("ratio.arrived-same", function () { return want("a", 80, 40); });
+        T("ratio.arrived-own-ratio", function () { return want("b", 200, 200); });
+        T("ratio.arrived-max-width", function () { return want("c", 50, 25); });
+        T("ratio.arrived-width-only", function () { return want("d", 80, 40); });
+        T("ratio.failing-keeps-box", function () { return want("e", 200, 100); });
+        T("ratio.arrived-source-size", function () { return want("f", 200, 200); });
+        T("ratio.arrived-float", function () { return want("g", 50, 25); });
+        T("ratio.arrived-flex", function () { return want("h", 100, 50); });
+        T("ratio.arrived-grid", function () { return want("i", 100, 50); });
+        many();
+      }, 300);
+    })();
+  }, 50);
+});
+// (forty more are put in: pictures of the size their boxes had lay nothing out again)
+function many() {
+  var h = "";
+  for (var n = 0; n < 40; n++)
+    h += '<img class="cnt" width="80" height="40" style="max-width: 100%; height: auto" src="/img/' + (1056816 + n * 65793).toString(16) + '.png?delay=' + (300 + n * 5) + '">';
+  document.getElementById("many").innerHTML = h;
+  setTimeout(function () {
+    r("many");
+    var l0 = layouts(), im = document.getElementById("many").getElementsByTagName("img"), tries = 0;
+    (function poll() {
+      var done = 0;
+      for (var k = 0; k < im.length; k++) if (im[k].complete && im[k].naturalWidth === 80) done++;
+      if (done < 40 && ++tries < 100) { setTimeout(poll, 100); return; }
+      var l1 = layouts();
+      T("ratio.many-arrived", function () { return done === 40 || done; });
+      T("ratio.many-no-layout", function () { return l0 < 0 || l1 === l0 || "layouts " + l0 + " to " + l1; });
+    })();
+  }, 100);
+}
+</script>
+</body></html>

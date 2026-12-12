@@ -944,3 +944,23 @@ workers.atomics-wait
 workers.import-scripts
 workers.scope
 workers.timers
+# Pictures take their space (ratio.html; 12 Dec 2026): width and height attributes give a ratio before the picture arrives, and the picture's own replaces it.
+ratio.early-width-100
+ratio.early-width-percent
+ratio.early-max-width
+ratio.early-failing
+ratio.early-source-size
+ratio.early-float
+ratio.early-flex
+ratio.early-grid
+ratio.many-arrived
+ratio.many-no-layout
+ratio.arrived-same
+ratio.arrived-own-ratio
+ratio.arrived-max-width
+ratio.arrived-width-only
+ratio.failing-keeps-box
+ratio.arrived-source-size
+ratio.arrived-float
+ratio.arrived-flex
+ratio.arrived-grid
