@@ -355,7 +355,7 @@ function resultsIn(out: string): Results {
 const results: Results = {};
 const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["layers.html", []] /* (layers) */] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -374,6 +374,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "urlbar.html" ? ["urlbar.selected-drawn", "urlbar.selection-replaced"]
     : page === "webfonts.html" ? ["webfonts.block-hidden", "webfonts.block-shown"]
     : page === "transforms.html" ? ["transform.drawn-moved", "transform.drawn-scaled", "transform.drawn-rotated", "transform.drawn-rotated-shape", "transform.drawn-nested"]
+    : page === "layers.html" ? ["layers.backdrop-drawn", "layers.modal-drawn"] // (layers)
     : page === "paint.html" ? ["paint.round", "paint.corner", "paint.shadow", "paint.inset", "paint.blur", "paint.grayscale", "paint.clip-circle", "paint.mask-gradient", "paint.clip-polygon", "paint.object-position", "paint.group-opacity", "paint.z-index"] // (paint)
     : page === "anim.html" ? ["anim.opacity-drawn", "anim.opacity-zero-hidden", "anim.moved-drawn"]
     : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped"]
@@ -388,6 +389,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     if (page === "urlbar.html") await addressBar(id, out);
     if (page === "anim.html") await motion(id, out);
     if (page === "state.html") await stateInput(id, out);
+    if (page === "layers.html") await layersInput(id, out); // (layers)
     while (performance.now() - t1 < 20_000) {
       const got = resultsIn(out());
       // (webfonts.html: while its block font is coming, its red text is not drawn)
@@ -482,6 +484,14 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       results["transform.drawn-rotated"] = { ok: Math.abs(c(0x20b040) - 3600) < 300, info: `${c(0x20b040)} green pixels` };
       results["transform.drawn-nested"] = { ok: Math.abs(c(0xb0b0f0) - 1000) < 40, info: `${c(0xb0b0f0)} pixels of the box moved inside a moved box` };
       results["transform.drawn-rotated-shape"] = { ok: pixel(130, 30 + 300 + 50 - 38) === 0x20b040 && pixel(130 - 28, 30 + 300 + 50 - 28) === 0xffffff, info: `${pixel(130, 342).toString(16)} near the top corner, ${pixel(102, 352).toString(16)} where its own corner was` };
+    } else if (page === "layers.html") {
+      // (layers: white under the user agent's rgba(0, 0, 0, 0.1) is 0xe6e6e6, #high's red 0xb40000; the dialog over both.)
+      await sleep(500);
+      const sf = surface(id);
+      const pixel = (x: number, y: number) => { if (!sf) return -1; const i = ((y + 30) * sf.width + x) * 4; return (sf.pixels[i]! << 16) | (sf.pixels[i + 1]! << 8) | sf.pixels[i + 2]!; };
+      const near = (v: number, w: number) => [16, 8, 0].every((b) => Math.abs(((v >> b) & 255) - ((w >> b) & 255)) <= 3);
+      results["layers.backdrop-drawn"] = { ok: near(pixel(700, 300), 0xe6e6e6) && near(pixel(500, 90), 0xb40000), info: `${pixel(700, 300).toString(16)} on white, ${pixel(500, 90).toString(16)} on red` };
+      results["layers.modal-drawn"] = { ok: pixel(670, 470) === 0x28a028, info: `${pixel(670, 470).toString(16)} in the dialog` };
     } else if (page === "paint.html") {
       // (paint: the drawing layer's CSS, each box its own colour; see the page.)
       await sleep(1000);
@@ -1086,6 +1096,23 @@ async function stateInput(id: number, out: () => string): Promise<void> {
   await key("Escape", "Escape");
   await click(420, 210);
   await key("Tab", "Tab", 800);
+}
+
+/** (layers) layers.html: a click outside its modal dialog, three Tabs, then the backdrop and the dialog by pixels. */
+async function layersInput(id: number, out: () => string): Promise<void> {
+  const t0 = performance.now();
+  while (!out().includes("RESULT layers.ready") && performance.now() - t0 < 20_000) await sleep(100);
+  await sleep(300);
+  const act = async (kind: string, more: Record<string, unknown> = {}, wait = 120) => {
+    s.host.user({ type: "input", id, kind, x: 0, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", ...more } as never);
+    await sleep(wait);
+  };
+  await act("focus-in");
+  await act("pointer-move", { x: 430, y: 90 });
+  await act("pointer-down", { x: 430, y: 90, button: 1, buttons: 1, clicks: 1 });
+  await act("pointer-up", { x: 430, y: 90, button: 1 }, 600);
+  for (let i = 0; i < 3; i++) { await act("key-down", { code: "Tab", key: "Tab" }); await act("key-up", { code: "Tab", key: "Tab" }, 400); }
+  await act("pointer-move", { x: 900, y: 600 }, 800);
 }
 
 /** --pointer /statemove.html[?hover]...: what the pointer moving over a long page costs (it sweeps up and down

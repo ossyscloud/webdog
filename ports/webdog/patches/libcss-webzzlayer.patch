@@ -1,0 +1,91 @@
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -26,8 +26,9 @@
+ 	CSS_PSEUDO_ELEMENT_FIRST_LETTER = 2,
+ 	CSS_PSEUDO_ELEMENT_BEFORE       = 3,
+ 	CSS_PSEUDO_ELEMENT_AFTER        = 4,
++	CSS_PSEUDO_ELEMENT_BACKDROP     = 5,	/**< (OSSys) ::backdrop */
+ 
+-	CSS_PSEUDO_ELEMENT_COUNT	= 5	/**< Number of pseudo elements */
++	CSS_PSEUDO_ELEMENT_COUNT	= 6	/**< Number of pseudo elements */
+ } css_pseudo_element;
+ 
+ /**
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -1664,7 +1664,8 @@
+ 		{ FIRST_LINE, CSS_SELECTOR_PSEUDO_ELEMENT },
+ 		{ FIRST_LETTER, CSS_SELECTOR_PSEUDO_ELEMENT },
+ 		{ BEFORE, CSS_SELECTOR_PSEUDO_ELEMENT },
+-		{ AFTER, CSS_SELECTOR_PSEUDO_ELEMENT }
++		{ AFTER, CSS_SELECTOR_PSEUDO_ELEMENT },
++		{ BACKDROP, CSS_SELECTOR_PSEUDO_ELEMENT }
+ 	};
+ 	css_selector_detail_value detail_value;
+ 	css_selector_detail_value_type value_type =
+--- a/src/parse/propstrings.c
++++ b/src/parse/propstrings.c
+@@ -90,6 +90,7 @@
+ 	SMAP("first-letter"),
+ 	SMAP("before"),
+ 	SMAP("after"),
++	SMAP("backdrop"),
+ 
+ 	SMAP("align-content"),
+ 	SMAP("align-items"),
+--- a/src/parse/propstrings.h
++++ b/src/parse/propstrings.h
+@@ -34,7 +34,7 @@
+ 	DEFINED, IS, WHERE, HAS, SCOPE,
+ 
+ 	/* Pseudo elements */
+-	FIRST_LINE, FIRST_LETTER, BEFORE, AFTER,
++	FIRST_LINE, FIRST_LETTER, BEFORE, AFTER, BACKDROP,
+ 
+ 	/* Properties */
+ 	FIRST_PROP,
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -2878,6 +2878,8 @@
+ 			*pseudo_element = CSS_PSEUDO_ELEMENT_BEFORE;
+ 		} else if (detail->qname.name == ctx->str.after) {
+ 			*pseudo_element = CSS_PSEUDO_ELEMENT_AFTER;
++		} else if (detail->qname.name == ctx->str.backdrop) {
++			*pseudo_element = CSS_PSEUDO_ELEMENT_BACKDROP;
+ 		} else
+ 			*match = false;
+ 		break;
+--- a/src/select/strings.c
++++ b/src/select/strings.c
+@@ -194,6 +194,12 @@
+ 		return css_error_from_lwc_error(error);
+ 
+ 	error = lwc_intern_string(
++			"backdrop", SLEN("backdrop"),
++			&str->backdrop);
++	if (error != lwc_error_ok)
++		return css_error_from_lwc_error(error);
++
++	error = lwc_intern_string(
+ 			"width", SLEN("width"),
+ 			&str->width);
+ 	if (error != lwc_error_ok)
+@@ -282,6 +288,8 @@
+ 		lwc_string_unref(str->before);
+ 	if (str->after != NULL)
+ 		lwc_string_unref(str->after);
++	if (str->backdrop != NULL)
++		lwc_string_unref(str->backdrop);
+ 
+ 	if (str->width != NULL)
+ 		lwc_string_unref(str->width);
+--- a/src/select/strings.h
++++ b/src/select/strings.h
+@@ -42,6 +42,7 @@
+ 	lwc_string *first_letter;
+ 	lwc_string *before;
+ 	lwc_string *after;
++	lwc_string *backdrop;	/* (OSSys) */
+ 
+ 	lwc_string *width;
+ 	lwc_string *height;

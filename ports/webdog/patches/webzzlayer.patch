@@ -1,0 +1,364 @@
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -41,6 +41,7 @@
+ struct dom_node;
+ struct dom_string;
+ struct rect;
++struct html_layer;
+ 
+ #define UNKNOWN_WIDTH INT_MAX
+ #define UNKNOWN_MAX_WIDTH INT_MAX
+@@ -292,6 +293,19 @@
+ 	unsigned int sticky_gen;
+ 
+ 	/**
++	 * (OSSys) Its place in the painting order (html_layer.c), as found
++	 * for the document's layer_gen: what it is (layer, layer_z, found
++	 * from layer_style), the stacking context's members if it makes one,
++	 * and in the top layer where it is in the viewport.
++	 */
++	unsigned int layer_gen;
++	uint8_t layer;
++	int32_t layer_z;
++	const css_computed_style *layer_style;
++	struct html_layer *layers;
++	int layer_top_x, layer_top_y;
++
++	/**
+ 	 * Width of content box (excluding padding etc.).
+ 	 */
+ 	int width;
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -116,6 +116,12 @@
+ 	box->x = box->y = 0;
+ 	box->sticky_base_x = box->sticky_base_y = 0;
+ 	box->sticky_gen = 0;
++	box->layer_gen = 0;
++	box->layer = 0;
++	box->layer_z = 0;
++	box->layer_style = NULL;
++	box->layers = NULL;
++	box->layer_top_x = box->layer_top_y = INT_MIN;
+ 	box->width = UNKNOWN_WIDTH;
+ 	box->height = 0;
+ 	box->descendant_x0 = box->descendant_y0 = 0;
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -70,6 +70,7 @@
+ #include "html/box.h"
+ #include "html/box_construct.h"
+ #include "html/box_inspect.h"
++#include "html/html_layer.h"
+ #include "html/form_internal.h"
+ #include "html/imagemap.h"
+ #include "html/layout.h"
+@@ -1781,7 +1782,7 @@
+ 	struct box *next;
+ 	int box_x = 0, box_y = 0;
+ 
+-	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
++	while ((next = html_layer_box_at(html, box, x, y,
+ 			&box_x, &box_y)) != NULL) {
+ 		box = next;
+ 
+@@ -1862,7 +1863,7 @@
+ 
+ 	/* TODO: invert order; visit deepest box first */
+ 
+-	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
++	while ((next = html_layer_box_at(html, box, x, y,
+ 			&box_x, &box_y)) != NULL) {
+ 		box = next;
+ 
+@@ -2011,7 +2012,7 @@
+ 	int box_x = 0, box_y = 0;
+ 
+ 	/* Scan box tree for boxes that can handle drop */
+-	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
++	while ((next = html_layer_box_at(html, box, x, y,
+ 			&box_x, &box_y)) != NULL) {
+ 		box = next;
+ 
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -54,6 +54,7 @@
+ #include "html/box.h"
+ #include "html/box_textarea.h"
+ #include "html/box_inspect.h"
++#include "html/html_layer.h"
+ #include "html/font.h"
+ #include "html/form_internal.h"
+ #include "html/private.h"
+@@ -807,7 +808,7 @@
+ 
+ 	next_box:
+ 		/* iterate to next box */
+-		box = box_at_point(&html->unit_len_ctx, box, x, y, &box_x, &box_y);
++		box = html_layer_box_at(html, box, x, y, &box_x, &box_y);
+ 	} while (box != NULL);
+ 
+ 	/* use of box_x, box_y, or content below this point is probably a
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -71,6 +71,7 @@
+ #include "html/layout_internal.h"
+ #include "html/layout_grid.h"
+ #include "html/table.h"
++#include "html/html_layer.h"
+ 
+ /** Array of per-side access functions for computed style margins. */
+ const css_len_func margin_funcs[4] = {
+@@ -2229,9 +2230,12 @@
+ 	struct box *containing_block = NULL;
+ 	bool updated = false;
+ 
+-	/* Find containing block for percentage heights */
+-	if (box->style != NULL && css_computed_position(box->style) ==
+-			CSS_POSITION_ABSOLUTE) {
++	/* Find containing block for percentage heights (OSSys: a fixed box's
++	 * as an absolute one's, as layout places it) */
++	if (box->style != NULL && (css_computed_position(box->style) ==
++			CSS_POSITION_ABSOLUTE || (container != NULL &&
++			css_computed_position(box->style) ==
++			CSS_POSITION_FIXED))) {
+ 		/* Box is absolutely positioned */
+ 		assert(container);
+ 		containing_block = container;
+@@ -2269,6 +2273,8 @@
+ 					containing_block->height != AUTO &&
+ 					(css_computed_position(box->style) ==
+ 							CSS_POSITION_ABSOLUTE ||
++					css_computed_position(box->style) ==
++							CSS_POSITION_FIXED ||
+ 						htype == CSS_HEIGHT_SET)) {
+ 					/* Box is absolutely positioned or its
+ 					 * containing block has a valid
+@@ -2300,6 +2306,8 @@
+ 					containing_block->height != AUTO &&
+ 					(css_computed_position(box->style) ==
+ 							CSS_POSITION_ABSOLUTE ||
++					css_computed_position(box->style) ==
++							CSS_POSITION_FIXED ||
+ 						htype == CSS_HEIGHT_SET)) {
+ 					/* Box is absolutely positioned or its
+ 					 * containing block has a valid
+@@ -5493,6 +5501,7 @@
+ 	bool ret;
+ 	struct box *doc = content->layout;
+ 	const struct gui_layout_table *font_func = content->font_func;
++	int view_width = width, view_height = height;
+ 
+ 	NSLOG(layout, DEBUG, "Doing layout to %ix%i of %s",
+ 			width, height, nsurl_access(content_get_url(
+@@ -5540,5 +5549,40 @@
+ 
+ 	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc);
+ 
++	/* (OSSys) the painting order found again, the top layer laid out
++	 * against the viewport (html_layer.c) */
++	html_layer_laid_out(content, view_width, view_height);
++
+ 	return ret;
+ }
++
++
++/* (OSSys) exported function documented in html/html_layer.h */
++bool layout_top_layer(html_content *content, struct box *box, int width,
++		int height)
++{
++	struct box cb;
++	uint8_t pos;
++	if (box->style == NULL || content->layout == NULL ||
++			!(box->type == BOX_BLOCK || box->type == BOX_TABLE ||
++			box->type == BOX_INLINE_BLOCK ||
++			box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX))
++		return false;
++	pos = css_computed_position(box->style);
++	if (pos != CSS_POSITION_ABSOLUTE && pos != CSS_POSITION_FIXED)
++		return false;
++	/* (the viewport: a block of its size, with no padding) */
++	cb = *content->layout;
++	cb.type = BOX_BLOCK;
++	cb.parent = cb.children = cb.last = NULL;
++	cb.width = width;
++	cb.height = height;
++	cb.padding[TOP] = cb.padding[RIGHT] = 0;
++	cb.padding[BOTTOM] = cb.padding[LEFT] = 0;
++	if (!layout_absolute(box, &cb, 0, 0, content))
++		return false;
++	layout_position_absolute(box, box, 0, 0, content);
++	layout_position_relative(&content->unit_len_ctx, box, box, 0, 0);
++	layout_calculate_descendant_bboxes(&content->unit_len_ctx, box);
++	return true;
++}
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -14,6 +14,7 @@
+ 	form.c			\
+ 	gradient.c		\
+ 	html_paint.c		\
++	html_layer.c		\
+ 	webfont.c		\
+ 	transform.c		\
+ 	anim.c			\
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -179,6 +179,12 @@
+ 	/** (OSSys) Layouts done: position: sticky boxes keep where the last
+ 	 * one put them by it. */
+ 	unsigned int layout_gen;
++	/** (OSSys) Changes to the painting order (html_layer.c): what boxes
++	 * keep of it is of this generation or found again. */
++	unsigned int layer_gen;
++	/** (OSSys) A box's place in it was seen to change as it was painted:
++	 * layer_gen moves on when the painting is done. */
++	bool layer_stale;
+ 	/** (OSSys) The document has sticky boxes: what is drawn depends on
+ 	 * the scroll, so a scroll redraws the whole window. */
+ 	bool scroll_dependent;
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -68,6 +68,7 @@
+ #include "html/transform.h"
+ #include "netsurf/plot_paint.h"
+ #include "html/html_paint.h"
++#include "html/html_layer.h"
+ #include "desktop/browser_private.h"
+ #include "netsurf/window.h"
+ #include "content/hlcache.h"
+@@ -1241,120 +1242,15 @@
+ 		css_computed_position(b->style) == CSS_POSITION_STICKY;
+ }
+ 
+-/* (OSSys) Painting in stacking order, among a box's children: a positioned
+- * child (or a flex item with a z-index) is drawn after its in-flow siblings
+- * and floats, or before them for a negative z-index; positive ones last, in
+- * z-index order, ties in the tree's. */
+-struct html_stacked {
+-	struct box *box;
+-	int32_t z;
+-};
+-
+-static int html_stacked_order(const void *a, const void *b)
+-{
+-	const struct html_stacked *p = a, *q = b;
+-	if (p->z != q->z)
+-		return p->z < q->z ? -1 : 1;
+-	return 0;
+-}
+-
+-static bool html_box_stacked(const struct box *parent, const struct box *c,
+-		int32_t *z)
+-{
+-	uint8_t pos;
+-	*z = 0;
+-	if (c->style == NULL || c->type == BOX_FLOAT_LEFT ||
+-			c->type == BOX_FLOAT_RIGHT)
+-		return false;
+-	pos = css_computed_position(c->style);
+-	if (css_computed_z_index(c->style, z) != CSS_Z_INDEX_SET)
+-		*z = 0;
+-	if (pos != CSS_POSITION_STATIC && pos != CSS_POSITION_STICKY)
+-		return true;
+-	return css_computed_z_index(c->style, z) == CSS_Z_INDEX_SET &&
+-		(parent->type == BOX_FLEX || parent->type == BOX_INLINE_FLEX);
+-}
+-
+ static bool html_redraw_box_children(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, float scale,
+ 		colour current_background_color,
+ 		const struct redraw_context *ctx)
+ {
+-	struct box *c;
+-	bool sticky = false;
+-	struct html_stacked local[32], *stacked = local;
+-	size_t n = 0, most = 32, i;
+-	bool ok = true;
+-	int cx = x_parent + box->x - scrollbar_get_offset(box->scroll_x);
+-	int cy = y_parent + box->y - scrollbar_get_offset(box->scroll_y);
+-
+-	for (c = box->children; c; c = c->next) {
+-		int32_t z;
+-		if (html_box_is_sticky(c)) {
+-			/* (OSSys) drawn over its siblings, below */
+-			sticky = true;
+-			continue;
+-		}
+-		if (html_box_stacked(box, c, &z)) {
+-			if (n == most) {
+-				struct html_stacked *more = malloc(
+-						2 * most * sizeof *more);
+-				if (more == NULL) {
+-					ok = false;
+-					break;
+-				}
+-				memcpy(more, stacked, n * sizeof *more);
+-				if (stacked != local)
+-					free(stacked);
+-				stacked = more;
+-				most *= 2;
+-			}
+-			stacked[n].box = c;
+-			stacked[n].z = z;
+-			n++;
+-		}
+-	}
+-	/* (in z-index order, ties as they come: a sort that keeps the
+-	 * tree's order, as the array is in it and qsort is not stable) */
+-	for (i = 1; ok && i < n; i++) {
+-		struct html_stacked t = stacked[i];
+-		size_t j = i;
+-		while (j > 0 && html_stacked_order(&stacked[j - 1], &t) > 0) {
+-			stacked[j] = stacked[j - 1];
+-			j--;
+-		}
+-		stacked[j] = t;
+-	}
+-
+-	for (i = 0; ok && i < n && stacked[i].z < 0; i++)
+-		ok = html_redraw_box(html, stacked[i].box, cx, cy, clip, scale,
+-				current_background_color, ctx);
+-	for (c = box->children; ok && c; c = c->next) {
+-		int32_t z;
+-		if (html_box_is_sticky(c) ||
+-				c->type == BOX_FLOAT_LEFT ||
+-				c->type == BOX_FLOAT_RIGHT ||
+-				(n > 0 && html_box_stacked(box, c, &z)))
+-			continue;
+-		ok = html_redraw_box(html, c, cx, cy, clip, scale,
+-				current_background_color, ctx);
+-	}
+-	for (c = box->float_children; ok && c; c = c->next_float)
+-		ok = html_redraw_box(html, c, cx, cy, clip, scale,
+-				current_background_color, ctx);
+-	for (; ok && i < n; i++)
+-		ok = html_redraw_box(html, stacked[i].box, cx, cy, clip, scale,
+-				current_background_color, ctx);
+-
+-	for (c = box->children; ok && sticky && c; c = c->next)
+-		if (html_box_is_sticky(c))
+-			ok = html_redraw_box(html, c, cx, cy, clip, scale,
+-					current_background_color, ctx);
+-
+-	if (stacked != local)
+-		free(stacked);
+-	return ok;
++	/* (OSSys) in the painting order of stacking contexts, html_layer.c */
++	return html_layer_children(html, box, x_parent, y_parent, clip, scale,
++			current_background_color, ctx);
+ }
+ 
+ /**
+@@ -2427,6 +2323,10 @@
+ 
+ 		result &= html_redraw_box(html, box, data->x, data->y, clip,
+ 				data->scale, pstyle_fill_bg.fill_colour, ctx);
++
++		/* (OSSys) the top layer, over all of it (html_layer.c) */
++		result &= html_layer_top(html, data->x, data->y, clip,
++				data->scale, pstyle_fill_bg.fill_colour, ctx);
+ 	}
+ 
+ 	if (select) {

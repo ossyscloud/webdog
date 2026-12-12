@@ -48,6 +48,7 @@
 #include "desktop/textarea.h"
 #include "html/webinput.h"
 #include "html/webstate.h"
+#include "html/html_layer.h"
 #include <libcss/libcss.h>
 
 /* ---- dispatching ----------------------------------------------------------- */
@@ -247,7 +248,7 @@ static struct dom_node *element_at(struct html_content *html, int x, int y, bool
 	if (html->layout == NULL) return NULL;
 	struct box *b = html->layout, *next, *hit = NULL;
 	int bx = b->margin[LEFT], by = b->margin[TOP];
-	while ((next = box_at_point(&html->unit_len_ctx, b, x, y, &bx, &by)) != NULL) {
+	while ((next = html_layer_box_at(html, b, x, y, &bx, &by)) != NULL) {
 		b = next;
 		if (b->node != NULL) hit = b;
 		if (b->iframe != NULL) *frame = true;

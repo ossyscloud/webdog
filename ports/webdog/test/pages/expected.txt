@@ -753,6 +753,20 @@ paint.clip-polygon
 paint.object-position
 paint.group-opacity
 paint.z-index
+# Stacking contexts, the top layer, ::backdrop and inertness (layers.html; 12 Dec 2026), judged by elementFromPoint,
+# the runner's layersInput (a click outside the modal dialog, Tab) and pixels.
+layers.nested-context
+layers.nested-auto
+layers.negative-behind
+layers.negative-in-context
+layers.escape-overflow
+layers.clipped-by-containing
+layers.modal-above
+layers.ready
+layers.click-outside
+layers.tab-inside
+layers.backdrop-drawn
+layers.modal-drawn
 diag.call-named
 diag.call-named-arrow
 diag.read-named

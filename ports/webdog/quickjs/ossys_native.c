@@ -86,6 +86,7 @@
 #include "html/webinput.h"
 #include "html/webstate.h"	/* (OSSys element state) */
 #include "html/restyle.h"
+#include "html/html_layer.h"	/* (OSSys painting order) */
 #include "desktop/scrollbar.h"
 #include "desktop/browser_private.h"
 #include "netsurf/window.h"
@@ -2165,7 +2166,7 @@ static duk_ret_t n_element_at(duk_context *ctx)
 	b = p->htmlc->layout;
 	bx = b->margin[LEFT];
 	by = b->margin[TOP];
-	while ((next = box_at_point(&p->htmlc->unit_len_ctx, b, x, y, &bx, &by)) != NULL) {
+	while ((next = html_layer_box_at(p->htmlc, b, x, y, &bx, &by)) != NULL) {
 		b = next;
 		if (b->node != NULL) hit = b;
 	}

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html><head><title>Layers</title><script src="check.js"></script>
+<style>
+body { margin: 0; font: 14px sans-serif; }
+.a { position: absolute; margin: 0; }
+/* a box of z-index 100 in a context of z-index 1 stays under a later context of 2 */
+#ctxA { left: 10px; top: 10px; width: 100px; height: 60px; z-index: 1; background: #c0c0ff; }
+#deepA { left: 40px; top: 20px; width: 60px; height: 60px; z-index: 100; background: #ff8000; }
+#ctxB { left: 80px; top: 50px; width: 80px; height: 60px; z-index: 2; background: #4040c0; }
+/* in a positioned box of z-index auto (no context) it is over it */
+#noA { left: 200px; top: 10px; width: 100px; height: 60px; background: #e0e0e0; }
+#deepB { left: 40px; top: 20px; width: 60px; height: 60px; z-index: 100; background: #ff8000; }
+#ctxC { left: 270px; top: 50px; width: 80px; height: 60px; z-index: 2; background: #4040c0; }
+/* z-index -1: behind its parent's background when the parent makes no context */
+#p1 { left: 10px; top: 130px; width: 100px; height: 60px; background: #80c080; }
+#n1 { left: 20px; top: 20px; width: 100px; height: 60px; z-index: -1; background: #c04040; }
+#p2 { left: 200px; top: 130px; width: 100px; height: 60px; z-index: 0; background: #80c080; }
+#n2 { left: 20px; top: 20px; width: 100px; height: 60px; z-index: -1; background: #c04040; }
+/* overflow: hidden clips an absolute box only on its containing block's chain */
+#wrap { left: 10px; top: 250px; width: 200px; height: 120px; }
+#clipper { width: 100px; height: 30px; overflow: hidden; background: #dddddd; }
+#escape { left: 0; top: 60px; width: 80px; height: 40px; background: #a040a0; }
+#wrap2 { left: 250px; top: 250px; width: 200px; height: 120px; }
+#clipper2 { position: relative; width: 100px; height: 30px; overflow: hidden; background: #dddddd; }
+#esc2 { left: 0; top: 60px; width: 80px; height: 40px; background: #a040a0; }
+/* the top layer: over a box of z-index 99999, out of a small clipping context */
+#high { position: fixed; left: 360px; top: 10px; width: 150px; height: 100px; z-index: 99999; background: rgb(200, 0, 0); }
+#trap { left: 600px; top: 10px; width: 10px; height: 10px; z-index: 1; overflow: hidden; }
+#dlg { left: 520px; top: 400px; width: 160px; height: 80px; padding: 0; border: 0; transform: none; background: rgb(40, 160, 40); }
+#dlg button { margin: 10px; }
+</style></head>
+<body>
+<div class="a" id="ctxA"><div class="a" id="deepA"></div></div>
+<div class="a" id="ctxB"></div>
+<div class="a" id="noA"><div class="a" id="deepB"></div></div>
+<div class="a" id="ctxC"></div>
+<div class="a" id="p1"><div class="a" id="n1"></div></div>
+<div class="a" id="p2"><div class="a" id="n2"></div></div>
+<div class="a" id="wrap"><div id="clipper"><div class="a" id="escape"></div></div></div>
+<div class="a" id="wrap2"><div id="clipper2"><div class="a" id="esc2"></div></div></div>
+<div id="high"><button id="under">under</button></div>
+<div class="a" id="trap"><dialog id="dlg"><button id="d1">one</button><button id="d2">two</button></dialog></div>
+<button class="a" id="outside" style="left: 20px; top: 420px">outside</button>
+<script>
+// The runner (../run.ts, layersInput) waits for layers.ready, clicks at (430, 60) over #high, outside the modal
+// dialog, presses Tab three times, then judges the backdrop and the dialog by pixels (layers.backdrop-drawn,
+// layers.modal-drawn).
+function $(id) { return document.getElementById(id); }
+function at(x, y) { var e = document.elementFromPoint(x, y); return e ? e.id || e.localName : "null"; }
+function is(x, y, id) { var e = at(x, y); return e === id || e; }
+window.addEventListener("load", function () { setTimeout(function () {
+  T("layers.nested-context", function () { return is(90, 70, "ctxB"); });
+  T("layers.nested-auto", function () { return is(285, 70, "deepB"); });
+  T("layers.negative-behind", function () { return is(60, 170, "p1"); });
+  T("layers.negative-in-context", function () { return is(260, 170, "n2"); });
+  T("layers.escape-overflow", function () { return is(50, 330, "escape"); });
+  T("layers.clipped-by-containing", function () { return is(290, 330, "wrap2"); });
+  var clicks = [];
+  $("under").addEventListener("click", function () { clicks.push("under"); });
+  $("high").addEventListener("click", function () { clicks.push("high"); });
+  $("dlg").addEventListener("click", function (e) {
+    clicks.push("dialog:" + (e.target && e.target.id));
+    setTimeout(function () {
+      T("layers.click-outside", function () { return clicks.join() === "dialog:dlg" || clicks.join(); });
+    }, 200);
+  });
+  var foci = [];
+  ["d1", "d2", "outside", "under"].forEach(function (id) {
+    $(id).addEventListener("focus", function () {
+      foci.push(id);
+      if (foci.length === 4) setTimeout(function () {
+        T("layers.tab-inside", function () { return (/^(d[12],){3}d[12]$/.test(foci.join()) && $("dlg").contains(document.activeElement)) || foci.join(); });
+      }, 200);
+    });
+  });
+  $("dlg").showModal();
+  setTimeout(function () {
+    T("layers.modal-above", function () {
+      return (is(670, 470, "dlg") === true && is(430, 60, "dlg") === true && is(50, 330, "dlg") === true) || [at(670, 470), at(430, 60), at(50, 330)].join();
+    });
+    R("layers.ready", true);
+  }, 300);
+}, 200); });
+</script>
+</body></html>

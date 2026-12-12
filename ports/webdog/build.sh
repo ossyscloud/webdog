@@ -370,7 +370,7 @@ cp "$here"/css/* content/handlers/html/
 cp "$here"/input/* content/handlers/html/
 cp "$here"/state/* content/handlers/html/
 cp "$here"/paint/fb_paint.c "$here"/paint/fb_paint.h frontends/framebuffer/
-cp "$here"/paint/html_paint.c "$here"/paint/html_paint.h content/handlers/html/
+cp "$here"/paint/html_paint.c "$here"/paint/html_paint.h "$here"/paint/html_layer.c "$here"/paint/html_layer.h content/handlers/html/
 cp "$here"/paint/plot_paint.h "$here"/paint/paint_svg.h include/netsurf/
 # (canvas: the 2D context, patches/webzzcanvas.patch)
 cp "$here"/paint/canvas2d.c "$here"/paint/canvas_text.c content/handlers/javascript/duktape/
@@ -688,6 +688,11 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
                       file ossys/wd_text.c, compiled and linked in, with ossys/wd_text.h and
                       wd_line.h, copied into frontends/framebuffer/ and content/handlers/html/),
                       the direction of dir="rtl" and dir="ltr";
+                      ossys/webzzlayer.patch (in netsurf/): the painting order of stacking
+                      contexts, the top layer and ::backdrop, and what is under the pointer
+                      found in the same order (the new files ossys/html_layer.c and .h,
+                      copied into content/handlers/html/);
+                      ossys/libcss-webzzlayer.patch (in libcss/): the ::backdrop pseudo-element;
                       ossys/intl.c, ossys/intl_zone.cc and ossys/intl.js, ECMAScript's Intl on
                       ICU (new files, compiled and linked into it, intl.js as bytecode;
                       ossys_native.c installs it), with ossys/icu-filter.json, the filter

@@ -108,6 +108,13 @@ void html_state_set_modal(struct html_content *c, struct dom_node *n, bool on);
 void html_state_set_popover(struct html_content *c, struct dom_node *n, bool on);
 /** A checkbox's indeterminate (a script's). */
 void html_state_set_indeterminate(struct html_content *c, struct dom_node *n, bool on);
+/**
+ * The top layer (modal dialogs and open popovers, in the order they came
+ * into it): its elements (not references) and whether each is a modal
+ * dialog, at most most; how many.
+ */
+unsigned html_state_top_layer(const struct html_content *c,
+		struct dom_node **out, bool *modal, unsigned most);
 /** Whether an element is an open popover / a modal dialog / indeterminate. */
 bool html_state_flag(struct dom_node *n, unsigned which);
 #define HTML_STATE_POPOVER 1

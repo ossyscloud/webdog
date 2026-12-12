@@ -53,6 +53,7 @@
 #include "html/transform.h"
 #include "html/webinput.h"
 #include "html/form_internal.h"
+#include "html/html_layer.h"
 #include "css/utils.h"
 #include "utils/nsoption.h"
 
@@ -1133,7 +1134,9 @@ static bool part_build(html_content *c, dom_node *n, struct box *old,
 
 	/* Transitions and animations, from the old styles to the new. */
 	html_anim_restyled_part(c, old, now);
-	/* The old boxes go, with what they fetched. */
+	/* The old boxes go, with what they fetched (and the painting order
+	 * kept of them: html_layer.c). */
+	html_layer_changed(c);
 	html_object_free_part(c, old, NULL);
 	boxes_each(old, box_detach);
 	boxes_each(old, box_free_one);
@@ -1260,6 +1263,9 @@ static bool paint_same_kind(struct paint *p, dom_node *n, struct box *b,
 					za != zb)
 				return false;
 		}
+		/* (and what makes a stacking context: html_layer.c) */
+		if (!html_layer_same(old->styles[i], now->styles[i]))
+			return false;
 	}
 	if (b != NULL) {
 		if (b->style != old->styles[CSS_PSEUDO_ELEMENT_NONE])

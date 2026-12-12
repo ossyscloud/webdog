@@ -54,6 +54,7 @@
 #include "html/shadow.h"
 #include "html/webinput.h"
 #include "html/webstate.h"
+#include "html/html_layer.h"
 
 /* At most this many ancestors are in a chain (hover, active, focus-within). */
 #define CHAIN 64
@@ -460,6 +461,23 @@ bool html_state_is_target(dom_node *n)
 	return false;
 }
 
+unsigned html_state_top_layer(const html_content *c, dom_node **out,
+		bool *modal, unsigned most)
+{
+	unsigned n = 0;
+	for (struct doc *d = docs; d != NULL; d = d->next) {
+		if (d->c != c)
+			continue;
+		for (unsigned i = 0; i < d->nflagged && n < most; i++)
+			if (d->flags[i] & (HTML_STATE_MODAL | HTML_STATE_POPOVER)) {
+				modal[n] = (d->flags[i] & HTML_STATE_MODAL) != 0;
+				out[n++] = d->flagged[i];
+			}
+		break;
+	}
+	return n;
+}
+
 bool html_state_flag(dom_node *n, unsigned which)
 {
 	for (struct doc *d = docs; d != NULL; d = d->next)
@@ -673,10 +691,11 @@ static const char ua_rules[] =
 	" transform: translateX(-50%); margin: 0; border: solid; padding: 1em;"
 	" background-color: white; color: black }\n"
 	"dialog[open] { display: block }\n"
-	"dialog:modal { position: fixed; top: 50%; z-index: 2147483647;"
+	"dialog:modal { position: fixed; top: 50%;"
 	" transform: translate(-50%, -50%); max-width: calc(100% - 6px - 2em);"
 	" max-height: calc(100% - 6px - 2em); overflow: auto }\n"
-	"[popover] { position: fixed; left: 50%; top: 50%; z-index: 2147483647;"
+	"dialog:modal::backdrop { background-color: rgba(0, 0, 0, 0.1) }\n"
+	"[popover] { position: fixed; left: 50%; top: 50%;"
 	" transform: translate(-50%, -50%); margin: 0; border: solid;"
 	" padding: 0.25em; background-color: white; color: black;"
 	" overflow: auto }\n"
@@ -880,13 +899,15 @@ static void set_focus(struct doc *d, dom_node *n, bool visible, bool events)
 	}
 }
 
+static bool inert(struct doc *d, dom_node *n);
+
 void html_state_focus(html_content *c, dom_node *n, bool visible)
 {
 	struct doc *d = doc_of(c, n != NULL);
 	bool tab;
 	if (d == NULL)
 		return;
-	if (n != NULL && !focusable(n, &tab))
+	if (n != NULL && (!focusable(n, &tab) || inert(d, n)))
 		return;
 	set_focus(d, n, visible, true);
 }
@@ -928,6 +949,28 @@ static bool contains(dom_node *outer, dom_node *n)
 	return false;
 }
 
+/* The innermost modal dialog open, or NULL. */
+static dom_node *modal_of(struct doc *d)
+{
+	for (unsigned i = d != NULL ? d->nflagged : 0; i > 0; i--)
+		if (d->flags[i - 1] & HTML_STATE_MODAL)
+			return d->flagged[i - 1];
+	return NULL;
+}
+
+/* Whether an element is inert: outside the modal dialog open, or in an
+ * element with the inert attribute. */
+static bool inert(struct doc *d, dom_node *n)
+{
+	dom_node *m = modal_of(d);
+	if (m != NULL && !contains(m, n))
+		return true;
+	for (; n != NULL; n = flat_parent(n))
+		if (has_attr(n, "inert"))
+			return true;
+	return false;
+}
+
 static void set_flag(struct doc *d, dom_node *n, unsigned which, bool on,
 		uint32_t state)
 {
@@ -948,6 +991,9 @@ static void set_flag(struct doc *d, dom_node *n, unsigned which, bool on,
 		d->flags[i] |= which;
 	else
 		d->flags[i] &= ~which;
+	/* (the top layer changed: html_layer.c) */
+	if (which & (HTML_STATE_MODAL | HTML_STATE_POPOVER))
+		html_layer_changed(d->c);
 	if (d->flags[i] == 0) {
 		dom_node_unref(d->flagged[i]);
 		memmove(&d->flagged[i], &d->flagged[i + 1],
@@ -1177,7 +1223,13 @@ static dom_node *tab_next(html_content *c, dom_node *from, bool back)
 	int from_ti = 0, best_ti = 0;
 	bool passed = from == NULL;
 	bool tab;
-	if (c->document == NULL || dom_document_get_document_element(
+	/* (while a modal dialog is open, only what is in it) */
+	dom_node *scope = modal_of(doc_of(c, false));
+	if (scope != NULL) {
+		root = (dom_element *) dom_node_ref(scope);
+		if (from != NULL && !contains(scope, from))
+			from = NULL, passed = true;
+	} else if (c->document == NULL || dom_document_get_document_element(
 			(dom_document *) c->document, &root) != DOM_NO_ERR ||
 			root == NULL)
 		return NULL;
@@ -1192,7 +1244,10 @@ static dom_node *tab_next(html_content *c, dom_node *from, bool back)
 		dom_node *next = NULL;
 		if (is_element(n)) {
 			int ti = 0;
-			if (n == from) {
+			bool skip = has_attr(n, "inert");
+			if (skip) {
+				/* (inert: nor what is in it) */
+			} else if (n == from) {
 				passed = true;
 			} else if (focusable(n, &tab) && tab &&
 					box_for_node(n) != NULL) {
@@ -1216,8 +1271,8 @@ static dom_node *tab_next(html_content *c, dom_node *from, bool back)
 						best = n, best_ti = ti;
 				}
 			}
-			if (dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
-					next != NULL) {
+			if (!skip && dom_node_get_first_child(n, &next) ==
+					DOM_NO_ERR && next != NULL) {
 				dom_node_unref(n);
 				n = next;
 				continue;
@@ -1225,6 +1280,11 @@ static dom_node *tab_next(html_content *c, dom_node *from, bool back)
 		}
 		while (n != NULL) {
 			next = NULL;
+			if (n == scope) {
+				dom_node_unref(n);
+				n = NULL;
+				break;
+			}
 			if (dom_node_get_next_sibling(n, &next) == DOM_NO_ERR &&
 					next != NULL) {
 				dom_node_unref(n);
