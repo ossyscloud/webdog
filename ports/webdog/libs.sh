@@ -21,10 +21,11 @@ ns_url="https://download.netsurf-browser.org/netsurf/releases/source-full/netsur
 ns_sha=4dea880ff3c2f698bfd62c982b259340f9abcd7f67e6c8eb2b32c61f71644b7b
 ns_host="$ports/netsurf-host"
 
-# ns_unpack <url> <sha256> <name>: as lib.sh's fetch, but into .cache/ports/netsurf-src/<name>, so that no other
+# ns_unpack <url> <sha256> <name>: as lib.sh's fetch, but into .cache/ports/netsurf-src/<name> (netsurf-src-<tree>
+# for WebDog's recipe run with WEBDOG_TREE=<tree>, below there), so that no other
 # recipe's directory of the same tarball is touched; prints the directory.
 ns_unpack() {
-  local file="$ports/$(basename "$1")" dir="$ports/netsurf-src/$3"
+  local file="$ports/$(basename "$1")" dir="$ports/netsurf-src${WEBDOG_TREE:+-$WEBDOG_TREE}/$3"
   [ -f "$file" ] || curl -fsSL -o "$file" "$1"
   echo "$2  $file" | sha256sum -c - >/dev/null
   rm -rf "$dir" && mkdir -p "$dir"

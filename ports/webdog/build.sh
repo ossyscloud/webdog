@@ -180,6 +180,12 @@ OSSYS_PORT_THREADS=1 "$(port openssl)/build.sh"
 "$(port icu)/build.sh"
 
 webdog_version=1.0
+# WEBDOG_TREE=<name>: everything this recipe unpacks, builds and stages goes to directories of that name
+# (.cache/ports/netsurf-src-<name>, webdog-build-<name>, and webdog-tree-<name> in place of out), always built
+# anew and never taken for the real one: for work in progress, several at once. The program is then
+# webdog-tree-<name>/apps/Internet/!WebDog/!RunImage (test/run.ts runs it with WEBDOG_PROGRAM).
+tree="${WEBDOG_TREE:+-$WEBDOG_TREE}"
+[ -z "$tree" ] || out="$ports/webdog-tree$tree"
 app="$out/apps/Internet/!WebDog"
 doc="$out/usr/share/doc/webdog"
 # (What was staged, and built, under NetSurf's own name before the program and this recipe were called WebDog.)
@@ -192,14 +198,14 @@ dev="$ports/dev-threads" sjlj_dev="$ports/dev-threads-sjlj"
 # function names ($ports/webdog-build/webdog), and packages/cli/src/freeze-build.ts makes !RunImage of it with the
 # wait-path list webdog.freeze beside this file (ossys-cc gives no list to a program with threads or -ossys-sjlj). The
 # list is recorded again with packages/cli/src/freeze-list.ts on the linked program, as its header says; no rebuild.
-finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
-up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/resources/* "$sjlj_c" \
+finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build$tree/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
+[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/resources/* "$sjlj_c" \
   "$repo/.cache/sysroot-threads/.built-from" "$dev/lib/libSDL2.a" "$sjlj_dev/lib/libpng16.a" "$sjlj_dev/lib/libfreetype.a" \
   "$ports/.openssl-threads.built" "$here"/intl/* "$dev/lib/libicuuc.a" "$dev/lib/libicui18n.a" "$repo/packages/desktop/src/zones.ts" \
-  && [ -x "$app/!RunImage" ] && [ -f "$app/Resources/icudt79l.dat" ] && [ -f "$ports/webdog-build/webdog" ] && { finish; exit 0; }
+  && [ -x "$app/!RunImage" ] && [ -f "$app/Resources/icudt79l.dat" ] && [ -f "$ports/webdog-build$tree/webdog" ] && { finish; exit 0; }
 
 ns_host_tools
-work="$ports/webdog-build"
+work="$ports/webdog-build$tree"
 deps="$work/deps"
 rm -rf "$work" && mkdir -p "$deps/lib/pkgconfig" "$deps/include" "$work/pc"
 export OSSYS_CC_THREADS=1
@@ -676,5 +682,5 @@ EOT
   echo "ossys/intl_zone.cc and ossys/intl.js (Intl, compiled by the recipe and linked in); and the application's"
   echo "Resources/home.html, Resources/Choices and Resources/icudt79l.dat (ICU's data, made with ossys/icu-filter.json)."
 } > "$doc/CHANGES"
-mark_built webdog
+[ -n "$tree" ] || mark_built webdog
 echo "port: webdog $webdog_version (NetSurf $ns_version) -> $app/!RunImage ($(( $(stat -c %s "$app/!RunImage") / 1024 )) KiB)"
