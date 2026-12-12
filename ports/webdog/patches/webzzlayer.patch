@@ -224,9 +224,9 @@
  #include "netsurf/plot_paint.h"
  #include "html/html_paint.h"
 +#include "html/html_layer.h"
+ #include "netsurf/canvas2d.h"
  #include "desktop/browser_private.h"
  #include "netsurf/window.h"
- #include "content/hlcache.h"
 @@ -1241,120 +1242,15 @@
  		css_computed_position(b->style) == CSS_POSITION_STICKY;
  }
