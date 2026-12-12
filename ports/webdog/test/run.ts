@@ -918,7 +918,23 @@ async function sites(urls: string[]): Promise<void> {
         writeFileSync(new URL(`${name}${tag}-${n}.png`, dir), png({ pixels: px, width: PAGE.w, height: PAGE.h }));
         pictures = Math.max(pictures, n + 1);
       };
+      // (A page that has fetched everything may not have painted yet, and one being built again is blank for a
+      // moment: a picture waits until the page area is not all one colour, for so long.)
+      const painted = async (ms: number) => {
+        for (const until = performance.now() + ms; performance.now() < until; await sleep(250)) {
+          const sf = surface(id);
+          if (!sf) continue;
+          const first = sf.pixels[(PAGE.y * sf.width + PAGE.x) * 4]! << 16 | sf.pixels[(PAGE.y * sf.width + PAGE.x) * 4 + 1]! << 8 | sf.pixels[(PAGE.y * sf.width + PAGE.x) * 4 + 2]!;
+          let other = 0;
+          for (let y = 3; y < PAGE.h && other < 40; y += 7) for (let x = 3; x < PAGE.w - 24; x += 5) {
+            const i = ((y + PAGE.y) * sf.width + PAGE.x + x) * 4;
+            if ((sf.pixels[i]! << 16 | sf.pixels[i + 1]! << 8 | sf.pixels[i + 2]!) !== first) other++;
+          }
+          if (other >= 40) return;
+        }
+      };
       if (!crashed) {
+        await painted(12000);
         await sleep(1000);
         await shoot(0);
         const act = async (kind: string, more: Record<string, unknown> = {}, ms = 120) => {
@@ -931,6 +947,7 @@ async function sites(urls: string[]): Promise<void> {
           for (let i = 0; i < SCREEN_NOTCHES; i++) await act("wheel", { x: PAGE.w >> 1, y: PAGE.y + (PAGE.h >> 1), dy: -1 }, 60);
           await sleep(1200);
           if (scan()) { crashed = true; break; }
+          await painted(4000);
           await shoot(n);
         }
       }
