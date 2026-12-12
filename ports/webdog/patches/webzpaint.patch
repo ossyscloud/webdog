@@ -1,0 +1,1913 @@
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -39,6 +39,7 @@
+ #include "css/select.h"
+ #include "desktop/gui_internal.h"
+ 
++#include "html/html_paint.h"
+ #include "html/private.h"
+ #include "html/object.h"
+ #include "html/box.h"
+@@ -742,6 +743,10 @@
+ 		}
+ 	}
+ 
++	/* (OSSys) and for a mask-image's (html_paint.c) */
++	if (!html_paint_fetch_mask(ctx->content, box))
++		return false;
++
+ 	if (*convert_children)
+ 		box->flags |= CONVERT_CHILDREN;
+ 
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -442,6 +442,11 @@
+ 	 */
+ 	struct hlcache_handle *background;
+ 
++	/**
++	 * (OSSys) Its mask-image's picture, or NULL if none (html_paint.c)
++	 */
++	struct hlcache_handle *mask;
++
+ 
+ 	/**
+ 	 * Object in this box (usually an image), or NULL if none.
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -152,6 +152,7 @@
+ 	box->usemap = NULL;
+ 	box->id = id;
+ 	box->background = NULL;
++	box->mask = NULL;
+ 	box->object = NULL;
+ 	box->object_params = NULL;
+ 	box->iframe = NULL;
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -109,6 +109,7 @@
+ 	/** Bitmap of acceptable content types */
+ 	content_type permitted_types;
+ 	bool background;  /**< This object is a background image. */
++	bool mask;  /**< (OSSys) It is the box's mask-image (and background). */
+ 	/** OSSys: its fetch is over (done or failed): it no longer counts
+ 	 * among the document's active fetches */
+ 	bool finished;
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -13,6 +13,7 @@
+ 	font.c			\
+ 	form.c			\
+ 	gradient.c		\
++	html_paint.c		\
+ 	webfont.c		\
+ 	transform.c		\
+ 	anim.c			\
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -107,10 +107,15 @@
+ static void
+ html_object_done(struct box *box,
+ 		 hlcache_handle *object,
+-		 bool background)
++		 bool background,
++		 bool mask)
+ {
+ 	struct box *b;
+ 
++	if (mask) {
++		box->mask = object;
++		return;
++	}
+ 	if (background) {
+ 		box->background = object;
+ 		return;
+@@ -200,7 +205,7 @@
+ 							box->height : 0);
+ 
+ 			/* Adjust parent content for new object size */
+-			html_object_done(box, object, o->background);
++			html_object_done(box, object, o->background, o->mask);
+ 			/* (OSSys: not for a tree still being built, which
+ 			 * is laid out whole when it is complete.) */
+ 			if ((c->base.status == CONTENT_STATUS_READY ||
+@@ -217,7 +222,7 @@
+ 		NSLOG(netsurf, INFO, "%d fetches active", c->base.active);
+ 		o->finished = true;
+ 
+-		html_object_done(box, object, o->background);
++		html_object_done(box, object, o->background, o->mask);
+ 
+ 		if (c->base.status != CONTENT_STATUS_LOADING &&
+ 				box->flags & REPLACE_DIM) {
+@@ -275,7 +280,21 @@
+ 
+ 			box_coords(box, &x, &y);
+ 
+-			if (object == box->background) {
++			if (object == box->mask) {
++				/* (OSSys) a mask: the whole box */
++				data.redraw.x = -box->border[LEFT].width;
++				data.redraw.y = -box->border[TOP].width;
++				data.redraw.width = box->padding[LEFT] +
++					box->width + box->padding[RIGHT] +
++					box->border[LEFT].width +
++					box->border[RIGHT].width;
++				data.redraw.height = box->padding[TOP] +
++					box->height + box->padding[BOTTOM] +
++					box->border[TOP].width +
++					box->border[BOTTOM].width;
++				data.redraw.x += x;
++				data.redraw.y += y;
++			} else if (object == box->background) {
+ 				/* Redraw request is for background */
+ 				css_fixed hpos = 0, vpos = 0;
+ 				css_unit hunit = CSS_UNIT_PX;
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -66,6 +66,8 @@
+ #include "html/layout.h"
+ #include "html/gradient.h"
+ #include "html/transform.h"
++#include "netsurf/plot_paint.h"
++#include "html/html_paint.h"
+ #include "desktop/browser_private.h"
+ #include "netsurf/window.h"
+ #include "content/hlcache.h"
+@@ -1189,6 +1191,12 @@
+ 	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fstyle);
+ 	fstyle.background = current_background_color;
+ 
++	/* (OSSys) text-shadow, under it (html_paint.c) */
++	if (ctx->plot->paint != NULL && !excluded &&
++			!html_paint_text_shadow(html, box, &fstyle, x, y, clip,
++					scale, ctx))
++		return false;
++
+ 	if (!text_redraw(box->text,
+ 			 box->length,
+ 			 box->byte_offset,
+@@ -1233,6 +1241,40 @@
+ 		css_computed_position(b->style) == CSS_POSITION_STICKY;
+ }
+ 
++/* (OSSys) Painting in stacking order, among a box's children: a positioned
++ * child (or a flex item with a z-index) is drawn after its in-flow siblings
++ * and floats, or before them for a negative z-index; positive ones last, in
++ * z-index order, ties in the tree's. */
++struct html_stacked {
++	struct box *box;
++	int32_t z;
++};
++
++static int html_stacked_order(const void *a, const void *b)
++{
++	const struct html_stacked *p = a, *q = b;
++	if (p->z != q->z)
++		return p->z < q->z ? -1 : 1;
++	return 0;
++}
++
++static bool html_box_stacked(const struct box *parent, const struct box *c,
++		int32_t *z)
++{
++	uint8_t pos;
++	*z = 0;
++	if (c->style == NULL || c->type == BOX_FLOAT_LEFT ||
++			c->type == BOX_FLOAT_RIGHT)
++		return false;
++	pos = css_computed_position(c->style);
++	if (css_computed_z_index(c->style, z) != CSS_Z_INDEX_SET)
++		*z = 0;
++	if (pos != CSS_POSITION_STATIC && pos != CSS_POSITION_STICKY)
++		return true;
++	return css_computed_z_index(c->style, z) == CSS_Z_INDEX_SET &&
++		(parent->type == BOX_FLEX || parent->type == BOX_INLINE_FLEX);
++}
++
+ static bool html_redraw_box_children(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, float scale,
+@@ -1241,45 +1283,78 @@
+ {
+ 	struct box *c;
+ 	bool sticky = false;
++	struct html_stacked local[32], *stacked = local;
++	size_t n = 0, most = 32, i;
++	bool ok = true;
++	int cx = x_parent + box->x - scrollbar_get_offset(box->scroll_x);
++	int cy = y_parent + box->y - scrollbar_get_offset(box->scroll_y);
+ 
+ 	for (c = box->children; c; c = c->next) {
+-
++		int32_t z;
+ 		if (html_box_is_sticky(c)) {
+ 			/* (OSSys) drawn over its siblings, below */
+ 			sticky = true;
+ 			continue;
+ 		}
+-		if (c->type != BOX_FLOAT_LEFT && c->type != BOX_FLOAT_RIGHT)
+-			if (!html_redraw_box(html, c,
+-					x_parent + box->x -
+-					scrollbar_get_offset(box->scroll_x),
+-					y_parent + box->y -
+-					scrollbar_get_offset(box->scroll_y),
+-					clip, scale, current_background_color,
+-					ctx))
+-				return false;
++		if (html_box_stacked(box, c, &z)) {
++			if (n == most) {
++				struct html_stacked *more = malloc(
++						2 * most * sizeof *more);
++				if (more == NULL) {
++					ok = false;
++					break;
++				}
++				memcpy(more, stacked, n * sizeof *more);
++				if (stacked != local)
++					free(stacked);
++				stacked = more;
++				most *= 2;
++			}
++			stacked[n].box = c;
++			stacked[n].z = z;
++			n++;
++		}
++	}
++	/* (in z-index order, ties as they come: a sort that keeps the
++	 * tree's order, as the array is in it and qsort is not stable) */
++	for (i = 1; ok && i < n; i++) {
++		struct html_stacked t = stacked[i];
++		size_t j = i;
++		while (j > 0 && html_stacked_order(&stacked[j - 1], &t) > 0) {
++			stacked[j] = stacked[j - 1];
++			j--;
++		}
++		stacked[j] = t;
+ 	}
+-	for (c = box->float_children; c; c = c->next_float)
+-		if (!html_redraw_box(html, c,
+-				x_parent + box->x -
+-				scrollbar_get_offset(box->scroll_x),
+-				y_parent + box->y -
+-				scrollbar_get_offset(box->scroll_y),
+-				clip, scale, current_background_color,
+-				ctx))
+-			return false;
+ 
+-	for (c = box->children; sticky && c; c = c->next)
+-		if (html_box_is_sticky(c) && !html_redraw_box(html, c,
+-				x_parent + box->x -
+-				scrollbar_get_offset(box->scroll_x),
+-				y_parent + box->y -
+-				scrollbar_get_offset(box->scroll_y),
+-				clip, scale, current_background_color,
+-				ctx))
+-			return false;
++	for (i = 0; ok && i < n && stacked[i].z < 0; i++)
++		ok = html_redraw_box(html, stacked[i].box, cx, cy, clip, scale,
++				current_background_color, ctx);
++	for (c = box->children; ok && c; c = c->next) {
++		int32_t z;
++		if (html_box_is_sticky(c) ||
++				c->type == BOX_FLOAT_LEFT ||
++				c->type == BOX_FLOAT_RIGHT ||
++				(n > 0 && html_box_stacked(box, c, &z)))
++			continue;
++		ok = html_redraw_box(html, c, cx, cy, clip, scale,
++				current_background_color, ctx);
++	}
++	for (c = box->float_children; ok && c; c = c->next_float)
++		ok = html_redraw_box(html, c, cx, cy, clip, scale,
++				current_background_color, ctx);
++	for (; ok && i < n; i++)
++		ok = html_redraw_box(html, stacked[i].box, cx, cy, clip, scale,
++				current_background_color, ctx);
+ 
+-	return true;
++	for (c = box->children; ok && sticky && c; c = c->next)
++		if (html_box_is_sticky(c))
++			ok = html_redraw_box(html, c, cx, cy, clip, scale,
++					current_background_color, ctx);
++
++	if (stacked != local)
++		free(stacked);
++	return ok;
+ }
+ 
+ /**
+@@ -1460,138 +1535,6 @@
+ 	return ((html_content *) c)->scroll_dependent;
+ }
+ 
+-/* (OSSys) The box being drawn by html_redraw_transformed (not transformed
+- * again), and the transforms the front end is to draw (drawing them waits in
+- * the knockout plotters' queue, which holds their names: see
+- * html_redraw_transformed). */
+-static const struct box *html_redraw_transforming;
+-static struct html_transform_record {
+-	char name[112];
+-} html_transform_records[256];
+-/* (OSSys) The opacity the next html_redraw_transformed draws its box at. */
+-static float html_redraw_alpha = 1;
+-static unsigned int html_transform_next;
+-
+-/* (OSSys) Draws a transformed box. A translation is the box drawn further
+- * along, and a scale the same in both directions the box drawn at another
+- * scale. Anything else (a rotation, a skew, a scale that differs) is drawn
+- * by the front end, if it can (its group_start knows "ossys:transform"):
+- * the box is drawn twice into a picture of its own, on black and then on
+- * white (which gives its transparency, without an alpha channel), which
+- * the front end draws through the matrix. Otherwise only its translation is
+- * applied. */
+-static bool html_redraw_transformed(const html_content *html,
+-		struct box *box, const float m[6], int x_parent, int y_parent,
+-		const struct rect *clip, const float scale,
+-		colour current_background_color,
+-		const struct redraw_context *ctx)
+-{
+-	const struct box *was = html_redraw_transforming;
+-	bool ok;
+-	int lx0, ly0, lx1, ly1, w, h;
+-	struct html_transform_record *rec0, *rec1;
+-	struct rect local;
+-	/* (OSSys) opacity: the box always drawn as a picture of its own,
+-	 * mixed with what is under it */
+-	float alpha = html_redraw_alpha;
+-	bool plain = fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f &&
+-			fabsf(m[0] - 1) < 1e-4f && fabsf(m[3] - 1) < 1e-4f;
+-
+-	html_redraw_alpha = 1;
+-	html_redraw_transforming = box;
+-	if (alpha >= 0.999f && plain) {
+-		ok = html_redraw_box(html, box, x_parent + (int) lroundf(m[4]),
+-				y_parent + (int) lroundf(m[5]), clip, scale,
+-				current_background_color, ctx);
+-		html_redraw_transforming = was;
+-		return ok;
+-	}
+-	if (alpha >= 0.999f && fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f &&
+-			fabsf(m[0] - m[3]) < 1e-4f && m[0] > 0.01f) {
+-		/* ((xp' + box->x + p) s = x_parent + box->x + s p + t) */
+-		float s = m[0];
+-		ok = html_redraw_box(html, box,
+-				lroundf((x_parent + box->x + m[4]) / s - box->x),
+-				lroundf((y_parent + box->y + m[5]) / s - box->y),
+-				clip, scale * s, current_background_color, ctx);
+-		html_redraw_transforming = was;
+-		return ok;
+-	}
+-
+-	/* the box and what it holds, in its own coordinates */
+-	lx0 = -box->border[LEFT].width;
+-	ly0 = -box->border[TOP].width;
+-	lx1 = box->padding[LEFT] + box->width + box->padding[RIGHT] +
+-			box->border[RIGHT].width;
+-	ly1 = box->padding[TOP] + box->height + box->padding[BOTTOM] +
+-			box->border[BOTTOM].width;
+-	if (box->descendant_x0 < lx0) lx0 = box->descendant_x0;
+-	if (box->descendant_y0 < ly0) ly0 = box->descendant_y0;
+-	if (box->descendant_x1 + 1 > lx1) lx1 = box->descendant_x1 + 1;
+-	if (box->descendant_y1 + 1 > ly1) ly1 = box->descendant_y1 + 1;
+-	if (plain) {
+-		/* (opacity alone: the picture need only hold what is to be
+-		 * drawn) */
+-		int cx0 = (int) floorf(clip->x0 / scale - (x_parent + box->x + m[4]));
+-		int cy0 = (int) floorf(clip->y0 / scale - (y_parent + box->y + m[5]));
+-		int cx1 = (int) ceilf(clip->x1 / scale - (x_parent + box->x + m[4]));
+-		int cy1 = (int) ceilf(clip->y1 / scale - (y_parent + box->y + m[5]));
+-		if (cx0 > lx0) lx0 = cx0;
+-		if (cy0 > ly0) ly0 = cy0;
+-		if (cx1 < lx1) lx1 = cx1;
+-		if (cy1 < ly1) ly1 = cy1;
+-		if (lx1 <= lx0 || ly1 <= ly0) {
+-			html_redraw_transforming = was;
+-			return true;
+-		}
+-	}
+-	w = (lx1 - lx0) * scale + 1;
+-	h = (ly1 - ly0) * scale + 1;
+-	if (ctx->plot->group_start == NULL || w <= 0 || h <= 0 ||
+-			w > 2048 || h > 2048 || (float) w * h > 2048 * 1024) {
+-		ok = html_redraw_box(html, box, x_parent + (int) lroundf(m[4]),
+-				y_parent + (int) lroundf(m[5]), clip, scale,
+-				current_background_color, ctx);
+-		html_redraw_transforming = was;
+-		return ok;
+-	}
+-	{
+-		/* offscreen pixel (i, j) is the box's point
+-		 * (lx0 + i / scale, ly0 + j / scale); on the screen it is at
+-		 * (x_parent + box->x + M(that)) * scale */
+-		float px, py, a = m[0], b = m[1], c = m[2], d = m[3];
+-		html_transform_point(m, lx0, ly0, &px, &py);
+-		rec0 = &html_transform_records[html_transform_next++ % 256];
+-		rec1 = &html_transform_records[html_transform_next++ % 256];
+-		snprintf(rec0->name, sizeof rec0->name,
+-				"ossys:transform:0 %d %d %g %g %g %g %g %g %g",
+-				w, h, a, b, c, d,
+-				(x_parent + box->x + px) * scale,
+-				(y_parent + box->y + py) * scale,
+-				alpha < 1 ? alpha : 1);
+-		snprintf(rec1->name, sizeof rec1->name, "ossys:transform:1");
+-	}
+-	local.x0 = 0;
+-	local.y0 = 0;
+-	local.x1 = w;
+-	local.y1 = h;
+-	ok = ctx->plot->group_start(ctx, rec0->name) == NSERROR_OK &&
+-		ctx->plot->clip(ctx, &local) == NSERROR_OK &&
+-		html_redraw_box(html, box, -box->x - lx0, -box->y - ly0,
+-				&local, scale, 0x000000, ctx) &&
+-		ctx->plot->group_start(ctx, rec1->name) == NSERROR_OK &&
+-		ctx->plot->clip(ctx, &local) == NSERROR_OK &&
+-		html_redraw_box(html, box, -box->x - lx0, -box->y - ly0,
+-				&local, scale, 0xffffff, ctx);
+-	if (ctx->plot->group_end != NULL &&
+-			ctx->plot->group_end(ctx) != NSERROR_OK)
+-		ok = false;
+-	if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+-		ok = false;
+-	html_redraw_transforming = was;
+-	return ok;
+-}
+-
+ /**
+  * Recursively draw a box.
+  *
+@@ -1621,6 +1564,9 @@
+ 	int border_left, border_top, border_right, border_bottom;
+ 	struct rect r;
+ 	struct rect rect;
++	/* (OSSys) its border box, if rounded (html_paint.c) */
++	struct plot_rrect rounded;
++	bool is_rounded = false, round_clip = false;
+ 	int x_scrolled, y_scrolled;
+ 	struct box *bg_box = NULL;
+ 	css_computed_clip_rect css_rect;
+@@ -1638,37 +1584,14 @@
+ 		html_redraw_sticky_note(html, box);
+ 	}
+ 
+-	/* (OSSys) transform: the box drawn as it moves it (and then not
+-	 * again here) */
+-	if (box != html_redraw_transforming && box->style != NULL &&
+-			(box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
+-			box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX ||
+-			box->type == BOX_TABLE || box->object != NULL)) {
+-		float m[6];
+-		css_fixed opacity = INTTOFIX(1);
+-		bool moved = html_box_transform(&html->unit_len_ctx, box, m);
+-		/* (OSSys) opacity: none, not drawn; some, drawn as a picture
+-		 * mixed with what is under it, as a transform is */
+-		css_computed_opacity(box->style, &opacity);
+-		if (opacity <= 0)
+-			return true;
+-		if (moved || opacity < INTTOFIX(1)) {
+-			if (!moved) {
+-				m[0] = m[3] = 1;
+-				m[1] = m[2] = m[4] = m[5] = 0;
+-			}
+-			html_redraw_alpha = opacity < INTTOFIX(1) ?
+-					FIXTOFLT(opacity) : 1;
+-			return html_redraw_transformed(html, box, m, x_parent,
+-					y_parent, clip, scale,
+-					current_background_color, ctx);
+-		}
+-	} else if (box->style != NULL && box->type != BOX_INLINE_CONTAINER) {
+-		/* (OSSys) an inline element's boxes and text, of opacity 0,
+-		 * are not drawn (some opacity: drawn as they are) */
+-		css_fixed opacity = INTTOFIX(1);
+-		css_computed_opacity(box->style, &opacity);
+-		if (opacity <= 0)
++	/* (OSSys) opacity, transform, filter, mask-image, clip-path: the box
++	 * drawn as a group of its own, or not at all (html_paint.c) */
++	if (box->style != NULL && box->type != BOX_INLINE_CONTAINER) {
++		bool done = false;
++		if (!html_paint_box(html, box, x_parent, y_parent, clip, scale,
++				current_background_color, ctx, &done))
++			return false;
++		if (done)
+ 			return true;
+ 	}
+ 
+@@ -1821,6 +1744,21 @@
+ 		return false;
+ 	}
+ 
++	/* (OSSys) border-radius, and box-shadow outside the box
++	 * (html_paint.c) */
++	if (box->style != NULL && ctx->plot->paint != NULL &&
++			box->parent != NULL &&
++			(box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
++			box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX ||
++			box->type == BOX_TABLE || box->type == BOX_TABLE_CELL ||
++			box->object != NULL)) {
++		is_rounded = html_paint_radii(html, box, x, y, scale,
++				&rounded);
++		if (!html_paint_shadows(html, box, &rounded, clip, scale,
++				false, ctx))
++			return false;
++	}
++
+ 	if (box->style != NULL &&
+ 			css_computed_position(box->style) ==
+ 					CSS_POSITION_ABSOLUTE &&
+@@ -1931,17 +1869,36 @@
+ 		}
+ 		/* valid clipping rectangles only */
+ 		if ((p.x0 < p.x1) && (p.y0 < p.y1)) {
+-			/* plot background */
++			/* plot background (OSSys: within its rounded
++			 * corners) */
++			bool rounded_bg = is_rounded && bg_box == box;
++			if (rounded_bg && !html_paint_clip_begin(ctx, &rounded,
++					&p))
++				return false;
+ 			if (!html_redraw_background(x, y, box, scale, &p,
+ 					&current_background_color, bg_box,
+ 					&html->unit_len_ctx, ctx))
+ 				return false;
++			if (rounded_bg && !html_paint_end(ctx))
++				return false;
+ 			/* restore previous graphics window */
+ 			if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+ 				return false;
+ 		}
+ 	}
+ 
++	/* (OSSys) box-shadow inside the box */
++	if (box->style != NULL && ctx->plot->paint != NULL &&
++			box->parent != NULL &&
++			(box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
++			box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX ||
++			box->type == BOX_TABLE || box->type == BOX_TABLE_CELL ||
++			box->object != NULL)) {
++		if (!html_paint_shadows(html, box, &rounded, &r, scale, true,
++				ctx))
++			return false;
++	}
++
+ 	/* borders for block level content and replaced inlines */
+ 	if (box->style &&
+ 	    box->type != BOX_TEXT &&
+@@ -1953,7 +1910,11 @@
+ 	       box->gadget->type == GADGET_TEXTBOX ||
+ 	       box->gadget->type == GADGET_PASSWORD))) &&
+ 	    (border_top || border_right || border_bottom || border_left)) {
+-		if (!html_redraw_borders(box, x_parent, y_parent,
++		if (is_rounded) {
++			/* (OSSys: rounded, html_paint.c) */
++			if (!html_paint_border(html, box, &rounded, scale, ctx))
++				return false;
++		} else if (!html_redraw_borders(box, x_parent, y_parent,
+ 				padding_width, padding_height, &r,
+ 				scale, ctx))
+ 			return false;
+@@ -2153,6 +2114,16 @@
+ 		     box->type == BOX_TABLE_CELL || box->object)) {
+ 			if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+ 				return false;
++			/* (OSSys) and within its rounded corners */
++			if (is_rounded) {
++				struct plot_rrect in = rounded;
++				html_paint_rrect_inset(&in, border_top,
++						border_right, border_bottom,
++						border_left);
++				if (!html_paint_clip_begin(ctx, &in, &r))
++					return false;
++				round_clip = true;
++			}
+ 		}
+ 	}
+ 
+@@ -2216,8 +2187,15 @@
+ 						(sx < sy ? sx : sy) : scale;
+ 				obj_data.width = iw * s + 0.5;
+ 				obj_data.height = ih * s + 0.5;
+-				obj_data.x += (width - obj_data.width) / 2;
+-				obj_data.y += (height - obj_data.height) / 2;
++				/* (and where object-position puts it,
++				 * html_paint.c) */
++				int dx = (width - obj_data.width) / 2;
++				int dy = (height - obj_data.height) / 2;
++				html_paint_object_position(html, box, width,
++						height, obj_data.width,
++						obj_data.height, scale, &dx, &dy);
++				obj_data.x += dx;
++				obj_data.y += dy;
+ 				if (fit_clip.x0 < x + padding_left)
+ 					fit_clip.x0 = x + padding_left;
+ 				if (fit_clip.y0 < y + padding_top)
+@@ -2329,6 +2307,9 @@
+ 			return false;
+ 	}
+ 
++	if (round_clip && !html_paint_end(ctx))
++		return false;
++
+ 	if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
+ 			box->type == BOX_TABLE_CELL || box->type == BOX_INLINE)
+ 		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -18,7 +18,7 @@
+ 
+ /**
+  * \file
+- * implementation of content for image/svg using libsvgtiny.
++ * implementation of content for image/svg (OSSys: using LunaSVG).
+  */
+ 
+ #include <assert.h>
+@@ -26,50 +26,32 @@
+ #include <string.h>
+ #include <stdlib.h>
+ 
+-#include <svgtiny.h>
+ 
+ #include "utils/messages.h"
+ #include "utils/utils.h"
+ #include "utils/nsurl.h"
+ #include "netsurf/plotters.h"
++#include "netsurf/plot_paint.h"
++#include "netsurf/paint_svg.h"
+ #include "netsurf/content.h"
+ #include "content/content_protected.h"
+ #include "content/content_factory.h"
+ 
+ #include "image/svg.h"
+ 
++/* (OSSys) SVG is LunaSVG's (paint/paint_svg.cpp), drawn by the front end's
++ * drawing layer (the paint plotter): the document is parsed once, when its
++ * data is complete; <use>, <symbol>, gradients, patterns, masks, clipping
++ * paths, <style> and its selectors, and text all drawn. */
++
+ typedef struct svg_content {
+ 	struct content base;
+ 
+-	struct svgtiny_diagram *diagram;
+-
+-	int current_width;
+-	int current_height;
++	void *document;
++	float width, height;	/* its own size */
+ } svg_content;
+ 
+ 
+-
+-static nserror svg_create_svg_data(svg_content *c)
+-{
+-	c->diagram = svgtiny_create();
+-	if (c->diagram == NULL)
+-		goto no_memory;
+-
+-	c->current_width = INT_MAX;
+-	c->current_height = INT_MAX;
+-
+-	return NSERROR_OK;
+-
+-no_memory:
+-	content_broadcast_error(&c->base, NSERROR_NOMEM, NULL);
+-	return NSERROR_NOMEM;
+-}
+-
+-
+-/**
+- * Create a CONTENT_SVG.
+- */
+-
+ static nserror svg_create(const content_handler *handler,
+ 		lwc_string *imime_type, const struct http_parameter *params,
+ 		struct llcache_handle *llcache, const char *fallback_charset,
+@@ -89,30 +71,31 @@
+ 		return error;
+ 	}
+ 
+-	error = svg_create_svg_data(svg);
+-	if (error != NSERROR_OK) {
+-		free(svg);
+-		return error;
+-	}
+-
+ 	*c = (struct content *) svg;
+ 
+ 	return NSERROR_OK;
+ }
+ 
+ 
+-
+ /**
+- * Convert a CONTENT_SVG for display.
++ * Convert a CONTENT_SVG for display: its document parsed.
+  */
+ 
+ static bool svg_convert(struct content *c)
+ {
+-	/*c->title = malloc(100);
+-	if (c->title)
+-		snprintf(c->title, 100, messages_get("svgTitle"),
+-				width, height, c->source_size);*/
+-	//c->size += ?;
++	svg_content *svg = (svg_content *) c;
++	const uint8_t *source_data;
++	size_t source_size;
++
++	source_data = content__get_source_data(c, &source_size);
++	if (svg->document == NULL && source_data != NULL && source_size > 0)
++		svg->document = paint_svg_load((const char *) source_data,
++				source_size);
++	if (svg->document != NULL) {
++		paint_svg_size(svg->document, &svg->width, &svg->height);
++		c->width = (int) (svg->width + 0.5f);
++		c->height = (int) (svg->height + 0.5f);
++	}
+ 	content_set_ready(c);
+ 	content_set_done(c);
+ 	/* Done: update status bar */
+@@ -122,45 +105,19 @@
+ }
+ 
+ /**
+- * Reformat a CONTENT_SVG.
++ * Reformat a CONTENT_SVG: its size is its own.
+  */
+ 
+ static void svg_reformat(struct content *c, int width, int height)
+ {
+ 	svg_content *svg = (svg_content *) c;
+-	const uint8_t *source_data;
+-	size_t source_size;
+-
+-	assert(svg->diagram);
+-
+-	/* Avoid reformats to same width/height as we already reformatted to */
+-	if (width != svg->current_width || height != svg->current_height) {
+-		source_data = content__get_source_data(c, &source_size);
+-
+-		/* (OSSys) parsed again into a diagram of its own: svgtiny_parse
+-		 * adds to the shapes a diagram has, so each reformat drew
+-		 * them all once more */
+-		if (svg->diagram->shape_count > 0) {
+-			struct svgtiny_diagram *d = svgtiny_create();
+-			if (d != NULL) {
+-				svgtiny_free(svg->diagram);
+-				svg->diagram = d;
+-			}
+-		}
+-
+-		svgtiny_parse(svg->diagram,
+-			      (const char *)source_data,
+-			      source_size,
+-			      nsurl_access(content_get_url(c)),
+-			      width,
+-			      height);
+-
+-		svg->current_width = width;
+-		svg->current_height = height;
++	if (svg->document != NULL && svg->width > 0 && svg->height > 0) {
++		c->width = (int) (svg->width + 0.5f);
++		c->height = (int) (svg->height + 0.5f);
++	} else {
++		c->width = width;
++		c->height = height;
+ 	}
+-
+-	c->width = svg->diagram->width;
+-	c->height = svg->diagram->height;
+ }
+ 
+ 
+@@ -180,92 +137,31 @@
+ 		    colour background_colour)
+ {
+ 	svg_content *svg = (svg_content *) c;
+-	float transform[6];
+-	struct svgtiny_diagram *diagram = svg->diagram;
+-	int px, py;
+-	unsigned int i;
+-	plot_font_style_t fstyle = *plot_style_font;
+-	plot_style_t pstyle;
+-	nserror res;
+-
+-	assert(diagram);
+-
+-	transform[0] = (float) width / (float) c->width;
+-	transform[1] = 0;
+-	transform[2] = 0;
+-	transform[3] = (float) height / (float) c->height;
+-	transform[4] = x;
+-	transform[5] = y;
+-	/* (OSSys) preserveAspectRatio's default, xMidYMid meet: the same scale
+-	 * both ways, the smaller, centred in the box */
+-	if (!diagram->stretch && diagram->sized && transform[0] != transform[3] &&
+-			transform[0] > 0 && transform[3] > 0) {
+-		float s = transform[0] < transform[3] ? transform[0] : transform[3];
+-		transform[4] = x + (width - s * c->width) / 2;
+-		transform[5] = y + (height - s * c->height) / 2;
+-		transform[0] = transform[3] = s;
+-	}
++	struct plot_paint_op op;
++	float sx, sy;
+ 
+-#define BGR(c) ((c) == svgtiny_TRANSPARENT ? NS_TRANSPARENT :		\
+-		((svgtiny_RED((c))) |					\
+-		 (svgtiny_GREEN((c)) << 8) |				\
+-		 (svgtiny_BLUE((c)) << 16)))
+-
+-	for (i = 0; i != diagram->shape_count; i++) {
+-		if (diagram->shape[i].path) {
+-			/* (OSSys) the width unrounded, the fill rule, the line's
+-			 * ends and the opacities */
+-			const struct svgtiny_shape *sh = &diagram->shape[i];
+-			memset(&pstyle, 0, sizeof pstyle);
+-			pstyle.stroke_width = (plot_style_fixed)
+-					(sh->stroke_width * PLOT_STYLE_SCALE + 0.5f);
+-			pstyle.stroke_colour = BGR(sh->stroke);
+-			pstyle.fill_colour = BGR(sh->fill);
+-			pstyle.stroke_type = sh->stroke == svgtiny_TRANSPARENT ?
+-					PLOT_OP_TYPE_NONE : PLOT_OP_TYPE_SOLID;
+-			pstyle.fill_type = sh->fill == svgtiny_TRANSPARENT ?
+-					PLOT_OP_TYPE_NONE : PLOT_OP_TYPE_SOLID;
+-			pstyle.path_evenodd = sh->fill_rule == svgtiny_FILL_EVENODD;
+-			pstyle.path_cap = sh->stroke_linecap;
+-			pstyle.fill_transparency = (uint8_t) (255.5f -
+-					255 * sh->fill_opacity);
+-			pstyle.stroke_transparency = (uint8_t) (255.5f -
+-					255 * sh->stroke_opacity);
+-			res = ctx->plot->path(ctx,
+-					&pstyle,
+-					diagram->shape[i].path,
+-					diagram->shape[i].path_length,
+-					transform);
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
++	if (svg->document == NULL || ctx->plot->paint == NULL ||
++			!(svg->width > 0 && svg->height > 0))
++		return true;
+ 
+-		} else if (diagram->shape[i].text) {
+-			px = transform[0] * diagram->shape[i].text_x +
+-				transform[2] * diagram->shape[i].text_y +
+-				transform[4];
+-			py = transform[1] * diagram->shape[i].text_x +
+-				transform[3] * diagram->shape[i].text_y +
+-				transform[5];
+-
+-			fstyle.background = 0xffffff;
+-			fstyle.foreground = 0x000000;
+-			fstyle.size = (8 * PLOT_STYLE_SCALE) * scale;
+-
+-			res = ctx->plot->text(ctx,
+-					      &fstyle,
+-					      px, py,
+-					      diagram->shape[i].text,
+-					      strlen(diagram->shape[i].text));
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
+-		}
++	memset(&op, 0, sizeof op);
++	op.kind = PLOT_PAINT_SVG;
++	op.u.svg.document = svg->document;
++	sx = (float) width / svg->width;
++	sy = (float) height / svg->height;
++	op.u.svg.m[0] = sx;
++	op.u.svg.m[3] = sy;
++	op.u.svg.m[4] = x;
++	op.u.svg.m[5] = y;
++	/* preserveAspectRatio's default, xMidYMid meet: the same scale both
++	 * ways, the smaller, centred in the box (none: stretched) */
++	if (sx != sy && !paint_svg_stretch(svg->document)) {
++		float s = sx < sy ? sx : sy;
++		op.u.svg.m[0] = op.u.svg.m[3] = s;
++		op.u.svg.m[4] = x + (width - s * svg->width) / 2;
++		op.u.svg.m[5] = y + (height - s * svg->height) / 2;
+ 	}
+-
+-#undef BGR
+-
+-	return true;
++	return ctx->plot->paint(ctx, &op) == NSERROR_OK;
+ }
+ 
+ 
+@@ -337,8 +233,9 @@
+ {
+ 	svg_content *svg = (svg_content *) c;
+ 
+-	if (svg->diagram != NULL)
+-		svgtiny_free(svg->diagram);
++	if (svg->document != NULL)
++		paint_svg_free(svg->document);
++	svg->document = NULL;
+ }
+ 
+ 
+@@ -357,13 +254,7 @@
+ 		return error;
+ 	}
+ 
+-	/* Simply replay create/convert */
+-	error = svg_create_svg_data(svg);
+-	if (error != NSERROR_OK) {
+-		content_destroy(&svg->base);
+-		return error;
+-	}
+-
++	/* Simply replay convert */
+ 	if (old->status == CONTENT_STATUS_READY ||
+ 			old->status == CONTENT_STATUS_DONE) {
+ 		if (svg_convert(&svg->base) == false) {
+--- a/desktop/knockout.c
++++ b/desktop/knockout.c
+@@ -931,14 +931,6 @@
+  * \param name The name of the group being started.
+  * \return NSERROR_OK on success else error code.
+  */
+-/* (OSSys) The groups begun and not yet ended, as bits: 1 for one of a CSS
+- * transform's (html_redraw_transformed), which the front end draws into a
+- * picture of its own; what was queued is drawn before such a group begins
+- * and before it ends, so that nothing drawn into the picture knocks out
+- * what is drawn on the screen, nor the reverse. */
+-static uint64_t knockout_transform_groups;
+-static int knockout_group_depth;
+-
+ static nserror
+ knockout_plot_group_start(const struct redraw_context *ctx, const char *name)
+ {
+@@ -946,17 +938,6 @@
+ 		return NSERROR_OK;
+ 	}
+ 
+-	if (strncmp(name, "ossys:transform:", 16) == 0) {
+-		nserror res = knockout_plot_flush(ctx);
+-		if (res != NSERROR_OK)
+-			return res;
+-		if (name[16] == '0' && knockout_group_depth < 64)
+-			knockout_transform_groups |= 1ull << knockout_group_depth++;
+-		return real_plot.group_start(ctx, name);
+-	}
+-	if (knockout_group_depth < 64)
+-		knockout_transform_groups &= ~(1ull << knockout_group_depth++);
+-
+ 	knockout_entries[knockout_entry_cur].data.group_start.name = name;
+ 	knockout_entries[knockout_entry_cur].type = KNOCKOUT_PLOT_GROUP_START;
+ 	if (++knockout_entry_cur >= KNOCKOUT_ENTRIES) {
+@@ -980,14 +961,6 @@
+ 		return NSERROR_OK;
+ 	}
+ 
+-	if (knockout_group_depth > 0 && (knockout_transform_groups &
+-			(1ull << --knockout_group_depth))) {
+-		nserror res = knockout_plot_flush(ctx);
+-		if (res != NSERROR_OK)
+-			return res;
+-		return real_plot.group_end(ctx);
+-	}
+-
+ 	knockout_entries[knockout_entry_cur].type = KNOCKOUT_PLOT_GROUP_END;
+ 	if (++knockout_entry_cur >= KNOCKOUT_ENTRIES) {
+ 		return knockout_plot_flush(ctx);
+@@ -1034,6 +1007,19 @@
+ }
+ 
+ 
++/* (OSSys) The paint plotter (groups, rounded shapes, shadows, SVG): what
++ * was queued is drawn first, so that nothing drawn into a group knocks out
++ * what is drawn beside it, nor the reverse. */
++static nserror
++knockout_plot_paint(const struct redraw_context *ctx,
++		const struct plot_paint_op *op)
++{
++	nserror res = knockout_plot_flush(ctx);
++	if (res != NSERROR_OK || real_plot.paint == NULL)
++		return res;
++	return real_plot.paint(ctx, op);
++}
++
+ /**
+  * knockout plotter operation table
+  */
+@@ -1050,5 +1036,6 @@
+ 	.group_end = knockout_plot_group_end,
+ 	.flush = knockout_plot_flush,
+ 	.path = knockout_plot_path,
++	.paint = knockout_plot_paint,
+ 	.option_knockout = true,
+ };
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -41,6 +41,8 @@
+ #include "framebuffer/framebuffer.h"
+ #include "framebuffer/font.h"
+ #include "framebuffer/bitmap.h"
++#include "framebuffer/fb_paint.h"
++#include "netsurf/plot_paint.h"
+ 
+ /* netsurf framebuffer library handle */
+ static nsfb_t *nsfb;
+@@ -58,9 +60,18 @@
+ 		return 1;
+ 	return (255 - t) / 255.0f;
+ }
+-static void fb_fill_alpha(const nsfb_bbox_t *r, colour c, float a);
+-static void fb_polygon_alpha(const int *p, unsigned int n, colour c, float a);
+-static void fb_line_alpha(const nsfb_bbox_t *r, int width, colour c, float a);
++/* (OSSys) A group is drawn by the drawing layer (fb_paint.c), and so is
++ * anything translucent, onto the framebuffer. */
++static bool fb_layer(colour c)
++{
++	if (fbz_active())
++		return true;
++	if (fb_alpha(c) < 1) {
++		fbz_use(nsfb);
++		return true;
++	}
++	return false;
++}
+ 
+ 
+ /**
+@@ -80,6 +91,10 @@
+ 	nsfb_clip.x1 = clip->x1;
+ 	nsfb_clip.y1 = clip->y1;
+ 
++	if (fbz_active()) {
++		fbz_clip(&nsfb_clip);
++		return NSERROR_OK;
++	}
+ 	if (!nsfb_plot_set_clip(nsfb, &nsfb_clip)) {
+ 		return NSERROR_INVALID;
+ 	}
+@@ -108,6 +123,10 @@
+ 	       const plot_style_t *style,
+ 	       int x, int y, int radius, int angle1, int angle2)
+ {
++	if (fb_layer(style->fill_colour)) {
++		fbz_arc(x, y, radius, angle1, angle2, style->fill_colour);
++		return NSERROR_OK;
++	}
+ 	if (!nsfb_plot_arc(nsfb, x, y, radius, angle1, angle2, style->fill_colour)) {
+ 		return NSERROR_INVALID;
+ 	}
+@@ -138,6 +157,10 @@
+ 	ellipse.x1 = x + radius;
+ 	ellipse.y1 = y + radius;
+ 
++	if (fb_layer(style->fill_colour) || fb_layer(style->stroke_colour)) {
++		fbz_disc(x, y, radius, style);
++		return NSERROR_OK;
++	}
+ 	if (style->fill_type != PLOT_OP_TYPE_NONE) {
+ 		nsfb_plot_ellipse_fill(nsfb, &ellipse, style->fill_colour);
+ 	}
+@@ -187,11 +210,10 @@
+ 
+ 		pen.stroke_colour = style->stroke_colour;
+ 		pen.stroke_width = plot_style_fixed_to_int(style->stroke_width);
+-		if (pen.stroke_type == NFSB_PLOT_OPTYPE_SOLID &&
+-				fb_alpha(style->stroke_colour) < 1)
+-			fb_line_alpha(&rect, pen.stroke_width,
+-					style->stroke_colour,
+-					fb_alpha(style->stroke_colour));
++		if (fb_layer(style->stroke_colour))
++			fbz_line(&rect, pen.stroke_width, style->stroke_colour,
++					style->stroke_type == PLOT_OP_TYPE_DOT ? 1 :
++					style->stroke_type == PLOT_OP_TYPE_DASH ? 2 : 0);
+ 		else
+ 			nsfb_plot_line(nsfb, &rect, &pen);
+ 	}
+@@ -228,29 +250,19 @@
+ 	rect.y1 = nsrect->y1;
+ 
+ 	if (style->fill_type != PLOT_OP_TYPE_NONE) {
+-		float a = fb_alpha(style->fill_colour);
+-		if (a < 1)
+-			fb_fill_alpha(&rect, style->fill_colour, a);
++		if (fb_layer(style->fill_colour))
++			fbz_fill(&rect, style->fill_colour);
+ 		else
+ 			nsfb_plot_rectangle_fill(nsfb, &rect, style->fill_colour);
+ 	}
+ 
+ 	if (style->stroke_type != PLOT_OP_TYPE_NONE &&
+-			style->stroke_type != PLOT_OP_TYPE_DOT &&
+-			style->stroke_type != PLOT_OP_TYPE_DASH &&
+-			fb_alpha(style->stroke_colour) < 1) {
+-		/* (a translucent outline: its four sides as fills) */
+-		int w = plot_style_fixed_to_int(style->stroke_width);
+-		float a = fb_alpha(style->stroke_colour);
+-		nsfb_bbox_t s4[4];
+-		if (w < 1)
+-			w = 1;
+-		s4[0] = (nsfb_bbox_t) { rect.x0, rect.y0, rect.x1, rect.y0 + w };
+-		s4[1] = (nsfb_bbox_t) { rect.x0, rect.y1 - w, rect.x1, rect.y1 };
+-		s4[2] = (nsfb_bbox_t) { rect.x0, rect.y0 + w, rect.x0 + w, rect.y1 - w };
+-		s4[3] = (nsfb_bbox_t) { rect.x1 - w, rect.y0 + w, rect.x1, rect.y1 - w };
+-		for (int k = 0; k < 4; k++)
+-			fb_fill_alpha(&s4[k], style->stroke_colour, a);
++			fb_layer(style->stroke_colour)) {
++		/* (in a group, or translucent: its four sides as fills) */
++		fbz_rectangle(&rect, plot_style_fixed_to_int(style->stroke_width),
++				style->stroke_colour,
++				style->stroke_type == PLOT_OP_TYPE_DOT ? 1 :
++				style->stroke_type == PLOT_OP_TYPE_DASH ? 2 : 0);
+ 	} else if (style->stroke_type != PLOT_OP_TYPE_NONE) {
+ 		if (style->stroke_type == PLOT_OP_TYPE_DOT) {
+ 			dotted = true;
+@@ -288,9 +300,8 @@
+ 		   const int *p,
+ 		   unsigned int n)
+ {
+-	float a = fb_alpha(style->fill_colour);
+-	if (a < 1) {
+-		fb_polygon_alpha(p, n, style->fill_colour, a);
++	if (fb_layer(style->fill_colour)) {
++		fbz_polygon(p, n, style->fill_colour);
+ 		return NSERROR_OK;
+ 	}
+ 	if (!nsfb_plot_polygon(nsfb, p, n, style->fill_colour)) {
+@@ -300,465 +311,6 @@
+ }
+ 
+ 
+-/* (OSSys) Paths (SVG pictures): each Bezier curve flattened into lines,
+- * the path filled by the nonzero or the even-odd rule and stroked, with edges
+- * smoothed, straight into the surface. The fill is worked out a row of pixels
+- * at a time, from four lines across each row and the exact part of each pixel
+- * they cross; the stroke is every line's distance from each pixel near it,
+- * joins round, ends as the path asks. */
+-struct fbp_pt { float x, y; };
+-struct fbp_path {
+-	struct fbp_pt *pt;	/* points, every subpath's in turn */
+-	int *start;		/* where each subpath starts in pt */
+-	bool *closed;		/* whether it was closed */
+-	int npt, npts, nsub, nsubs;
+-	float x0, y0, x1, y1;	/* the points' extent */
+-};
+-
+-static bool fbp_point(struct fbp_path *P, float x, float y)
+-{
+-	if (P->npt == P->npts) {
+-		int n = P->npts ? P->npts * 2 : 64;
+-		struct fbp_pt *pt = realloc(P->pt, n * sizeof *pt);
+-		if (pt == NULL)
+-			return false;
+-		P->pt = pt;
+-		P->npts = n;
+-	}
+-	P->pt[P->npt].x = x;
+-	P->pt[P->npt].y = y;
+-	P->npt++;
+-	if (x < P->x0) P->x0 = x;
+-	if (x > P->x1) P->x1 = x;
+-	if (y < P->y0) P->y0 = y;
+-	if (y > P->y1) P->y1 = y;
+-	return true;
+-}
+-
+-static bool fbp_subpath(struct fbp_path *P)
+-{
+-	if (P->nsub == P->nsubs) {
+-		int n = P->nsubs ? P->nsubs * 2 : 8;
+-		int *s = realloc(P->start, n * sizeof *s);
+-		bool *c;
+-		if (s == NULL)
+-			return false;
+-		P->start = s;
+-		c = realloc(P->closed, n * sizeof *c);
+-		if (c == NULL)
+-			return false;
+-		P->closed = c;
+-		P->nsubs = n;
+-	}
+-	P->start[P->nsub] = P->npt;
+-	P->closed[P->nsub] = false;
+-	P->nsub++;
+-	return true;
+-}
+-
+-/* The path in the surface's pixels: false if it is not one, or for want of
+- * memory. */
+-static bool fbp_flatten(struct fbp_path *P, const float *p, unsigned int n,
+-		const float t[6])
+-{
+-	unsigned int i = 0;
+-	float cx = 0, cy = 0;
+-#define TX(x, y) (t[0] * (x) + t[2] * (y) + t[4])
+-#define TY(x, y) (t[1] * (x) + t[3] * (y) + t[5])
+-	P->x0 = P->y0 = 1e30f;
+-	P->x1 = P->y1 = -1e30f;
+-	while (i < n) {
+-		int cmd = (int) p[i];
+-		if (cmd == PLOTTER_PATH_MOVE && i + 2 < n) {
+-			cx = TX(p[i + 1], p[i + 2]);
+-			cy = TY(p[i + 1], p[i + 2]);
+-			if (!fbp_subpath(P) || !fbp_point(P, cx, cy))
+-				return false;
+-			i += 3;
+-		} else if (cmd == PLOTTER_PATH_LINE && i + 2 < n) {
+-			if (P->nsub == 0 && (!fbp_subpath(P) || !fbp_point(P, cx, cy)))
+-				return false;
+-			cx = TX(p[i + 1], p[i + 2]);
+-			cy = TY(p[i + 1], p[i + 2]);
+-			if (!fbp_point(P, cx, cy))
+-				return false;
+-			i += 3;
+-		} else if (cmd == PLOTTER_PATH_BEZIER && i + 6 < n) {
+-			float x1 = TX(p[i + 1], p[i + 2]), y1 = TY(p[i + 1], p[i + 2]);
+-			float x2 = TX(p[i + 3], p[i + 4]), y2 = TY(p[i + 3], p[i + 4]);
+-			float x3 = TX(p[i + 5], p[i + 6]), y3 = TY(p[i + 5], p[i + 6]);
+-			float len = hypotf(x1 - cx, y1 - cy) + hypotf(x2 - x1, y2 - y1) +
+-					hypotf(x3 - x2, y3 - y2);
+-			int k, steps = (int) ceilf(sqrtf(len * 2.5f));
+-			if (steps < 1) steps = 1;
+-			if (steps > 256) steps = 256;
+-			if (P->nsub == 0 && (!fbp_subpath(P) || !fbp_point(P, cx, cy)))
+-				return false;
+-			for (k = 1; k <= steps; k++) {
+-				float u = (float) k / steps, v = 1 - u;
+-				float a = v * v * v, b = 3 * v * v * u, c = 3 * v * u * u,
+-						d = u * u * u;
+-				if (!fbp_point(P, a * cx + b * x1 + c * x2 + d * x3,
+-						a * cy + b * y1 + c * y2 + d * y3))
+-					return false;
+-			}
+-			cx = x3;
+-			cy = y3;
+-			i += 7;
+-		} else if (cmd == PLOTTER_PATH_CLOSE) {
+-			if (P->nsub > 0) {
+-				struct fbp_pt s = P->pt[P->start[P->nsub - 1]];
+-				P->closed[P->nsub - 1] = true;
+-				/* (a path goes on from where its subpath began) */
+-				cx = s.x;
+-				cy = s.y;
+-				if (i + 1 < n && (int) p[i + 1] != PLOTTER_PATH_MOVE) {
+-					if (!fbp_subpath(P) || !fbp_point(P, cx, cy))
+-						return false;
+-				}
+-			}
+-			i += 1;
+-		} else {
+-			return false;
+-		}
+-	}
+-#undef TX
+-#undef TY
+-	return P->npt > 0;
+-}
+-
+-/* The surface's pixels: 32-bit ones only (false otherwise). */
+-static bool fbp_surface(uint8_t **buf, int *line, int *w, int *h, bool *bgr)
+-{
+-	enum nsfb_format_e fmt;
+-	if (nsfb_get_geometry(nsfb, w, h, &fmt) != 0 ||
+-			nsfb_get_buffer(nsfb, buf, line) != 0)
+-		return false;
+-	if (fmt == NSFB_FMT_XRGB8888 || fmt == NSFB_FMT_ARGB8888)
+-		*bgr = false;
+-	else if (fmt == NSFB_FMT_XBGR8888 || fmt == NSFB_FMT_ABGR8888)
+-		*bgr = true;
+-	else
+-		return false;
+-	return true;
+-}
+-
+-/* A pixel covered a (0 to 1) by the colour c (NetSurf's 0xBBGGRR). */
+-static inline void fbp_blend(uint8_t *px, bool bgr, colour c, float a)
+-{
+-	uint32_t *q = (uint32_t *) px, v = *q;
+-	int r = c & 0xff, g = (c >> 8) & 0xff, b = (c >> 16) & 0xff;
+-	int k = (int) (a * 256 + 0.5f);
+-	int dr, dg, db;
+-	if (k <= 0)
+-		return;
+-	if (k > 256)
+-		k = 256;
+-	if (bgr) {
+-		dr = v & 0xff; dg = (v >> 8) & 0xff; db = (v >> 16) & 0xff;
+-	} else {
+-		db = v & 0xff; dg = (v >> 8) & 0xff; dr = (v >> 16) & 0xff;
+-	}
+-	dr += ((r - dr) * k) >> 8;
+-	dg += ((g - dg) * k) >> 8;
+-	db += ((b - db) * k) >> 8;
+-	if (bgr)
+-		*q = (v & 0xff000000) | (db << 16) | (dg << 8) | dr;
+-	else
+-		*q = (v & 0xff000000) | (dr << 16) | (dg << 8) | db;
+-}
+-
+-struct fbp_cross { float x; int dir; };
+-
+-static int fbp_cross_cmp(const void *a, const void *b)
+-{
+-	float d = ((const struct fbp_cross *) a)->x - ((const struct fbp_cross *) b)->x;
+-	return d < 0 ? -1 : d > 0 ? 1 : 0;
+-}
+-
+-/* Adds w to the coverage of the pixels from a to b (in pixels from the row's
+- * start, as fractions). */
+-static inline void fbp_span(float *acc, int W, float a, float b, float w)
+-{
+-	int ia, ib;
+-	if (a < 0) a = 0;
+-	if (b > W) b = W;
+-	if (b <= a)
+-		return;
+-	ia = (int) a;
+-	ib = (int) b;
+-	if (ia == ib) {
+-		acc[ia] += (b - a) * w;
+-		return;
+-	}
+-	acc[ia] += (ia + 1 - a) * w;
+-	for (int i = ia + 1; i < ib; i++)
+-		acc[i] += w;
+-	if (ib < W)
+-		acc[ib] += (b - ib) * w;
+-}
+-
+-#define FBP_ROWS 4	/* lines across each row of pixels */
+-
+-static void fbp_fill(const struct fbp_path *P, const nsfb_bbox_t *clip,
+-		uint8_t *buf, int line, bool bgr, colour c, float alpha,
+-		bool evenodd)
+-{
+-	int x0 = (int) floorf(P->x0), x1 = (int) ceilf(P->x1);
+-	int y0 = (int) floorf(P->y0), y1 = (int) ceilf(P->y1);
+-	int W, ne = 0, nc;
+-	float *acc;
+-	struct fbp_pt *e;	/* edges as pairs of points */
+-	struct fbp_cross *cr;
+-
+-	if (x0 < clip->x0) x0 = clip->x0;
+-	if (y0 < clip->y0) y0 = clip->y0;
+-	if (x1 > clip->x1) x1 = clip->x1;
+-	if (y1 > clip->y1) y1 = clip->y1;
+-	if (x1 <= x0 || y1 <= y0)
+-		return;
+-	W = x1 - x0;
+-	acc = malloc(W * sizeof *acc);
+-	e = malloc(2 * (P->npt + P->nsub) * sizeof *e);
+-	cr = malloc((P->npt + P->nsub) * sizeof *cr);
+-	if (acc == NULL || e == NULL || cr == NULL)
+-		goto out;
+-	/* every subpath closed, for filling */
+-	for (int s = 0; s < P->nsub; s++) {
+-		int a = P->start[s], b = s + 1 < P->nsub ? P->start[s + 1] : P->npt;
+-		for (int k = a; k < b; k++) {
+-			struct fbp_pt p = P->pt[k], q = P->pt[k + 1 < b ? k + 1 : a];
+-			if (p.y == q.y)
+-				continue;
+-			e[2 * ne] = p;
+-			e[2 * ne + 1] = q;
+-			ne++;
+-		}
+-	}
+-	for (int y = y0; y < y1; y++) {
+-		bool any = false;
+-		memset(acc, 0, W * sizeof *acc);
+-		for (int s = 0; s < FBP_ROWS; s++) {
+-			float sy = y + (s + 0.5f) / FBP_ROWS;
+-			int wind = 0;
+-			nc = 0;
+-			for (int k = 0; k < ne; k++) {
+-				struct fbp_pt p = e[2 * k], q = e[2 * k + 1];
+-				float ya = p.y < q.y ? p.y : q.y, yb = p.y < q.y ? q.y : p.y;
+-				if (sy < ya || sy >= yb)
+-					continue;
+-				cr[nc].x = p.x + (sy - p.y) * (q.x - p.x) / (q.y - p.y) - x0;
+-				cr[nc].dir = q.y > p.y ? 1 : -1;
+-				nc++;
+-			}
+-			if (nc < 2)
+-				continue;
+-			qsort(cr, nc, sizeof *cr, fbp_cross_cmp);
+-			for (int k = 0; k + 1 < nc; k++) {
+-				wind += evenodd ? 1 : cr[k].dir;
+-				if (evenodd ? (wind & 1) : wind != 0) {
+-					fbp_span(acc, W, cr[k].x, cr[k + 1].x,
+-							1.0f / FBP_ROWS);
+-					any = true;
+-				}
+-			}
+-		}
+-		if (!any)
+-			continue;
+-		for (int i = 0; i < W; i++) {
+-			float a = acc[i];
+-			if (a > 0)
+-				fbp_blend(buf + y * line + (x0 + i) * 4, bgr, c,
+-						(a > 1 ? 1 : a) * alpha);
+-		}
+-	}
+-out:
+-	free(acc);
+-	free(e);
+-	free(cr);
+-}
+-
+-static void fbp_stroke(const struct fbp_path *P, const nsfb_bbox_t *clip,
+-		uint8_t *buf, int line, bool bgr, colour c, float alpha,
+-		float hw, int cap)
+-{
+-	float m = hw + 2;
+-	int x0 = (int) floorf(P->x0 - m), x1 = (int) ceilf(P->x1 + m);
+-	int y0 = (int) floorf(P->y0 - m), y1 = (int) ceilf(P->y1 + m);
+-	int W, H;
+-	float *cov;
+-
+-	if (x0 < clip->x0) x0 = clip->x0;
+-	if (y0 < clip->y0) y0 = clip->y0;
+-	if (x1 > clip->x1) x1 = clip->x1;
+-	if (y1 > clip->y1) y1 = clip->y1;
+-	if (x1 <= x0 || y1 <= y0)
+-		return;
+-	W = x1 - x0;
+-	H = y1 - y0;
+-	cov = calloc((size_t) W * H, sizeof *cov);
+-	if (cov == NULL)
+-		return;
+-	for (int s = 0; s < P->nsub; s++) {
+-		int a = P->start[s], b = s + 1 < P->nsub ? P->start[s + 1] : P->npt;
+-		int nseg = P->closed[s] ? b - a : b - a - 1;
+-		if (b - a == 1 && cap != 0)
+-			nseg = 1;	/* (a dot, with round or square ends) */
+-		for (int k = 0; k < nseg; k++) {
+-			struct fbp_pt p = P->pt[a + k];
+-			struct fbp_pt q = P->pt[a + k + 1 < b ? a + k + 1 : a];
+-			float dx = q.x - p.x, dy = q.y - p.y;
+-			float len2 = dx * dx + dy * dy, len = sqrtf(len2);
+-			/* ends of the line: joins (round) unless it is the first or
+-			 * last of an open subpath */
+-			bool first = !P->closed[s] && k == 0;
+-			bool last = !P->closed[s] && k == nseg - 1;
+-			int sx0 = (int) floorf(fminf(p.x, q.x) - m), sx1 = (int) ceilf(fmaxf(p.x, q.x) + m);
+-			int sy0 = (int) floorf(fminf(p.y, q.y) - m), sy1 = (int) ceilf(fmaxf(p.y, q.y) + m);
+-			if (sx0 < x0) sx0 = x0;
+-			if (sy0 < y0) sy0 = y0;
+-			if (sx1 > x1) sx1 = x1;
+-			if (sy1 > y1) sy1 = y1;
+-			if (len2 < 1e-6f && cap != 1)
+-				continue;
+-			for (int y = sy0; y < sy1; y++) {
+-				float py = y + 0.5f - p.y;
+-				float *row = cov + (size_t) (y - y0) * W - x0;
+-				for (int x = sx0; x < sx1; x++) {
+-					float px = x + 0.5f - p.x, d, v, t;
+-					t = len2 > 1e-6f ? (px * dx + py * dy) / len2 : 0;
+-					if ((t < 0 && !(first && cap != 1)) ||
+-							(t > 1 && !(last && cap != 1))) {
+-						/* round: from the nearer end */
+-						float ex = t < 0 ? px : px - dx;
+-						float ey = t < 0 ? py : py - dy;
+-						d = sqrtf(ex * ex + ey * ey);
+-						v = hw - d + 0.5f;
+-					} else {
+-						/* across the line, and for a butt or
+-						 * square end, along it too */
+-						d = len > 0 ? fabsf(px * dy - py * dx) / len :
+-								sqrtf(px * px + py * py);
+-						v = hw - d + 0.5f;
+-						if ((first && cap != 1) || (last && cap != 1)) {
+-							float along = t * len;
+-							float ext = cap == 2 ? hw : 0;
+-							float w = 1;
+-							if (first && cap != 1) {
+-								float f = 0.5f + along + ext;
+-								if (f < w) w = f;
+-							}
+-							if (last && cap != 1) {
+-								float f = 0.5f + (len - along) + ext;
+-								if (f < w) w = f;
+-							}
+-							if (w < v) v = w;
+-						}
+-					}
+-					if (v <= 0)
+-						continue;
+-					if (v > 1)
+-						v = 1;
+-					if (v > row[x])
+-						row[x] = v;
+-				}
+-			}
+-		}
+-	}
+-	for (int y = 0; y < H; y++) {
+-		float *row = cov + (size_t) y * W;
+-		for (int x = 0; x < W; x++)
+-			if (row[x] > 0)
+-				fbp_blend(buf + (y0 + y) * line + (x0 + x) * 4, bgr, c,
+-						row[x] * alpha);
+-	}
+-	free(cov);
+-}
+-
+-/* (OSSys) A translucent fill of a rectangle (within the clip). */
+-static void fb_fill_alpha(const nsfb_bbox_t *r, colour c, float a)
+-{
+-	uint8_t *buf;
+-	int line, w, h;
+-	bool bgr;
+-	nsfb_bbox_t clip;
+-	int x0, y0, x1, y1;
+-	if (!fbp_surface(&buf, &line, &w, &h, &bgr))
+-		return;
+-	nsfb_plot_get_clip(nsfb, &clip);
+-	x0 = r->x0 > clip.x0 ? r->x0 : clip.x0;
+-	y0 = r->y0 > clip.y0 ? r->y0 : clip.y0;
+-	x1 = r->x1 < clip.x1 ? r->x1 : clip.x1;
+-	y1 = r->y1 < clip.y1 ? r->y1 : clip.y1;
+-	if (x0 < 0) x0 = 0;
+-	if (y0 < 0) y0 = 0;
+-	if (x1 > w) x1 = w;
+-	if (y1 > h) y1 = h;
+-	for (int y = y0; y < y1; y++)
+-		for (int x = x0; x < x1; x++)
+-			fbp_blend(buf + y * line + x * 4, bgr, c & 0xffffff, a);
+-}
+-
+-/* (OSSys) A translucent polygon, filled by the nonzero rule. */
+-static void fb_polygon_alpha(const int *p, unsigned int n, colour c, float a)
+-{
+-	struct fbp_path P;
+-	nsfb_bbox_t clip;
+-	uint8_t *buf;
+-	int line, w, h;
+-	bool bgr;
+-	memset(&P, 0, sizeof P);
+-	if (n < 3 || !fbp_surface(&buf, &line, &w, &h, &bgr))
+-		return;
+-	nsfb_plot_get_clip(nsfb, &clip);
+-	if (clip.x0 < 0) clip.x0 = 0;
+-	if (clip.y0 < 0) clip.y0 = 0;
+-	if (clip.x1 > w) clip.x1 = w;
+-	if (clip.y1 > h) clip.y1 = h;
+-	P.x0 = P.y0 = 1e30f;
+-	P.x1 = P.y1 = -1e30f;
+-	if (fbp_subpath(&P)) {
+-		unsigned int i;
+-		for (i = 0; i < n; i++)
+-			if (!fbp_point(&P, p[2 * i], p[2 * i + 1]))
+-				break;
+-		if (i == n && clip.x1 > clip.x0 && clip.y1 > clip.y0)
+-			fbp_fill(&P, &clip, buf, line, bgr, c & 0xffffff, a, false);
+-	}
+-	free(P.pt);
+-	free(P.start);
+-	free(P.closed);
+-}
+-
+-/* (OSSys) A translucent line, as wide as given, its ends square to it. */
+-static void fb_line_alpha(const nsfb_bbox_t *r, int width, colour c, float a)
+-{
+-	struct fbp_path P;
+-	nsfb_bbox_t clip;
+-	uint8_t *buf;
+-	int line, w, h;
+-	bool bgr;
+-	float hw = (width < 1 ? 1 : width) / 2.0f;
+-	memset(&P, 0, sizeof P);
+-	if (!fbp_surface(&buf, &line, &w, &h, &bgr))
+-		return;
+-	nsfb_plot_get_clip(nsfb, &clip);
+-	if (clip.x0 < 0) clip.x0 = 0;
+-	if (clip.y0 < 0) clip.y0 = 0;
+-	if (clip.x1 > w) clip.x1 = w;
+-	if (clip.y1 > h) clip.y1 = h;
+-	P.x0 = P.y0 = 1e30f;
+-	P.x1 = P.y1 = -1e30f;
+-	/* (NetSurf's lines run along pixel centres) */
+-	if (fbp_subpath(&P) && fbp_point(&P, r->x0 + 0.5f, r->y0 + 0.5f) &&
+-			fbp_point(&P, r->x1 + 0.5f, r->y1 + 0.5f) &&
+-			clip.x1 > clip.x0 && clip.y1 > clip.y0)
+-		fbp_stroke(&P, &clip, buf, line, bgr, c & 0xffffff, a, hw, 0);
+-	free(P.pt);
+-	free(P.start);
+-	free(P.closed);
+-}
+-
+ /**
+  * Plots a path.
+  *
+@@ -779,49 +331,8 @@
+ 		unsigned int n,
+ 		const float transform[6])
+ {
+-	struct fbp_path P;
+-	nsfb_bbox_t clip;
+-	uint8_t *buf;
+-	int line, w, h;
+-	bool bgr;
+-	float scale = sqrtf(fabsf(transform[0] * transform[3] -
+-			transform[1] * transform[2]));
+-
+-	memset(&P, 0, sizeof P);
+-	if (!fbp_surface(&buf, &line, &w, &h, &bgr)) {
+-		NSLOG(netsurf, INFO, "path: not a 32-bit surface");
+-		return NSERROR_OK;
+-	}
+-	nsfb_plot_get_clip(nsfb, &clip);
+-	if (clip.x0 < 0) clip.x0 = 0;
+-	if (clip.y0 < 0) clip.y0 = 0;
+-	if (clip.x1 > w) clip.x1 = w;
+-	if (clip.y1 > h) clip.y1 = h;
+-	if (clip.x1 <= clip.x0 || clip.y1 <= clip.y0)
+-		return NSERROR_OK;
+-	if (fbp_flatten(&P, p, n, transform)) {
+-		if (pstyle->fill_colour != NS_TRANSPARENT &&
+-				pstyle->fill_transparency < 255)
+-			fbp_fill(&P, &clip, buf, line, bgr, pstyle->fill_colour,
+-					(255 - pstyle->fill_transparency) / 255.0f,
+-					pstyle->path_evenodd);
+-		if (pstyle->stroke_colour != NS_TRANSPARENT &&
+-				pstyle->stroke_transparency < 255 &&
+-				pstyle->stroke_width > 0) {
+-			/* (a line thinner than a pixel: a pixel wide, fainter) */
+-			float sw = plot_style_fixed_to_float(pstyle->stroke_width) * scale;
+-			float a = (255 - pstyle->stroke_transparency) / 255.0f;
+-			if (sw < 1) {
+-				a *= sw;
+-				sw = 1;
+-			}
+-			fbp_stroke(&P, &clip, buf, line, bgr, pstyle->stroke_colour,
+-					a, sw / 2, pstyle->path_cap);
+-		}
+-	}
+-	free(P.pt);
+-	free(P.start);
+-	free(P.closed);
++	/* (OSSys) drawn by the drawing layer, smoothed */
++	fbz_path(nsfb, pstyle, p, n, transform);
+ 	return NSERROR_OK;
+ }
+ 
+@@ -870,6 +381,16 @@
+ 	unsigned char *bmptr;
+ 	nsfb_t *bm = (nsfb_t *)bitmap;
+ 
++	/* (OSSys) in a group: drawn by the drawing layer */
++	if (fbz_active()) {
++		loc.x0 = x;
++		loc.y0 = y;
++		loc.x1 = x + width;
++		loc.y1 = y + height;
++		fbz_bitmap(bm, &loc, repeat_x, repeat_y);
++		return NSERROR_OK;
++	}
++
+ 	/* x and y define coordinate of top left of of the initial explicitly
+ 	 * placed tile. The width and height are the image scaling and the
+ 	 * bounding box defines the extent of the repeat (which may go in all
+@@ -997,7 +518,13 @@
+ 			loc.y1 = loc.y0 + bglyph->bitmap.rows;
+ 
+ 			/* now, draw to our target surface */
+-			if (fb_alpha(fstyle->foreground) < 1 &&
++			if (fbz_active()) {
++				/* (OSSys) in a group */
++				fbz_glyph(&loc, bglyph->bitmap.buffer,
++						bglyph->bitmap.pitch,
++						bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO,
++						fstyle->foreground);
++			} else if (fb_alpha(fstyle->foreground) < 1 &&
+ 					bglyph->bitmap.width > 0 &&
+ 					bglyph->bitmap.rows > 0 &&
+ 					bglyph->bitmap.width * bglyph->bitmap.rows <= 65536) {
+@@ -1099,174 +626,13 @@
+ #endif
+ 
+ 
+-/* (OSSys) CSS transforms (content/handlers/html/redraw.c,
+- * html_redraw_transformed): a group named "ossys:transform:0 <w> <h> <a> <b>
+- * <c> <d> <e> <f>" is a box drawn into a picture of its own, w by h, on
+- * black; the group "ossys:transform:1" that follows it, the same drawn on
+- * white; and when that group ends, the picture is drawn onto what was the
+- * surface through the matrix (from the picture's pixels to the surface's),
+- * each channel's transparency the difference of the two. */
+-#define FB_GROUPS 64
+-static struct fb_group {
+-	int kind;	/* 0 another group, 1 the black pass, 2 the white */
+-	nsfb_t *saved, *black, *white;
+-	int w, h;
+-	float m[6];
+-	float alpha;	/* (OSSys) opacity */
+-} fb_groups[FB_GROUPS];
+-static int fb_group_depth;
+-
+-static nsfb_t *fb_picture(int w, int h, uint8_t fill)
+-{
+-	nsfb_t *p = nsfb_new(NSFB_SURFACE_RAM);
+-	enum nsfb_format_e fmt;
+-	uint8_t *buf;
+-	int line, sw, sh;
+-	nsfb_bbox_t all = { 0, 0, w, h };
+-
+-	if (p == NULL)
+-		return NULL;
+-	nsfb_get_geometry(nsfb, &sw, &sh, &fmt);
+-	if (nsfb_set_geometry(p, w, h, fmt) != 0 || nsfb_init(p) != 0 ||
+-			nsfb_get_buffer(p, &buf, &line) != 0) {
+-		nsfb_free(p);
+-		return NULL;
+-	}
+-	for (int y = 0; y < h; y++)
+-		memset(buf + y * line, fill, w * 4);
+-	nsfb_plot_set_clip(p, &all);
+-	return p;
+-}
+-
+-/* Bilinear: a picture's channel c at (u, v); outside it, out. */
+-static inline float fb_sample(const uint8_t *buf, int line, int w, int h,
+-		float u, float v, int c, float out)
+-{
+-	int x0 = (int) floorf(u), y0 = (int) floorf(v);
+-	float fx = u - x0, fy = v - y0, s = 0;
+-	for (int k = 0; k < 4; k++) {
+-		int x = x0 + (k & 1), y = y0 + (k >> 1);
+-		float wgt = ((k & 1) ? fx : 1 - fx) * ((k >> 1) ? fy : 1 - fy);
+-		s += wgt * ((x < 0 || y < 0 || x >= w || y >= h) ? out :
+-				buf[y * line + x * 4 + c]);
+-	}
+-	return s;
+-}
+-
+-static void fb_transform_draw(struct fb_group *g)
+-{
+-	uint8_t *dst, *bk, *wh;
+-	int dline, bline, wline, dw, dh;
+-	enum nsfb_format_e fmt;
+-	nsfb_bbox_t clip;
+-	float inv[6], det, xs[4], ys[4];
+-	int x0, y0, x1, y1;
+-	const float *m = g->m;
+-
+-	det = m[0] * m[3] - m[1] * m[2];
+-	if (fabsf(det) < 1e-6f || nsfb_get_buffer(g->saved, &dst, &dline) != 0 ||
+-			nsfb_get_buffer(g->black, &bk, &bline) != 0 ||
+-			nsfb_get_buffer(g->white, &wh, &wline) != 0)
+-		return;
+-	nsfb_get_geometry(g->saved, &dw, &dh, &fmt);
+-	nsfb_plot_get_clip(g->saved, &clip);
+-	inv[0] = m[3] / det; inv[1] = -m[1] / det;
+-	inv[2] = -m[2] / det; inv[3] = m[0] / det;
+-	inv[4] = -(inv[0] * m[4] + inv[2] * m[5]);
+-	inv[5] = -(inv[1] * m[4] + inv[3] * m[5]);
+-	for (int k = 0; k < 4; k++) {
+-		float u = (k & 1) ? g->w : 0, v = (k >> 1) ? g->h : 0;
+-		xs[k] = m[0] * u + m[2] * v + m[4];
+-		ys[k] = m[1] * u + m[3] * v + m[5];
+-	}
+-	x0 = (int) floorf(fminf(fminf(xs[0], xs[1]), fminf(xs[2], xs[3])));
+-	x1 = (int) ceilf(fmaxf(fmaxf(xs[0], xs[1]), fmaxf(xs[2], xs[3])));
+-	y0 = (int) floorf(fminf(fminf(ys[0], ys[1]), fminf(ys[2], ys[3])));
+-	y1 = (int) ceilf(fmaxf(fmaxf(ys[0], ys[1]), fmaxf(ys[2], ys[3])));
+-	if (x0 < clip.x0) x0 = clip.x0;
+-	if (y0 < clip.y0) y0 = clip.y0;
+-	if (x1 > clip.x1) x1 = clip.x1;
+-	if (y1 > clip.y1) y1 = clip.y1;
+-	if (x1 > dw) x1 = dw;
+-	if (y1 > dh) y1 = dh;
+-	if (x0 < 0) x0 = 0;
+-	if (y0 < 0) y0 = 0;
+-	for (int y = y0; y < y1; y++) {
+-		uint8_t *row = dst + y * dline;
+-		for (int x = x0; x < x1; x++) {
+-			/* (pixel centres) */
+-			float u = inv[0] * (x + 0.5f) + inv[2] * (y + 0.5f) + inv[4] - 0.5f;
+-			float v = inv[1] * (x + 0.5f) + inv[3] * (y + 0.5f) + inv[5] - 0.5f;
+-			if (u < -1 || v < -1 || u > g->w || v > g->h)
+-				continue;
+-			for (int c = 0; c < 3; c++) {
+-				float b = fb_sample(bk, bline, g->w, g->h, u, v, c, 0);
+-				float wt = fb_sample(wh, wline, g->w, g->h, u, v, c, 255);
+-				float d = row[x * 4 + c];
+-				float o = b + d * (wt - b) / 255.0f;
+-				/* (at its opacity) */
+-				o = d + (o - d) * g->alpha;
+-				row[x * 4 + c] = o < 0 ? 0 : o > 255 ? 255 : (uint8_t) (o + 0.5f);
+-			}
+-		}
+-	}
+-}
+-
++/* (OSSys) The paint plotter: groups, rounded shapes, shadows, SVG
++ * (fb_paint.c). */
+ static nserror
+-framebuffer_plot_group_start(const struct redraw_context *ctx, const char *name)
++framebuffer_plot_paint(const struct redraw_context *ctx,
++		const struct plot_paint_op *op)
+ {
+-	struct fb_group *g;
+-	if (fb_group_depth == FB_GROUPS)
+-		return NSERROR_OK;
+-	g = &fb_groups[fb_group_depth];
+-	if (strncmp(name, "ossys:transform:1", 17) == 0) {
+-		/* (the second pass of the group begun before: no group of its
+-		 * own) */
+-		if (fb_group_depth > 0 && fb_groups[fb_group_depth - 1].kind == 1) {
+-			g = &fb_groups[fb_group_depth - 1];
+-			g->white = fb_picture(g->w, g->h, 0xff);
+-			if (g->white != NULL) {
+-				g->kind = 2;
+-				nsfb = g->white;
+-			}
+-		}
+-		return NSERROR_OK;
+-	}
+-	memset(g, 0, sizeof *g);
+-	fb_group_depth++;
+-	if (strncmp(name, "ossys:transform:0 ", 18) == 0 &&
+-			sscanf(name + 18, "%d %d %f %f %f %f %f %f %f", &g->w, &g->h,
+-			&g->m[0], &g->m[1], &g->m[2], &g->m[3], &g->m[4],
+-			&g->m[5], &g->alpha) >= 8 && g->w > 0 && g->h > 0) {
+-		if (g->alpha <= 0 || g->alpha > 1)
+-			g->alpha = 1;
+-		g->black = fb_picture(g->w, g->h, 0);
+-		if (g->black != NULL) {
+-			g->kind = 1;
+-			g->saved = nsfb;
+-			nsfb = g->black;
+-		}
+-	}
+-	return NSERROR_OK;
+-}
+-
+-static nserror framebuffer_plot_group_end(const struct redraw_context *ctx)
+-{
+-	struct fb_group *g;
+-	if (fb_group_depth == 0)
+-		return NSERROR_OK;
+-	g = &fb_groups[--fb_group_depth];
+-	if (g->kind != 0) {
+-		nsfb = g->saved;
+-		if (g->kind == 2)
+-			fb_transform_draw(g);
+-		if (g->black != NULL)
+-			nsfb_free(g->black);
+-		if (g->white != NULL)
+-			nsfb_free(g->white);
+-	}
+-	g->kind = 0;
+-	return NSERROR_OK;
++	return fbz_paint(nsfb, op);
+ }
+ 
+ /** framebuffer plot operation table */
+@@ -1280,8 +646,7 @@
+ 	.path = framebuffer_plot_path,
+ 	.bitmap = framebuffer_plot_bitmap,
+ 	.text = framebuffer_plot_text,
+-	.group_start = framebuffer_plot_group_start,
+-	.group_end = framebuffer_plot_group_end,
++	.paint = framebuffer_plot_paint,
+ 	.option_knockout = true,
+ };
+ 
+--- a/frontends/framebuffer/Makefile
++++ b/frontends/framebuffer/Makefile
+@@ -172,7 +172,7 @@
+ # ----------------------------------------------------------------------------
+ 
+ # S_FRONTEND are sources purely for the framebuffer build
+-S_FRONTEND := gui.c framebuffer.c schedule.c bitmap.c fetch.c	\
++S_FRONTEND := gui.c framebuffer.c fb_paint.c schedule.c bitmap.c fetch.c	\
+ 	findfile.c corewindow.c local_history.c clipboard.c
+ 
+ # toolkit sources
+--- a/include/netsurf/plotters.h
++++ b/include/netsurf/plotters.h
+@@ -32,6 +32,7 @@
+ struct bitmap;
+ struct rect;
+ struct plotter_table;
++struct plot_paint_op;
+ 
+ typedef unsigned long bitmap_flags_t;
+ #define BITMAPF_NONE 0
+@@ -308,6 +309,20 @@
+ 			const struct redraw_context *ctx);
+ 
+ 	/**
++	 * (OSSys) Drawing the others cannot express: groups with their own
++	 * alpha, rounded shapes, shadows, SVG (netsurf/plot_paint.h).
++	 *
++	 * optional, may be NULL
++	 *
++	 * \param ctx The current redraw context.
++	 * \param op The operation.
++	 * \return NSERROR_OK on success else error code.
++	 */
++	nserror (*paint)(
++			const struct redraw_context *ctx,
++			const struct plot_paint_op *op);
++
++	/**
+ 	 * Only used internally by the knockout code. Must be NULL in
+ 	 * any front end display plotters or export plotters.
+ 	 *

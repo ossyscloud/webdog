@@ -1,0 +1,136 @@
+/*
+ * Copyright 2026 The OSSys authors
+ *
+ * This file is part of NetSurf, http://www.netsurf-browser.org/
+ *
+ * NetSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ *
+ * NetSurf is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
+/**
+ * \file
+ * Element state in the style system (OSSys).
+ *
+ * The states an element is in that change under the user and scripts, kept
+ * per document and told to libcss through the selection callbacks
+ * (css/select.c): hover (the element under the pointer and its ancestors in
+ * the flat tree, through shadow hosts and slots), active (while the select
+ * button is held on it, and its ancestors), focus (the element with the
+ * keyboard: a text field NetSurf gave the caret to, or a link, button or
+ * element with tabindex given it by a click, Tab and Shift-Tab, or a
+ * script's focus()), focus-within (its ancestors), focus-visible (focus
+ * given by the keyboard or a script, or a text field's), target (the
+ * element the address's fragment names), and a dialog shown modally and an
+ * open popover. The form states (:checked, :disabled, :enabled,
+ * :placeholder-shown, :indeterminate, :required, :optional, :read-only,
+ * :read-write) are read from the DOM as they are asked for; they are told
+ * here when they change in ways the DOM's mutation events do not say (a box
+ * ticked, a field typed in, a property set by a script).
+ *
+ * A change of state is a change at an element as a change of its class is
+ * (html/restyle.c), but only where it can matter: libcss says, for the
+ * document's style sheets, which states its selectors test and what the
+ * compounds that test them name (css_stylesheet_state_dependencies), so
+ * that the pointer going into or out of an element no rule could apply to
+ * does nothing at all; and a part whose new styles differ from the old only
+ * in what is painted is given them in place and drawn again, not built and
+ * laid out again.
+ *
+ * Also here: the user agent's rules for what state shows ([hidden],
+ * details and summary, dialog, popover), details opened by a click on its
+ * summary, popovers shown and hidden by their buttons (popovertarget) and
+ * light dismiss, Escape closing a modal dialog or a popover.
+ */
+
+#ifndef NETSURF_HTML_WEBSTATE_H
+#define NETSURF_HTML_WEBSTATE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <libcss/libcss.h>
+
+struct html_content;
+struct dom_node;
+struct box;
+
+/* (Selection callbacks: css/select.c.) */
+bool html_state_is_hover(struct dom_node *n);
+bool html_state_is_active(struct dom_node *n);
+bool html_state_is_focus(struct dom_node *n);
+bool html_state_is_target(struct dom_node *n);
+bool html_state_is_checked(struct dom_node *n);
+bool html_state_is_enabled(struct dom_node *n);
+bool html_state_is_disabled(struct dom_node *n);
+/** The other states, by pseudo-class name (libcss's node_has_state). */
+css_error html_state_node_has(void *pw, void *node, lwc_string *name,
+		bool *match);
+
+/** The user agent's rules for state (a sheet of the user agent's origin), or NULL. */
+css_stylesheet *html_state_sheet(void);
+
+/**
+ * The pointer is over an element (NULL: none, it left the window): the
+ * hover state follows. With press, the select button went down there
+ * (active, focus, light dismiss); with release, it went up.
+ */
+void html_state_pointer(struct html_content *c, struct dom_node *at,
+		bool press, bool release);
+
+/** A click at an element whose default was not prevented: summary, popovertarget. */
+void html_state_clicked(struct html_content *c, struct dom_node *at);
+
+/** The keyboard moved between text fields (html_set_focus): to is NULL when none has it. */
+void html_state_field_focus(struct html_content *c, struct dom_node *to);
+
+/** Gives an element focus (NULL: none), as a script's focus() or blur(); visible as by the keyboard. */
+void html_state_focus(struct html_content *c, struct dom_node *n, bool visible);
+
+/** The element with focus, or NULL (not a reference). */
+struct dom_node *html_state_focused(struct html_content *c);
+
+/** The element the address's fragment names (or NULL) is the target. */
+void html_state_target(struct html_content *c, struct dom_node *n);
+
+/** A state read from the DOM changed at an element (CSS_STATE_CHECKED...). */
+void html_state_changed(struct html_content *c, struct dom_node *n, uint32_t states);
+
+/** A dialog shown modally (or no longer), a popover opened (or closed): their states. */
+void html_state_set_modal(struct html_content *c, struct dom_node *n, bool on);
+void html_state_set_popover(struct html_content *c, struct dom_node *n, bool on);
+/** A checkbox's indeterminate (a script's). */
+void html_state_set_indeterminate(struct html_content *c, struct dom_node *n, bool on);
+/** Whether an element is an open popover / a modal dialog / indeterminate. */
+bool html_state_flag(struct dom_node *n, unsigned which);
+#define HTML_STATE_POPOVER 1
+#define HTML_STATE_MODAL 2
+#define HTML_STATE_INDETERMINATE 4
+
+/**
+ * A key the page's scripts did not prevent: Tab and Shift-Tab move focus,
+ * Return (and Space on a button) activates what has it, Escape closes a
+ * modal dialog or a popover. True if it was used.
+ */
+bool html_state_key(struct html_content *c, uint32_t key, bool shift);
+
+/** A dialog closes (open taken away, no longer modal; close). */
+void html_state_dialog_close(struct html_content *c, struct dom_node *n);
+
+/** Whether an element matches a state's pseudo-class, by its name (for scripts' matches()). */
+bool html_state_matches(struct dom_node *n, const char *name);
+
+/** Whether a click being made is the keyboard's (the pointer did not move). */
+bool html_state_synthetic(void);
+
+/** The document is going. */
+void html_state_destroy(struct html_content *c);
+
+#endif

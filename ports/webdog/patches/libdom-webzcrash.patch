@@ -1,0 +1,15 @@
+--- a/src/events/dispatch.c
++++ b/src/events/dispatch.c
+@@ -208,6 +208,12 @@
+ 	dom_string *type = NULL;
+ 	dom_exception err;
+ 
++	/* A node with no parent (a text node a script made and changed before
++	 * adding it anywhere) has nothing to tell: the event goes to the
++	 * parent, and there is none. */
++	if (et == NULL)
++		return DOM_NO_ERR;
++
+ 	err = _dom_mutation_event_create(&evt);
+ 	if (err != DOM_NO_ERR)
+ 		return err;

@@ -1,0 +1,85 @@
+/* Diagnostics for what pages need that WebDog lacks (included by duk_quickjs.c). With WEBDOG_MISSING=1 in the
+ * environment, each property a page reads from the window or from a DOM object and does not find is written to
+ * the log (standard error, WEBDOG_LOG) once for each page and name, as "missing: window.IntersectionObserver" or
+ * "missing: Element.prototype.animate". With it unset the hook is not installed and a read that finds nothing
+ * costs one test of a null pointer more than it did. */
+
+#include <string.h>
+
+#define WZ_BUCKETS 512
+
+struct wz_seen { struct wz_seen *next; JSContext *ctx; char name[]; };
+static struct wz_seen *wz_table[WZ_BUCKETS];
+static int wz_busy;
+
+static unsigned wz_hash(const void *c, const char *s)
+{
+	unsigned h = (unsigned)(uintptr_t)c * 2654435761u;
+	while (*s != '\0') h = h * 31 + (unsigned char)*s++;
+	return h % WZ_BUCKETS;
+}
+
+/* A property name that is a string and not one every probe of every library asks for. */
+static void wz_missing(JSContext *ctx, JSValueConst obj, JSAtom atom)
+{
+	if (wz_busy || JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT) return;
+	wz_busy = 1;
+	/* (What the engine's own scripts, ossys.js and intl.js, look for is not what the page asked.) */
+	JSAtom from = JS_GetScriptOrModuleName(ctx, 0);
+	if (from != 0) {
+		const char *file = JS_AtomToCString(ctx, from);
+		int own = file != NULL && (strcmp(file, "ossys.js") == 0 || strcmp(file, "intl.js") == 0);
+		if (file != NULL) JS_FreeCString(ctx, file);
+		JS_FreeAtom(ctx, from);
+		if (own) { wz_busy = 0; return; }
+	}
+	JSValue key = JS_AtomToValue(ctx, atom);
+	const char *prop = JS_IsString(key) ? JS_ToCString(ctx, key) : NULL;
+	if (prop != NULL && prop[0] != '\0' && !(prop[0] >= '0' && prop[0] <= '9') && strcmp(prop, "then") != 0 &&
+	    strcmp(prop, "toJSON") != 0 && strcmp(prop, "$$typeof") != 0 && strcmp(prop, "__esModule") != 0 &&
+	    strcmp(prop, "constructor") != 0 && strcmp(prop, "null") != 0 && strcmp(prop, "__proto__") != 0) {
+		char recv[96] = "";
+		JSValue g = JS_GetGlobalObject(ctx);
+		if (JS_VALUE_GET_PTR(g) == JS_VALUE_GET_PTR(obj)) {
+			strcpy(recv, "window");
+		} else if (JS_GetClassID(obj) == shared_obj_class) {
+			JSValue c = JS_GetPropertyStr(ctx, obj, "constructor");
+			if (JS_IsObject(c)) {
+				JSValue n = JS_GetPropertyStr(ctx, c, "name");
+				const char *name = JS_IsString(n) ? JS_ToCString(ctx, n) : NULL;
+				if (name != NULL && name[0] != '\0') snprintf(recv, sizeof recv, "%.60s.prototype", name);
+				if (name != NULL) JS_FreeCString(ctx, name);
+				JS_FreeValue(ctx, n);
+			}
+			JS_FreeValue(ctx, c);
+		}
+		JS_FreeValue(ctx, g);
+		if (recv[0] != '\0') {
+			char line[200];
+			snprintf(line, sizeof line, "%s.%.90s", recv, prop);
+			unsigned h = wz_hash(ctx, line);
+			struct wz_seen *s;
+			for (s = wz_table[h]; s != NULL; s = s->next)
+				if (s->ctx == ctx && strcmp(s->name, line) == 0) break;
+			if (s == NULL) {
+				s = malloc(sizeof *s + strlen(line) + 1);
+				if (s != NULL) {
+					s->ctx = ctx;
+					strcpy(s->name, line);
+					s->next = wz_table[h];
+					wz_table[h] = s;
+					fprintf(stderr, "missing: %s\n", line);
+				}
+			}
+		}
+	}
+	if (prop != NULL) JS_FreeCString(ctx, prop);
+	JS_FreeValue(ctx, key);
+	wz_busy = 0;
+}
+
+static void wz_init(JSRuntime *rt)
+{
+	const char *e = getenv("WEBDOG_MISSING");
+	if (e != NULL && e[0] != '\0' && e[0] != '0') JS_SetMissingCallback(rt, wz_missing);
+}

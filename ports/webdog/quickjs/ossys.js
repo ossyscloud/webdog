@@ -519,7 +519,11 @@ function matchCompound(e, c, scope) {
 		case "link": case "any-link": if (!(/^(a|area)$/i.test(e.nodeName) && e.hasAttribute("href"))) return false; break;
 		case "required": if (!e.hasAttribute("required")) return false; break;
 		case "optional": if (e.hasAttribute("required")) return false; break;
-		case "hover": case "active": case "focus": case "focus-within": case "focus-visible": case "visited": case "target": case "never": return false;
+		/* (OSSys element state: html/webstate.c) */
+		case "hover": case "active": case "focus": case "focus-within": case "focus-visible": case "target": case "open": case "modal":
+		case "popover-open": case "placeholder-shown": case "indeterminate": case "read-only": case "read-write":
+			if (!N.state("is", e, p.name)) return false; break;
+		case "visited": case "never": return false;
 		default: break;
 		}
 	}
@@ -2747,4 +2751,58 @@ for (const [k, v] of Object.entries({ UNSENT: 0, OPENED: 1, HEADERS_RECEIVED: 2,
 def(G, "XMLHttpRequest", XMLHttpRequest);
 def(G, "WebSocket", class WebSocket extends Target { constructor(url) { super(); this.url = url; this.readyState = 3; setTimeout(() => { this.dispatchEvent(simpleEvent("error")); this.dispatchEvent(simpleEvent("close", { code: 1006, reason: "", wasClean: false })); }, 0); } send() { } close() { } });
 def(G, "Worker", class Worker extends Target { constructor() { super(); throw new DOMException("NetSurf has no workers", "SecurityError"); } });
+/* ---- (OSSys) element state: focus, dialog, popover, details (html/webstate.c) ---- */
+{
+	const S = N.state;
+	def(HTMLElementP, "focus", function () { activeElement = S("focus", this, true) ? null : this; });
+	def(HTMLElementP, "blur", function () { if (activeElement === this) activeElement = null; S("blur", this); });
+	getter(DocumentP, "activeElement", function () { return (this === G.document && (N.focused() || S("focused"))) || activeElement || this.body; });
+	def(HTMLElementP, "click", function () {
+		if (this.hasAttribute("disabled")) return;
+		if (this.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }))) S("clicked", this);
+	});
+	/* (A property a script sets that a state is read from: the state is told.) */
+	const after = (P, name, bits) => {
+		if (!P) return;
+		let o = P, d;
+		while (o && !(d = Object.getOwnPropertyDescriptor(o, name))) o = Object.getPrototypeOf(o);
+		if (!d || !d.set) return;
+		Object.defineProperty(P, name, { get: d.get, set(v) { d.set.call(this, v); S("changed", this, bits); }, configurable: true, enumerable: true });
+	};
+	const InputP = protoOf("HTMLInputElement");
+	after(InputP, "checked", 0x40);
+	after(InputP, "value", 0x100);
+	after(protoOf("HTMLTextAreaElement"), "value", 0x100);
+	const indeterminate = new WeakSet();
+	if (InputP) getter(InputP, "indeterminate", function () { return indeterminate.has(this); },
+		function (v) { if (v) indeterminate.add(this); else indeterminate.delete(this); S("indeterminate", this, !!v); });
+	/* (details and dialog elements: open; a dialog's methods. Their elements are HTMLElements here.) */
+	const isA = (e, name) => e.localName === name;
+	getter(HTMLElementP, "open", function () { return isA(this, "details") || isA(this, "dialog") ? this.hasAttribute("open") : undefined; },
+		function (v) { if (!isA(this, "details") && !isA(this, "dialog")) return; if (v) this.setAttribute("open", ""); else this.removeAttribute("open"); });
+	const returnValues = new WeakMap();
+	getter(HTMLElementP, "returnValue", function () { return isA(this, "dialog") ? returnValues.get(this) || "" : undefined; }, function (v) { returnValues.set(this, String(v)); });
+	def(HTMLElementP, "show", function () { if (isA(this, "dialog") && !this.hasAttribute("open")) this.setAttribute("open", ""); });
+	def(HTMLElementP, "showModal", function () {
+		if (!isA(this, "dialog")) return;
+		if (this.hasAttribute("open")) { if (!S("is", this, "modal")) throw new DOMException("The dialog is open already", "InvalidStateError"); return; }
+		this.setAttribute("open", "");
+		S("modal", this, true);
+		const f = this.querySelector("[autofocus]") || this.querySelector("button, input:not([type=hidden]), select, textarea, a[href], [tabindex]");
+		if (f) f.focus();
+	});
+	def(HTMLElementP, "close", function (v) { if (!isA(this, "dialog") || !this.hasAttribute("open")) return; if (v !== undefined) returnValues.set(this, String(v)); S("close", this); });
+	getter(HTMLElementP, "popover", function () { const v = this.getAttribute("popover"); return v === null ? null : v === "manual" ? "manual" : "auto"; },
+		function (v) { if (v === null) this.removeAttribute("popover"); else this.setAttribute("popover", String(v)); });
+	const needPopover = (e) => { if (!e.hasAttribute("popover")) throw new DOMException("Not a popover", "NotSupportedError"); };
+	def(HTMLElementP, "showPopover", function () { needPopover(this); S("popover", this, true); });
+	def(HTMLElementP, "hidePopover", function () { needPopover(this); S("popover", this, false); });
+	def(HTMLElementP, "togglePopover", function (force) {
+		needPopover(this);
+		const on = force === undefined ? !S("is", this, "popover-open") : !!force;
+		S("popover", this, on);
+		return on;
+	});
+	def(G, "__ossysRestyleCounts", () => S("counts"));
+}
 })();

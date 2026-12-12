@@ -47,6 +47,8 @@
 #include "html/form_internal.h"
 #include "desktop/textarea.h"
 #include "html/webinput.h"
+#include "html/webstate.h"
+#include <libcss/libcss.h>
 
 /* ---- dispatching ----------------------------------------------------------- */
 
@@ -192,6 +194,7 @@ void html_input_destroy(struct html_content *html)
 			break;
 		}
 	unqueue(html);
+	html_state_destroy(html);
 }
 
 /* ---- the pointer ------------------------------------------------------------- */
@@ -330,23 +333,31 @@ static void hover(struct html_content *html, struct state *s, struct dom_node *t
 
 void html_input_mouse(struct html_content *html, browser_mouse_state mouse, int x, int y)
 {
-	if (html->jsthread == NULL || html->layout == NULL || html->document == NULL) return;
-	struct state *s = state_of(html, true);
-	if (s == NULL) return;
+	/* (A click the keyboard made, html/webstate.c: the pointer did nothing.) */
+	if (html->layout == NULL || html->document == NULL || html_state_synthetic()) return;
+	/* (The element under the pointer is the one :hover matches and the one scripts hear of: the same.) */
+	bool js = html->jsthread != NULL;
+	struct state *s = js ? state_of(html, true) : NULL;
+	if (js && s == NULL) return;
 	bool frame;
 	struct html_input_details d;
 	if (mouse & BROWSER_MOUSE_LEAVE) {
-		hover(html, s, NULL, x, y);
+		html_state_pointer(html, NULL, false, true);
+		if (js) hover(html, s, NULL, x, y);
 		return;
 	}
 	struct dom_node *at = element_at(html, x, y, &frame);
 	if (frame) {
 		/* (The frame's own document hears it; here, only that the pointer left what it was over.) */
-		hover(html, s, at, x, y);
+		html_state_pointer(html, at, false, true);
+		if (js) hover(html, s, at, x, y);
 		return;
 	}
 	if (at == NULL) return;
 	dom_node_ref(at); /* (held while scripts run) */
+	html_state_pointer(html, at, (mouse & BROWSER_MOUSE_PRESS_1) != 0,
+			!(mouse & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_HOLDING_1 | BROWSER_MOUSE_DRAG_1)));
+	if (!js) { dom_node_unref(at); return; }
 	hover(html, s, at, x, y);
 	int clicks = (mouse & (BROWSER_MOUSE_DOUBLE_CLICK | BROWSER_MOUSE_TRIPLE_CLICK)) ? 2 : 1;
 	if (mouse & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_PRESS_2)) {
@@ -392,7 +403,7 @@ static struct form_control *toggled;
 
 bool html_input_click(struct html_content *html, browser_mouse_state mouse, int x, int y, struct dom_node *node)
 {
-	if (html->jsthread == NULL || html->layout == NULL) return true;
+	if (html->layout == NULL) return true;
 	bool frame;
 	struct dom_node *at = element_at(html, x, y, &frame);
 	if (frame) return true;
@@ -401,6 +412,12 @@ bool html_input_click(struct html_content *html, browser_mouse_state mouse, int 
 	struct html_input_details d;
 	bool ok = true;
 	dom_node_ref(at);
+	if (html->jsthread == NULL) {
+		/* (What a click does to details, popovers: html/webstate.c) */
+		if (mouse & BROWSER_MOUSE_CLICK_1) html_state_clicked(html, at);
+		dom_node_unref(at);
+		return true;
+	}
 	struct state *s = state_of(html, false);
 	if (mouse & BROWSER_MOUSE_CLICK_1) {
 		mouse_details(html, &d, "click", x, y);
@@ -422,13 +439,27 @@ bool html_input_click(struct html_content *html, browser_mouse_state mouse, int 
 		d.detail = 1;
 		fire(at, &d, true, true);
 	}
+	if (ok && (mouse & BROWSER_MOUSE_CLICK_1)) html_state_clicked(html, at);
 	dom_node_unref(at);
 	return ok;
+}
+
+/* A check box or radio button was ticked or unticked: :checked (a radio button's group, all of it). */
+static void checked_changed(struct form_control *control)
+{
+	if (control->html == NULL || control->node == NULL) return;
+	if (control->type == GADGET_RADIO && control->form != NULL) {
+		for (struct form_control *o = control->form->controls; o != NULL; o = o->next)
+			if (o->type == GADGET_RADIO && o->node != NULL) html_state_changed(control->html, o->node, CSS_STATE_CHECKED);
+		return;
+	}
+	html_state_changed(control->html, control->node, CSS_STATE_CHECKED);
 }
 
 void html_input_toggled(struct form_control *control)
 {
 	toggled = control;
+	checked_changed(control);
 }
 
 void html_input_click_done(struct html_content *html, bool prevented)
@@ -442,6 +473,7 @@ void html_input_click_done(struct html_content *html, bool prevented)
 			c->selected = !c->selected;
 			dom_html_input_element_set_checked((dom_html_input_element *)c->node, c->selected);
 			if (c->box != NULL) html__redraw_a_box(html, c->box);
+			checked_changed(c);
 		}
 		return;
 	}
@@ -651,6 +683,8 @@ void html_input_typing(bool doing, uint32_t key)
 
 void html_input_text_changed(struct html_content *html, struct form_control *control)
 {
+	/* (:placeholder-shown, if a rule tests it) */
+	if (control->node != NULL) html_state_changed(html, control->node, CSS_STATE_PLACEHOLDER);
 	if (typing == 0 || control->syncing || control->node == NULL || html->jsthread == NULL) return;
 	const char *type = "insertText";
 	char data[8] = "";
@@ -742,21 +776,33 @@ void html_input_rebuild_done(struct html_content *html, bool success)
 
 void html_input_focus(struct html_content *html, struct form_control *from, struct form_control *to)
 {
-	if (html->jsthread == NULL || from == to || refocusing) return;
+	if (from == to || refocusing) return;
 	struct dom_node *fn = from != NULL ? from->node : NULL, *tn = to != NULL ? to->node : NULL;
-	if (fn != NULL) {
-		if (changed == fn) {
-			dom_node_unref(changed);
-			changed = NULL;
-			enqueue(html, fn, "change", 3, true, NULL, NULL, NULL);
-		}
-		enqueue(html, fn, "blur", 4, false, tn, NULL, NULL);
-		enqueue(html, fn, "focusout", 4, true, tn, NULL, NULL);
+	if (fn != NULL && html->jsthread != NULL && changed == fn) {
+		dom_node_unref(changed);
+		changed = NULL;
+		enqueue(html, fn, "change", 3, true, NULL, NULL, NULL);
 	}
-	if (tn != NULL) {
-		enqueue(html, tn, "focus", 4, false, fn, NULL, NULL);
-		enqueue(html, tn, "focusin", 4, true, fn, NULL, NULL);
+	/* (The element with focus, which :focus matches, follows; it tells scripts, html_input_focus_moved.) */
+	html_state_field_focus(html, tn);
+}
+
+void html_input_focus_moved(struct html_content *html, struct dom_node *from, struct dom_node *to)
+{
+	if (html->jsthread == NULL || refocusing) return;
+	if (from != NULL) {
+		enqueue(html, from, "blur", 4, false, to, NULL, NULL);
+		enqueue(html, from, "focusout", 4, true, to, NULL, NULL);
 	}
+	if (to != NULL) {
+		enqueue(html, to, "focus", 4, false, from, NULL, NULL);
+		enqueue(html, to, "focusin", 4, true, from, NULL, NULL);
+	}
+}
+
+bool html_input_shift(void)
+{
+	return (front_mods & HTML_INPUT_SHIFT) != 0;
 }
 
 void html_input_front_key(struct browser_window *root, bool down, const char *code, unsigned mods)

@@ -69,13 +69,15 @@ ns_host_tools() {
 # QuickJS-ng 0.18.0 (MIT), the release /bin/qjs is built from (toolchains/ports/quickjs), as a library for the
 # browsers: ns_quickjs <prefix> <compiler flags> builds the engine's files, as that recipe compiles them into
 # /bin/qjs, into <prefix>/lib/libqjs.a with <prefix>/include/quickjs.h, and prints the source directory (for its
-# LICENSE). ELinks's recipe calls it with no flags, WebDog's with -pthread.
+# LICENSE). ELinks's recipe calls it with no flags, WebDog's with -pthread and a patch (a third argument: a file of
+# changes to quickjs.c and quickjs.h, applied before the build).
 ns_qjs_url=https://github.com/quickjs-ng/quickjs/archive/refs/tags/v0.18.0.tar.gz
 ns_qjs_sha=28bcd89aa3683fd2a946537e5ce3f11cc46b5cbf3383c7561aaef3df5ff9f1dd
 ns_quickjs() {
-  local prefix="$1" flags="$2" qsrc f
+  local prefix="$1" flags="$2" patchfile="${3:-}" qsrc f
   qsrc="$(ns_unpack "$ns_qjs_url" "$ns_qjs_sha" "quickjs-$(printf %s "$prefix" | sha256sum | cut -c1-8)")"
   mkdir -p "$prefix/lib" "$prefix/include"
+  [ -z "$patchfile" ] || (cd "$qsrc" && patch -p1 -s < "$patchfile") >&2 || exit 1
   (cd "$qsrc" && for f in quickjs dtoa libregexp libunicode; do
      "$CC" -O2 -w -D_GNU_SOURCE $flags -c "$f.c" -o "$f.o" || exit 1
    done && "$AR" rcs "$prefix/lib/libqjs.a" quickjs.o dtoa.o libregexp.o libunicode.o) >&2 || exit 1

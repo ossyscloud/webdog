@@ -1,0 +1,53 @@
+# The scoreboard's sites (run.ts --sites with no addresses): public pages, none needing a login. One an address;
+# what follows # is a note. Keep to about thirty, of different kinds.
+
+# news
+https://www.bbc.co.uk/news
+https://www.theguardian.com/uk
+https://www.npr.org
+https://www.theregister.com
+https://news.ycombinator.com
+
+# reference
+https://en.wikipedia.org/wiki/RISC_OS
+https://developer.mozilla.org/en-US/docs/Web/CSS
+https://www.w3.org/TR/css-grid-1/
+https://archive.org
+
+# code
+https://github.com/torvalds/linux
+https://stackoverflow.com/questions
+https://pypi.org/project/requests/
+
+# government
+https://www.gov.uk
+https://www.nasa.gov
+
+# shops
+https://www.amazon.co.uk
+https://www.ebay.co.uk
+https://www.johnlewis.com
+
+# search engines
+https://duckduckgo.com
+https://www.bing.com
+https://www.google.com
+
+# documentation and product sites
+https://docs.python.org/3/
+https://nodejs.org/en
+https://react.dev
+https://www.rust-lang.org
+https://www.cloudflare.com
+https://www.w3schools.com
+https://www.python.org
+
+# video and social
+https://www.youtube.com
+https://www.reddit.com
+
+# plain, old-fashioned
+http://info.cern.ch
+https://example.com
+https://danluu.com
+https://www.gnu.org

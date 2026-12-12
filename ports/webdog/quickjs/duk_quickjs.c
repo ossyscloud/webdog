@@ -1555,6 +1555,9 @@ static void end_thread(duk_context *t)
 	free(t);
 }
 
+/* (WebDog diagnostics: the missing names and script errors' help; webzdiag.c) */
+#include "webzdiag.c"
+
 duk_context *duk_create_heap(duk_alloc_function a, duk_realloc_function r, duk_free_function f, void *udata, duk_fatal_function fatal_handler)
 {
 	(void)fatal_handler;
@@ -1568,6 +1571,7 @@ duk_context *duk_create_heap(duk_alloc_function a, duk_realloc_function r, duk_f
 		JS_NewClass(shared_rt, shared_obj_class, &(JSClassDef){ .class_name = "Object", .finalizer = obj_finalizer });
 		JS_NewClass(shared_rt, shared_thread_class, &(JSClassDef){ .class_name = "Thread", .finalizer = thread_finalizer });
 		JS_SetInterruptHandler(shared_rt, interrupt, NULL);
+		wz_init(shared_rt);
 		JS_SetHostPromiseRejectionTracker(shared_rt, rejection, NULL);
 	}
 	struct heap *h = calloc(1, sizeof *h);

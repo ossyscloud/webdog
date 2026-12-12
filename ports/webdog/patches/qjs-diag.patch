@@ -1,0 +1,295 @@
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -335,6 +335,7 @@
+ } JSClass;
+ 
+ struct JSRuntime {
++    JSMissingCallback *miss_cb; /* (WebDog) told of a read that found nothing; NULL when off */
+     JSMallocFunctions mf;
+     JSMallocState malloc_state;
+     JSArenaState arena_state;
+@@ -2388,6 +2389,11 @@
+     rt->user_opaque = opaque;
+ }
+ 
++void JS_SetMissingCallback(JSRuntime *rt, JSMissingCallback *cb)
++{
++    rt->miss_cb = cb;
++}
++
+ int JS_AddRuntimeFinalizer(JSRuntime *rt, JSRuntimeFinalizer *finalizer,
+                            void *arg)
+ {
+@@ -8597,8 +8603,130 @@
+     return JS_ThrowTypeError(ctx, "not a constructor");
+ }
+ 
++
++/* (The parser marks a call at the name of what is called: o is at its start; the '(' follows the name.) */
++static bool js_call_paren_after(const char *src, int srclen, int o, int *paren)
++{
++    int p = o;
++    unsigned char c = src[o];
++    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || c >= 0x80))
++        return false;
++    if (o > 0 && (src[o - 1] == '_' || src[o - 1] == '$' || (src[o - 1] >= '0' && src[o - 1] <= '9') ||
++                  (src[o - 1] >= 'a' && src[o - 1] <= 'z') || (src[o - 1] >= 'A' && src[o - 1] <= 'Z')))
++        return false;
++    while (p < srclen && (src[p] == '_' || src[p] == '$' || (src[p] >= '0' && src[p] <= '9') ||
++                          (src[p] >= 'a' && src[p] <= 'z') || (src[p] >= 'A' && src[p] <= 'Z') || (unsigned char)src[p] >= 0x80))
++        p++;
++    while (p < srclen && (src[p] == ' ' || src[p] == '\t'))
++        p++;
++    if (p >= srclen || src[p] != '(')
++        return false;
++    *paren = p;
++    return true;
++}
++
++/* Diagnostics (WebDog): the expression in the source text before the '.', '[' or '(' that the parser marked
++   (an OP_source_loc emitted before the property read or the call), written to buf; 0 if there is none.
++   mark is '(' for a call, 0 for a property read (a '.' followed by name, or a '['). Used only when an error
++   is thrown. */
++static int js_expr_before_mark(JSContext *ctx, char mark, const char *name, char *buf, int size)
++{
++    JSStackFrame *sf = ctx->rt->current_stack_frame;
++    JSObject *p;
++    JSFunctionBytecode *b;
++    const char *src;
++    int line, col, off, i, n, depth, srclen, cur, k;
++
++    if (!sf || !sf->cur_pc || JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
++        return 0;
++    p = JS_VALUE_GET_OBJ(sf->cur_func);
++    if (!js_class_has_bytecode(p->class_id))
++        return 0;
++    b = p->u.func.function_bytecode;
++    if (!b->source || !b->pc2line_buf)
++        return 0;
++    src = b->source;
++    srclen = b->source_len;
++    line = find_line_num(ctx, b, sf->cur_pc - b->byte_code_buf - 1, &col);
++    /* the source starts where the function does (columns of punctuation are one less than those of names) */
++    off = 0;
++    cur = b->line_num;
++    while (cur < line) {
++        while (off < srclen && src[off] != '\n')
++            off++;
++        if (off >= srclen)
++            return 0;
++        off++;
++        cur++;
++    }
++    off += (line == b->line_num) ? col - b->col_num : col - 1;
++    for (k = 0; k < 10; k++) {
++        static const signed char order[10] = { 1, 0, 2, 3, -1, 4, -2, 5, -3, 6 };
++        int o = off + order[k];
++        if (o <= 0 || o >= srclen)
++            continue;
++        if (mark == '(' ? js_call_paren_after(src, srclen, o, &o) :
++            mark ? src[o] == mark :
++            (src[o] == '.' ? (!name || strncmp(src + o + 1, name, strlen(name)) == 0) :
++             (src[o] == '[' && (!name || strncmp(src + o + 1, name, strlen(name)) == 0 ||
++                                ((src[o + 1] == '"' || src[o + 1] == '\'') && strncmp(src + o + 2, name, strlen(name)) == 0))))) {
++            off = o;
++            break;
++        }
++    }
++    if (k >= 10) {
++        /* (A peephole pass may have dropped the mark: the first '.name' after the last one that is left.) */
++        size_t nl = name ? strlen(name) : 0;
++        int o;
++        if (mark || nl == 0)
++            return 0;
++        for (o = off; o < srclen - (int)nl - 1 && o < off + 200; o++) {
++            if (src[o] == '.' && strncmp(src + o + 1, name, nl) == 0) {
++                unsigned char c = src[o + 1 + nl];
++                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'))
++                    break;
++            }
++        }
++        if (o >= srclen - (int)nl - 1 || o >= off + 200)
++            return 0;
++        off = o;
++    }
++    depth = 0;
++    for (i = off; i > 0 && off - i < 70; i--) {
++        unsigned char c = src[i - 1];
++        if (c == ')' || c == ']') {
++            depth++;
++        } else if (c == '(' || c == '[') {
++            if (depth == 0)
++                break;
++            depth--;
++        } else if (depth == 0 && !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++                                   c == '_' || c == '$' || c == '.' || c >= 0x80)) {
++            break;
++        }
++    }
++    n = off - i;
++    if (depth != 0 || n <= 0 || n >= size || n >= 70 || src[i] == '.')
++        return 0;
++    memcpy(buf, src + i, n);
++    buf[n] = 0;
++    return n;
++}
++
++static JSValue JS_ThrowTypeErrorReadProperty(JSContext *ctx, JSAtom atom, const char *what)
++{
++    char pbuf[ATOM_GET_STR_BUF_SIZE], ebuf[80];
++    JS_AtomGetStr(ctx, pbuf, sizeof(pbuf), atom);
++    if (js_expr_before_mark(ctx, 0, pbuf, ebuf, sizeof(ebuf)))
++        return JS_ThrowTypeError(ctx, "cannot read property '%s' of %s (%s is %s)", pbuf, what, ebuf, what);
++    return JS_ThrowTypeError(ctx, "cannot read property '%s' of %s", pbuf, what);
++}
++
+ static JSValue JS_ThrowTypeErrorNotAFunction(JSContext *ctx)
+ {
++    char ebuf[80];
++    if (js_expr_before_mark(ctx, '(', NULL, ebuf, sizeof(ebuf)))
++        return JS_ThrowTypeError(ctx, "%s is not a function", ebuf);
+     return JS_ThrowTypeError(ctx, "not a function");
+ }
+ 
+@@ -9123,9 +9251,9 @@
+     if (unlikely(tag != JS_TAG_OBJECT)) {
+         switch(tag) {
+         case JS_TAG_NULL:
+-            return JS_ThrowTypeErrorAtom(ctx, "cannot read property '%s' of null", prop);
++            return JS_ThrowTypeErrorReadProperty(ctx, prop, "null");
+         case JS_TAG_UNDEFINED:
+-            return JS_ThrowTypeErrorAtom(ctx, "cannot read property '%s' of undefined", prop);
++            return JS_ThrowTypeErrorReadProperty(ctx, prop, "undefined");
+         case JS_TAG_EXCEPTION:
+             return JS_EXCEPTION;
+         case JS_TAG_STRING:
+@@ -9262,6 +9390,8 @@
+     if (unlikely(throw_ref_error)) {
+         return JS_ThrowReferenceErrorNotDefined(ctx, prop);
+     } else {
++        if (unlikely(ctx->rt->miss_cb != NULL))
++            ctx->rt->miss_cb(ctx, obj, prop);
+         return JS_UNDEFINED;
+     }
+ }
+@@ -10058,9 +10188,9 @@
+         if (unlikely(atom == JS_ATOM_NULL))
+             return JS_EXCEPTION;
+         if (tag == JS_TAG_NULL) {
+-            JS_ThrowTypeErrorAtom(ctx, "cannot read property '%s' of null", atom);
++            JS_ThrowTypeErrorReadProperty(ctx, atom, "null");
+         } else {
+-            JS_ThrowTypeErrorAtom(ctx, "cannot read property '%s' of undefined", atom);
++            JS_ThrowTypeErrorReadProperty(ctx, atom, "undefined");
+         }
+         JS_FreeAtom(ctx, atom);
+         return JS_EXCEPTION;
+@@ -27093,6 +27223,7 @@
+     FuncCallType call_type;
+     int optional_chaining_label;
+     int import_line_num, import_col_num;
++    int lp_line = 0, lp_col = 0, br_line = 0, br_col = 0;
+     bool accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
+ 
+     call_type = FUNC_CALL_NORMAL;
+@@ -27406,6 +27537,7 @@
+                 return js_parse_error(s, "template literal cannot appear in an optional chain");
+             }
+             call_type = FUNC_CALL_TEMPLATE;
++            lp_line = 0;
+             goto parse_func_call2;
+         } else if (s->token.val == '(' && accept_lparen) {
+             int opcode, arg_count, drop_count;
+@@ -27414,6 +27546,8 @@
+         parse_func_call:
+             if (next_token(s))
+                 return -1;
++            lp_line = s->last_line_num; /* (the '(' : for error messages) */
++            lp_col = s->last_col_num;
+ 
+             if (call_type == FUNC_CALL_NORMAL) {
+             parse_func_call2:
+@@ -27631,6 +27765,8 @@
+                 if (next_token(s))
+                     return -1;
+             emit_func_call:
++                if (lp_line)
++                    emit_source_loc_at(s, lp_line, lp_col);
+                 switch(opcode) {
+                 case OP_get_field:
+                 case OP_scope_get_private_field:
+@@ -27700,6 +27836,7 @@
+                     if (has_optional_chain) {
+                         optional_chain_test(s, &optional_chaining_label, 1);
+                     }
++                    emit_source_loc_at(s, s->last_line_num, s->last_col_num); /* (the '.') */
+                     emit_op(s, OP_get_field);
+                     emit_atom(s, s->token.u.ident.atom);
+                 }
+@@ -27710,6 +27847,8 @@
+             int prev_op;
+ 
+         parse_array_access:
++            br_line = s->token.line_num; /* (the '[': for error messages) */
++            br_col = s->token.col_num;
+             prev_op = get_prev_opcode(fd);
+             if (has_optional_chain) {
+                 optional_chain_test(s, &optional_chaining_label, 1);
+@@ -27723,6 +27862,7 @@
+             if (prev_op == OP_get_super) {
+                 emit_op(s, OP_get_super_value);
+             } else {
++                emit_source_loc_at(s, br_line, br_col);
+                 emit_op(s, OP_get_array_el);
+             }
+         } else {
+@@ -28239,6 +28379,7 @@
+     int opcode, op, scope;
+     JSAtom name0 = JS_ATOM_NULL;
+     JSAtom name;
++    int start_col0 = s->token.col_num + (s->token.val == '(' ? 2 : 0); /* (an arrow function's column: the scan for its '=>' loses it) */
+ 
+     if (s->token.val == TOK_YIELD) {
+         bool is_star = false, is_async;
+@@ -28382,7 +28523,7 @@
+         return js_parse_function_decl(s, JS_PARSE_FUNC_ARROW,
+                                       JS_FUNC_NORMAL, JS_ATOM_NULL,
+                                       s->token.ptr, s->token.line_num,
+-                                      s->token.col_num);
++                                      start_col0);
+     } else if (token_is_pseudo_keyword(s, JS_ATOM_async)) {
+         const uint8_t *source_ptr;
+         int tok, source_line_num, source_col_num;
+@@ -28417,7 +28558,7 @@
+         return js_parse_function_decl(s, JS_PARSE_FUNC_ARROW,
+                                       JS_FUNC_NORMAL, JS_ATOM_NULL,
+                                       s->token.ptr, s->token.line_num,
+-                                      s->token.col_num);
++                                      start_col0);
+     }
+  next:
+     if (s->token.val == TOK_IDENT) {
+@@ -38275,6 +38416,11 @@
+         fd->arguments_allowed = true;
+     }
+     fd->is_strict_mode = is_strict_mode;
++    /* (WebDog: a small script's text, for the names error messages give; larger ones are wrapped in functions) */
++    if (input_len <= 262144) {
++        fd->source = js_strndup(ctx, input, input_len);
++        fd->source_len = fd->source ? (int)input_len : 0;
++    }
+     fd->func_name = JS_DupAtom(ctx, JS_ATOM__eval_);
+     if (b) {
+         if (add_closure_variables(ctx, fd, b, scope_idx))
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -526,6 +526,9 @@
+ JS_EXTERN void JS_FreeRuntime(JSRuntime *rt);
+ JS_EXTERN void *JS_GetRuntimeOpaque(JSRuntime *rt);
+ JS_EXTERN void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
++/* (WebDog) called when a property read finds nothing (obj is the object read from) */
++typedef void JSMissingCallback(JSContext *ctx, JSValueConst obj, JSAtom prop);
++JS_EXTERN void JS_SetMissingCallback(JSRuntime *rt, JSMissingCallback *cb);
+ JS_EXTERN int JS_AddRuntimeFinalizer(JSRuntime *rt,
+                                      JSRuntimeFinalizer *finalizer, void *arg);
+ typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);

@@ -54,6 +54,7 @@
 #include "html/webinput.h"
 #include "html/form_internal.h"
 #include "css/utils.h"
+#include "utils/nsoption.h"
 
 /** Changes noted before the whole tree is built instead. */
 #define RESTYLE_NOTES 32
@@ -66,6 +67,8 @@ struct restyle_note {
 	dom_node *node;		/**< the element (referenced) */
 	bool own;		/**< its own style may change */
 	bool siblings;		/**< its following siblings' styles may */
+	bool state;		/**< only its state changed (html/webstate.c):
+				 * its new styles may be given in place */
 };
 
 struct html_restyle {
@@ -90,9 +93,14 @@ struct html_restyle {
 	bool has_attrs_more;
 	/** what the last part took (ms) */
 	unsigned took;
+	/** parts built again, restyled in place (state), and wholes asked
+	 * for by a change of state */
+	unsigned rebuilt, painted, wholes;
 };
 
 static bool in_document(dom_node *n);
+static bool note_add(html_content *c, struct html_restyle *r, dom_node *node,
+		bool own, bool siblings, bool state);
 
 /* ---- the style sheets' sibling dependencies ------------------------------ */
 
@@ -115,14 +123,17 @@ static void deps_name(void *pw, css_sibling_dep_kind kind, lwc_string *name)
 	bool match;
 
 	/* A pseudo-class, by what NetSurf matches it by (css/select.c): :link
-	 * and :visited by an element's href; :hover, :active, :focus, :target,
-	 * :enabled, :disabled, :checked and :lang never match, and :defined
-	 * changes only as a custom element is made (the whole tree is built
-	 * again then); any other, by anything. */
+	 * and :visited by an element's href; the states (:hover, :focus,
+	 * :checked...) change as html/webstate.c says, which follows them
+	 * itself; :lang never matches, and :defined changes only as a custom
+	 * element is made (the whole tree is built again then); any other,
+	 * by anything. */
 	if (kind == CSS_SIBLING_DEP_PSEUDO || kind == CSS_SIBLING_DEP_HAS_PSEUDO) {
 		static const char *const never[] = { "hover", "active", "focus",
-			"target", "enabled", "disabled", "checked", "lang",
-			"left", "right", "first", "defined", NULL };
+			"target", "checked", "lang",
+			"left", "right", "first", "defined", "focus-within",
+			"focus-visible", "placeholder-shown", "indeterminate",
+			"modal", "popover-open", NULL };
 		const char *s = lwc_string_data(name);
 		size_t len = lwc_string_length(name);
 		bool has = kind == CSS_SIBLING_DEP_HAS_PSEUDO;
@@ -409,10 +420,18 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 		own = (r->deps_flags & CSS_SIBLING_DEP_EMPTY_USED) != 0;
 		siblings = (r->deps_flags & CSS_SIBLING_DEP_EMPTY) != 0;
 	}
+	return note_add(c, r, node, own, siblings, false);
+}
+
+/* Adds a change at an element to what is noted. */
+static bool note_add(html_content *c, struct html_restyle *r, dom_node *node,
+		bool own, bool siblings, bool state)
+{
 	for (unsigned i = 0; i < r->n; i++) {
 		if (r->notes[i].node == node) {
 			r->notes[i].own |= own;
 			r->notes[i].siblings |= siblings;
+			r->notes[i].state &= state;
 			return true;
 		}
 	}
@@ -423,8 +442,38 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 	r->notes[r->n].node = dom_node_ref(node);
 	r->notes[r->n].own = own;
 	r->notes[r->n].siblings = siblings;
+	r->notes[r->n].state = state;
 	r->n++;
 	return true;
+}
+
+/* exported interface documented in html/restyle.h */
+void html_restyle_state(html_content *c, dom_node *node, bool siblings,
+		bool has)
+{
+	struct html_restyle *r = restyle_of(c);
+	bool noted;
+
+	if (r == NULL || c->had_initial_layout == false)
+		return;
+	/* (:has() with the state in it: what it matches, any element's
+	 * style, may change; and a shadow tree's elements) */
+	if (has || (shadow_trees_exist && shadow_in_tree(node))) {
+		r->wholes++;
+		html_dom_changed(c);
+		return;
+	}
+	noted = !r->whole && deps_of(c, r) &&
+			note_add(c, r, node, true, siblings, true);
+	if (!noted) {
+		r->wholes++;
+		html_dom_changed(c);
+		return;
+	}
+	/* (while the whole tree is being built, what is noted is built
+	 * again after it, html_rebuild_done) */
+	if (c->box_conversion_context == NULL)
+		html_dom_changed_at(c, NULL, NULL);
 }
 
 /* Whether an element has a name, class, id or attribute :has()'s
@@ -552,6 +601,16 @@ void html_restyle_sheets_changed(html_content *c)
 {
 	if (c->restyle != NULL)
 		deps_clear(c->restyle);
+}
+
+/* exported interface documented in html/restyle.h */
+void html_restyle_counts(html_content *c, unsigned *rebuilt,
+		unsigned *painted, unsigned *whole)
+{
+	struct html_restyle *r = c->restyle;
+	*rebuilt = r != NULL ? r->rebuilt : 0;
+	*painted = r != NULL ? r->painted : 0;
+	*whole = r != NULL ? r->wholes : 0;
 }
 
 /* exported interface documented in html/restyle.h */
@@ -1106,6 +1165,364 @@ static bool part_focus(html_content *c, struct box *old, bool *refocus)
 	return true;
 }
 
+
+/* ---- a change of state, given in place ------------------------------------ */
+
+/* An element of the part, its old and new selections. */
+struct sel {
+	dom_node *n;			/* not referenced (the tree holds it) */
+	css_select_results *old, *now;
+	bool seen;			/* its box was found */
+};
+
+struct paint {
+	html_content *c;
+	struct sel *s;
+	unsigned n, cap;
+	int outline;			/* the widest outline, in px */
+	bool failed;
+};
+
+static struct sel *paint_find(struct paint *p, dom_node *n)
+{
+	for (unsigned i = p->n; i > 0; i--)
+		if (p->s[i - 1].n == n)
+			return &p->s[i - 1];
+	return NULL;
+}
+
+/* An element's styles selected anew, as the box tree's building does. */
+static css_select_results *paint_select(html_content *c, dom_node *n,
+		const css_computed_style *parent, const css_computed_style *root)
+{
+	dom_string *st = NULL;
+	css_stylesheet *inline_style = NULL;
+	css_select_results *res;
+	nscss_select_ctx ctx;
+
+	if (nsoption_bool(author_level_css) && dom_element_get_attribute(n,
+			corestring_dom_style, &st) != DOM_NO_ERR)
+		return NULL;
+	if (st != NULL) {
+		inline_style = nscss_create_inline_style(
+				(const uint8_t *) dom_string_data(st),
+				dom_string_byte_length(st), c->encoding,
+				nsurl_access(c->base_url),
+				c->quirks != DOM_DOCUMENT_QUIRKS_MODE_NONE);
+		dom_string_unref(st);
+		if (inline_style == NULL)
+			return NULL;
+	}
+	ctx.ctx = shadow_select_ctx(c, n);
+	if (ctx.ctx == NULL)
+		ctx.ctx = c->select_ctx;
+	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
+	ctx.base_url = c->base_url;
+	ctx.universal = c->universal;
+	ctx.root_style = root;
+	ctx.parent_style = parent;
+	res = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
+			inline_style);
+	if (inline_style != NULL)
+		css_stylesheet_destroy(inline_style);
+	return res;
+}
+
+static int outline_px(html_content *c, const css_computed_style *s)
+{
+	css_fixed w = 0;
+	css_unit u = CSS_UNIT_PX;
+	if (s == NULL || css_computed_outline_style(s) == CSS_OUTLINE_STYLE_NONE)
+		return 0;
+	css_computed_outline_width(s, &w, &u);
+	return FIXTOINT(css_unit_len2device_px(s, &c->unit_len_ctx, w, u));
+}
+
+/* Whether an element's styles may be given anew in place: what changed
+ * is only drawn, no transition or animation is concerned, and its boxes
+ * draw nothing with a copy of their own (a text field, a menu). */
+static bool paint_same_kind(struct paint *p, dom_node *n, struct box *b,
+		css_select_results *old, css_select_results *now)
+{
+	for (int i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+		if ((old->styles[i] == NULL) != (now->styles[i] == NULL))
+			return false;
+		if (old->styles[i] == NULL)
+			continue;
+		if (css_computed_style_compare(old->styles[i], now->styles[i]) ==
+				CSS_STYLE_LAYOUT)
+			return false;
+		/* (z-index orders what is drawn as layout found it) */
+		{
+			int32_t za = 0, zb = 0;
+			if (css_computed_z_index(old->styles[i], &za) !=
+					css_computed_z_index(now->styles[i], &zb) ||
+					za != zb)
+				return false;
+		}
+	}
+	if (b != NULL) {
+		if (b->style != old->styles[CSS_PSEUDO_ELEMENT_NONE])
+			return false;	/* (transitioned, animated) */
+		if (b->gadget != NULL)
+			return false;
+	}
+	if (html_anim_involves(p->c, n, old->styles[CSS_PSEUDO_ELEMENT_NONE]) ||
+			html_anim_involves(p->c, n,
+			now->styles[CSS_PSEUDO_ELEMENT_NONE]))
+		return false;
+	{
+		int o = outline_px(p->c, old->styles[CSS_PSEUDO_ELEMENT_NONE]);
+		int w = outline_px(p->c, now->styles[CSS_PSEUDO_ELEMENT_NONE]);
+		if (o > p->outline) p->outline = o;
+		if (w > p->outline) p->outline = w;
+	}
+	return true;
+}
+
+static bool paint_add(struct paint *p, dom_node *n, css_select_results *old,
+		css_select_results *now)
+{
+	if (p->n == p->cap) {
+		unsigned cap = p->cap == 0 ? 32 : p->cap * 2;
+		struct sel *s = realloc(p->s, cap * sizeof *s);
+		if (s == NULL)
+			return false;
+		p->s = s;
+		p->cap = cap;
+	}
+	p->s[p->n++] = (struct sel) { n, old, now, false };
+	return true;
+}
+
+/* Selects the styles of an element and those under it anew (each shown
+ * one's box has its old ones); false if any changed more than what is
+ * drawn. */
+static bool paint_select_tree(struct paint *p, dom_node *top,
+		const css_computed_style *parent, const css_computed_style *root)
+{
+	dom_node *n = dom_node_ref(top);
+	unsigned count = 0;
+	bool ok = true;
+	while (n != NULL && ok) {
+		dom_node *next = NULL;
+		dom_node_type type;
+		bool down = false;
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+				type == DOM_ELEMENT_NODE) {
+			struct box *b = box_for_node(n);
+			const css_computed_style *ps = parent;
+			css_select_results *now;
+			if (n != top) {
+				dom_node *pe = parent_element(n);
+				struct sel *s = pe != NULL ? paint_find(p, pe) : NULL;
+				if (pe != NULL)
+					dom_node_unref(pe);
+				if (s == NULL) {
+					ok = false;
+					break;
+				}
+				ps = s->now->styles[CSS_PSEUDO_ELEMENT_NONE];
+			}
+			if (++count > RESTYLE_MOST_ELEMENTS ||
+					(shadow_trees_exist &&
+					shadow_root_of(n) != NULL)) {
+				ok = false;
+				break;
+			}
+			now = paint_select(p->c, n, ps, root);
+			if (now == NULL) {
+				ok = false;
+				break;
+			}
+			if (b == NULL || b->node != n || b->styles == NULL) {
+				/* (not shown: it must still not be, and then
+				 * nothing under it is) */
+				bool none = css_computed_display(
+						now->styles[CSS_PSEUDO_ELEMENT_NONE],
+						false) == CSS_DISPLAY_NONE;
+				css_select_results_destroy(now);
+				if (!none || b != NULL) {
+					ok = false;
+					break;
+				}
+			} else if (!paint_same_kind(p, n, b, b->styles, now) ||
+					!paint_add(p, n, b->styles, now)) {
+				css_select_results_destroy(now);
+				ok = false;
+				break;
+			} else {
+				down = true;
+			}
+		}
+		if (down && dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
+				next != NULL) {
+			dom_node_unref(n);
+			n = next;
+			continue;
+		}
+		while (n != NULL) {
+			if (n == top) {
+				dom_node_unref(n);
+				n = NULL;
+				break;
+			}
+			next = NULL;
+			if (dom_node_get_next_sibling(n, &next) == DOM_NO_ERR &&
+					next != NULL) {
+				dom_node_unref(n);
+				n = next;
+				break;
+			}
+			next = NULL;
+			dom_node_get_parent_node(n, &next);
+			dom_node_unref(n);
+			n = next;
+		}
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	return ok;
+}
+
+/* Gives a box its element's new styles (or checks that it can be given
+ * them, with apply false). Boxes of no element of their own (text, the end
+ * of an inline, a list's marker, generated content) have one of their
+ * element's styles. */
+static bool paint_box(struct paint *p, struct box *b, dom_node *owner,
+		bool apply)
+{
+	struct sel *s;
+	if (b->flags & STYLE_OWNED)
+		return true;	/* (anonymous: drawn by what is in it) */
+	if (b->style == NULL && b->styles == NULL)
+		return true;
+	s = owner != NULL ? paint_find(p, owner) : NULL;
+	if (s == NULL)
+		return false;
+	if (b->node == owner)
+		s->seen = true;
+	if (b->styles != NULL && b->styles != s->old)
+		return false;
+	for (int i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+		if (s->old->styles[i] != NULL && b->style == s->old->styles[i]) {
+			if (apply) {
+				b->style = s->now->styles[i];
+				if (b->styles != NULL)
+					b->styles = s->now;
+			}
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Each box of a list of siblings (from b to last, or to the end), and
+ * those in them. */
+static bool paint_boxes(struct paint *p, struct box *b, struct box *last,
+		dom_node *owner, bool apply)
+{
+	dom_node *open[32];
+	unsigned nopen = 0;
+	for (; b != NULL; b = b->next) {
+		struct box *next_last = NULL;
+		dom_node *own = owner;
+		if (b->type == BOX_INLINE_END && b->inline_end != NULL) {
+			own = b->inline_end->node;
+			if (nopen > 0 && open[nopen - 1] == own)
+				nopen--;
+		} else if (b->node != NULL) {
+			own = b->node;
+		} else if (nopen > 0) {
+			own = open[nopen - 1];
+		}
+		if (!paint_box(p, b, own, apply))
+			return false;
+		if (b->type == BOX_INLINE && b->inline_end != NULL &&
+				b->node != NULL) {
+			if (nopen == sizeof open / sizeof open[0])
+				return false;
+			open[nopen++] = b->node;
+		}
+		if (b->list_marker != NULL && b->list_marker->parent == b &&
+				!paint_box(p, b->list_marker, own, apply))
+			return false;
+		if (b->children != NULL && !paint_boxes(p, b->children,
+				next_last, b->node != NULL ? b->node : own, apply))
+			return false;
+		if (b == last)
+			break;
+	}
+	return true;
+}
+
+/* An element's state changed: its new styles, and those under it, given
+ * to their boxes in place, if only what is drawn changed (false, with
+ * nothing changed, if not); where they are is drawn again. */
+static bool paint_in_place(html_content *c, dom_node *top, struct area *area,
+		bool *apart)
+{
+	struct paint p = { c, NULL, 0, 0, 0, false };
+	struct box *b = box_for_node(top), *pb;
+	const css_computed_style *parent = NULL, *root = NULL;
+	dom_node *pe;
+	bool ok;
+
+	if (b == NULL || b->node != top || b->styles == NULL ||
+			near_shadow(top))
+		return false;
+	pe = parent_element(top);
+	if (pe != NULL) {
+		pb = box_for_node(pe);
+		dom_node_unref(pe);
+		if (pb == NULL || pb->styles == NULL)
+			return false;
+		parent = pb->styles->styles[CSS_PSEUDO_ELEMENT_NONE];
+		if (c->layout == NULL || c->layout->styles == NULL)
+			return false;
+		root = c->layout->styles->styles[CSS_PSEUDO_ELEMENT_NONE];
+	}
+	/* (what libcss kept of the elements' selections) */
+	nscss_forget_node_data(top);
+	ok = paint_select_tree(&p, top, parent, root);
+	/* Its boxes: a block's, those in it; an inline's, those up to its
+	 * end. */
+	if (ok) {
+		struct box *last = b->type == BOX_INLINE && b->inline_end != NULL ?
+				b->inline_end : b;
+		struct box *save = last->next;
+		dom_node *owner = NULL;
+		last->next = NULL;
+		if (b->parent != NULL && b->parent->node != NULL)
+			owner = b->parent->node;
+		ok = paint_boxes(&p, b, last, owner, false);
+		for (unsigned i = 0; ok && i < p.n; i++)
+			if (!p.s[i].seen)
+				ok = false;
+		if (ok) {
+			struct box *where = b->type == BOX_INLINE &&
+					b->parent != NULL ? b->parent : b;
+			struct area a = { false, 0, 0, 0, 0 };
+			paint_boxes(&p, b, last, owner, true);
+			if (!*apart && !area_of_part(c, where, &a))
+				*apart = true;
+			for (struct box *up = where->parent; !*apart && up != NULL;
+					up = up->parent)
+				if (drawn_apart(c, up))
+					*apart = true;
+			if (a.any) {
+				area_add(area, a.x0 - p.outline, a.y0 - p.outline,
+						a.x1 + p.outline, a.y1 + p.outline);
+			}
+		}
+		last->next = save;
+	}
+	for (unsigned i = 0; i < p.n; i++)
+		css_select_results_destroy(ok ? p.s[i].old : p.s[i].now);
+	free(p.s);
+	return ok;
+}
+
 /* exported interface documented in html/restyle.h */
 bool html_restyle_parts(html_content *c)
 {
@@ -1135,6 +1552,69 @@ bool html_restyle_parts(html_content *c)
 			(c->sel != NULL && selection_active(c->sel)))
 		goto whole;
 	nsu_getmonotonic_ms(&t0);
+
+	/* A change of state alone (not before siblings), at an element not
+	 * under another's such change: given in place where it can be. */
+	{
+		struct area pa = { false, 0, 0, 0, 0 };
+		bool papart = c->scroll_dependent;
+		unsigned painted = 0, k = 0;
+		bool given[RESTYLE_NOTES];
+		for (unsigned i = 0; i < r->n; i++) {
+			given[i] = false;
+			struct restyle_note *e = &r->notes[i];
+			bool under = false;
+			if (!e->state || e->siblings || !in_document(e->node))
+				continue;
+			for (unsigned j = 0; j < r->n && !under; j++)
+				if (j != i && r->notes[j].state &&
+						!r->notes[j].siblings &&
+						r->notes[j].node != e->node &&
+						node_within(e->node,
+						r->notes[j].node))
+					under = true;
+			if (under)
+				continue;
+			if (paint_in_place(c, e->node, &pa, &papart)) {
+				given[i] = true;
+				painted++;
+			}
+		}
+		if (painted > 0) {
+			/* (with the notes under those given in place) */
+			for (unsigned i = 0; i < r->n; i++) {
+				struct restyle_note *e = &r->notes[i];
+				if (given[i] || !e->state || e->siblings)
+					continue;
+				for (unsigned j = 0; j < r->n; j++)
+					if (given[j] && node_within(e->node,
+							r->notes[j].node)) {
+						given[i] = true;
+						break;
+					}
+			}
+			r->painted += painted;
+			if (papart) {
+				content__request_redraw(&c->base, 0, 0,
+						c->base.width, c->base.height);
+			} else if (pa.any) {
+				content__request_redraw(&c->base, pa.x0, pa.y0,
+						pa.x1 - pa.x0, pa.y1 - pa.y0);
+			}
+		}
+		for (unsigned i = 0; i < r->n; i++) {
+			if (given[i])
+				dom_node_unref(r->notes[i].node);
+			else
+				r->notes[k++] = r->notes[i];
+		}
+		r->n = k;
+		if (r->n == 0) {
+			nsu_getmonotonic_ms(&t1);
+			r->took = (unsigned) (t1 - t0);
+			return true;
+		}
+	}
 
 	/* Each change, to the element whose boxes are built again for it. */
 	for (unsigned i = 0; i < r->n; i++) {
@@ -1308,6 +1788,7 @@ bool html_restyle_parts(html_content *c)
 		goto whole;
 	}
 	notes_clear(r);
+	r->rebuilt += built;
 
 	if (built > 0) {
 		/* The page laid out again; if nothing outside the parts moved,

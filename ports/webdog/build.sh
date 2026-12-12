@@ -199,7 +199,7 @@ dev="$ports/dev-threads" sjlj_dev="$ports/dev-threads-sjlj"
 # wait-path list webdog.freeze beside this file (ossys-cc gives no list to a program with threads or -ossys-sjlj). The
 # list is recorded again with packages/cli/src/freeze-list.ts on the linked program, as its header says; no rebuild.
 finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build$tree/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
-[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/resources/* "$sjlj_c" \
+[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/resources/* "$sjlj_c" \
   "$repo/.cache/sysroot-threads/.built-from" "$dev/lib/libSDL2.a" "$sjlj_dev/lib/libpng16.a" "$sjlj_dev/lib/libfreetype.a" \
   "$ports/.openssl-threads.built" "$here"/intl/* "$dev/lib/libicuuc.a" "$dev/lib/libicui18n.a" "$repo/packages/desktop/src/zones.ts" \
   && [ -x "$app/!RunImage" ] && [ -f "$app/Resources/icudt79l.dat" ] && [ -f "$ports/webdog-build$tree/webdog" ] && { finish; exit 0; }
@@ -269,6 +269,24 @@ fts="$(ns_unpack https://download.savannah.gnu.org/releases/freetype/freetype-2.
   && { grep -q "^#define FT_CONFIG_OPTION_USE_BROTLI" builds/unix/ftoption.h || { echo "port: webdog: FreeType's configure left out Brotli" >&2; exit 1; }; } \
   && quietly build.log nice make -j"$(nproc)" && quietly install.log make install \
   && rm -f "$deps/lib/pkgconfig/freetype2.pc") || exit 1
+# WebDog's drawing layer (paint/: groups with their own alpha, rounded shapes, shadows, filters and masks) is drawn
+# with PlutoVG, and SVG with LunaSVG on it (both by Samuel Ugochukwu, MIT; LunaSVG 3.5.0 carries PlutoVG 1.3 in its
+# tarball). PlutoVG's rasteriser and stroker come from FreeType's (FreeType's licence, which offers the GPL-2.0, as
+# FreeType itself is used here). No threads, no SIMD, no JIT; its font cache's loading from files is left out.
+lsv="$ports/lunasvg-3.5.0.tar.gz"
+[ -f "$lsv" ] || curl -fsSL -o "$lsv" https://github.com/sammycage/lunasvg/archive/refs/tags/v3.5.0.tar.gz
+lsrc="$(ns_unpack "$lsv" 1abf1472ee6c4d19797916e8cc3c2e4b628e0d81178ffac60bdb0d457e32c690 lunasvg)"
+(cd "$lsrc" && mkdir -p obj && for f in plutovg/source/*.c; do
+   "$CC" -O2 -pthread -ossys-sjlj -DPLUTOVG_BUILD -DPLUTOVG_BUILD_STATIC -DPLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD -Iplutovg/include \
+     -c "$f" -o "obj/$(basename "$f" .c).o" || exit 1
+ done && for f in source/*.cpp; do
+   "$repo/toolchains/musl/ossys-c++" -O2 -pthread -std=c++17 -DLUNASVG_BUILD -DLUNASVG_BUILD_STATIC -DPLUTOVG_BUILD_STATIC \
+     -Iinclude -Iplutovg/include -c "$f" -o "obj/$(basename "$f" .cpp).o" || exit 1
+ done && "$AR" rcs "$deps/lib/libplutovg.a" obj/plutovg-*.o \
+ && "$AR" rcs "$deps/lib/liblunasvg.a" obj/graphics.o obj/lunasvg.o obj/svg*.o \
+ && install -m 644 plutovg/include/plutovg.h include/lunasvg.h "$deps/include/") || exit 1
+"$repo/toolchains/musl/ossys-c++" -O2 -pthread -std=c++17 -Wall -Werror -DPLUTOVG_BUILD_STATIC -DLUNASVG_BUILD_STATIC -I"$deps/include" \
+  -c "$here/paint/paint_svg.cpp" -o "$work/paint_svg.o" || exit 1
 
 # What pkg-config finds for NetSurf: these, the libraries built here, and nothing of the build machine's.
 pc() { printf 'prefix=%s\nName: %s\nDescription: %s\nVersion: %s\nLibs: %s\nCflags: %s\n' "$2" "$1" "$1" "$3" "$4" "$5" > "$work/pc/$1.pc"; }
@@ -297,7 +315,7 @@ grep -q 'SDL_GetWindowSurface' "$src/libnsfb/src/surface/sdl.c" && "$WASI_SDK_PA
 # (NetSurf links libnsfb whole, for its surfaces' constructors: SDL is named apart, below, not pulled in whole with it.)
 sed -i 's/^Requires: sdl$/Requires.private: sdl/' "$deps/lib/pkgconfig/libnsfb.pc"
 # QuickJS-ng, threaded, as a library (libqjs.a, quickjs.h).
-qsrc="$(ns_quickjs "$deps" "-pthread -DNDEBUG")" || exit 1
+qsrc="$(ns_quickjs "$deps" "-pthread -DNDEBUG" "$here/patches/qjs-diag.patch")" || exit 1
 # Its qjsc for the build machine (one for each release): ossys.js goes into the program as bytecode, which each
 # page reads instead of compiling the source (patches/quickjs.patch).
 qjsc="$ns_host/bin/qjsc-$(basename "$ns_qjs_url" .tar.gz)"
@@ -334,13 +352,17 @@ console.log(`static const struct { const char *rule; const char *name; } intl_zo
 # NetSurf itself.
 cd "$src/netsurf"
 for f in "$here"/patches/*.patch; do
-  case "$f" in */libdom-*|*/libcss-*|*/libsvgtiny-*) continue ;; esac
+  case "$f" in */libdom-*|*/libcss-*|*/libsvgtiny-*|*/qjs-*) continue ;; esac
   patch -p1 -s < "$f" || exit 1
 done
 cp "$here"/quickjs/* content/handlers/javascript/duktape/
 cp "$here"/shadow/* content/handlers/html/
 cp "$here"/css/* content/handlers/html/
 cp "$here"/input/* content/handlers/html/
+cp "$here"/state/* content/handlers/html/
+cp "$here"/paint/fb_paint.c "$here"/paint/fb_paint.h frontends/framebuffer/
+cp "$here"/paint/html_paint.c "$here"/paint/html_paint.h content/handlers/html/
+cp "$here"/paint/plot_paint.h "$here"/paint/paint_svg.h include/netsurf/
 # A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts
 # never finish holds the browser up for half as long.
 sed -i 's|^#define JS_EXEC_TIMEOUT_MS 10000 .*|#define JS_EXEC_TIMEOUT_MS 5000 /* 5 seconds (OSSys) */|' content/handlers/javascript/duktape/dukky.c
@@ -389,7 +411,7 @@ exec $CC -pthread -ossys-sjlj "\$@"
 EOT
 chmod +x "$work/cc"
 # (CFLAGS and LDFLAGS from the environment, which NetSurf's Makefile adds to its own.)
-CFLAGS="-I$deps/include -I$repo/packages/c/include" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lSDL2 -licui18n -licuuc -lc++ -lc++abi" \
+CFLAGS="-I$deps/include -I$repo/packages/c/include" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o $work/paint_svg.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lSDL2 -llunasvg -lplutovg -licui18n -licuuc -lc++ -lc++abi" \
 quietly "$work/netsurf.log" nice make -j"$(nproc)" TARGET=framebuffer CC="$work/cc" BUILD_CC=gcc \
   BUILD_CFLAGS="-O2 -w -I$ns_host/include" BUILD_LDFLAGS="-L$ns_host/lib" BUILD_LIBPNG_LDFLAGS="-lpng16 -lz -lm" \
   PKG_CONFIG="$work/pkg-config" QJSC="$qjsc" Q= V=1
@@ -480,7 +502,7 @@ PY
 # The licences, and where the source is.
 rm -rf "$doc" && mkdir -p "$doc/ossys" "$doc/libraries"
 install -m 644 COPYING "$doc/COPYING"
-install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/intl/* "$sjlj_c"
+install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/intl/* "$sjlj_c"
 for l in libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif libnsutils libutf8proc libnspsl \
   libsvgtiny librosprite libnsfb; do
   [ -f "$src/$l/COPYING" ] && install -m 644 "$src/$l/COPYING" "$doc/libraries/$l.COPYING"
@@ -493,6 +515,9 @@ install -m 644 "$qsrc/LICENSE" "$doc/libraries/quickjs-ng.LICENSE"
 install -m 644 "$bs/LICENSE" "$doc/libraries/brotli.LICENSE"
 install -m 644 "$fts/LICENSE.TXT" "$doc/libraries/freetype.LICENSE.TXT"
 install -m 644 "$fts/docs/FTL.TXT" "$doc/libraries/freetype.FTL.TXT"
+install -m 644 "$lsrc/LICENSE" "$doc/libraries/lunasvg.LICENSE"
+install -m 644 "$lsrc/plutovg/LICENSE" "$doc/libraries/plutovg.LICENSE"
+install -m 644 "$lsrc/plutovg/source/FTL.TXT" "$doc/libraries/plutovg.FTL.TXT"
 install -m 644 "$dev/share/doc/icu/LICENSE" "$doc/libraries/icu.LICENSE"
 install -m 644 "$ports/llvm-project-23.1.0.src/LICENSE.TXT" "$doc/libraries/libcxx.LICENSE.TXT"
 cat > "$doc/SOURCE" <<EOT
@@ -628,6 +653,20 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
                       ossys/webxscale.patch (in netsurf/): on a dense screen pages are
                       drawn at the screen's density (laid out as before, drawn finer)
                       and the toolbar, scroll bars and their pictures made as much larger;
+                      ossys/webzpaint.patch (in netsurf/): a drawing layer under the
+                      painter (the new files ossys/fb_paint.c and .h, copied into
+                      frontends/framebuffer/, ossys/html_paint.c and .h into
+                      content/handlers/html/, ossys/plot_paint.h and paint_svg.h into
+                      include/netsurf/, and ossys/paint_svg.cpp, compiled and linked in):
+                      opacity, transforms, filter, mask-image and clip-path drawn as groups
+                      of their own (which undoes webcss.patch's and webtransitions.patch's
+                      drawing of transformed and translucent boxes twice, on black and on
+                      white), rounded corners, box and text shadows, object-position, and
+                      SVG drawn by LunaSVG in place of libsvgtiny;
+                      ossys/libcss-webzpaint.patch (in libcss/): border-radius and its
+                      longhands, box-shadow, text-shadow, filter, mask-image, mask-size,
+                      mask-position, mask-repeat and mask (and their -webkit- forms),
+                      clip-path and object-position;
                       ossys/intl.c, ossys/intl_zone.cc and ossys/intl.js, ECMAScript's Intl on
                       ICU (new files, compiled and linked into it, intl.js as bytecode;
                       ossys_native.c installs it), with ossys/icu-filter.json, the filter
@@ -640,7 +679,11 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
   Linked in:          SDL 2 (toolchains/ports/sdl2, zlib licence), curl 8.23.0 (curl licence),
                       OpenSSL 3.5.9 (Apache-2.0), libpng 1.6.59, zlib 1.4, FreeType 2.15.0 (FTL),
                       IJG libjpeg 10, Expat 2.11.0 (MIT), QuickJS-ng 0.18.0 (MIT,
-                      $ns_qjs_url), Brotli 1.1.0's decoder (MIT,
+                      $ns_qjs_url), LunaSVG 3.5.0 with the PlutoVG 1.3.3 in its tarball
+                      (MIT, libraries/lunasvg.LICENSE and plutovg.LICENSE; PlutoVG's
+                      rasteriser and stroker are FreeType's, under the FTL,
+                      libraries/plutovg.FTL.TXT; https://github.com/sammycage/lunasvg/
+                      archive/refs/tags/v3.5.0.tar.gz), Brotli 1.1.0's decoder (MIT,
                       https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz),
                       ICU 79.1 (Unicode licence, libraries/icu.LICENSE; its code, and its data
                       as Resources/icudt79l.dat: https://github.com/unicode-org/icu/releases/

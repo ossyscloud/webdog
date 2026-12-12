@@ -39,6 +39,8 @@
 
 struct html_content;
 struct box;
+struct dom_node;
+struct css_computed_style;
 
 /**
  * A box tree was built: transitions and animations start, change and stop
@@ -60,6 +62,14 @@ void html_anim_restyled(struct html_content *c, struct box *old);
  */
 void html_anim_restyled_part(struct html_content *c, struct box *old,
 		struct box *now);
+
+/**
+ * OSSys: whether an element has a record here (a transition or animation,
+ * running or kept), or its style asks for one: its boxes' styles may not
+ * be given anew in place (html/restyle.c, for a change of state).
+ */
+bool html_anim_involves(struct html_content *c, struct dom_node *n,
+		const struct css_computed_style *style);
 
 /** The document is going: everything stops, nothing is told. */
 void html_anim_destroy(struct html_content *c);

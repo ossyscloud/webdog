@@ -5,7 +5,7 @@
 //   node components/webdog/ports/webdog/test/run.ts                  the smoke test and the suite
 //   node components/webdog/ports/webdog/test/run.ts --save after     ... also keeps the results as .cache/webdog-suite/after.json
 //   node components/webdog/ports/webdog/test/run.ts --table before,after   prints kept results side by side
-//   node components/webdog/ports/webdog/test/run.ts --sites URL...   loads real sites (needs the internet): pictures and notes
+//   node components/webdog/ports/webdog/test/run.ts --sites [URL...]   the scoreboard of real sites (needs the internet; no URL: test/sites.txt): pictures, figures, script errors (see sites())
 //   node components/webdog/ports/webdog/test/run.ts --idle /page.html...   what a settled page costs over 10 s (processor, screen)
 //                                                              (a path, /page.html, is one of the suite's pages)
 //   node components/webdog/ports/webdog/test/run.ts --busy /tick.html?mode=clock...   what a page that goes on changing
@@ -50,6 +50,7 @@
 // by both rules and stroked with their ends; opacity, currentColor, an aspect kept, what has a mask left out; colours
 // with alpha mixed with what is under them; the address in the toolbar drawn. atrules.html checks @layer, @supports,
 // @property, at-rules inside one another, inset and selectors that never match; jsonmodules.html JSON and CSS modules.
+// diag.html checks that a script's error names what was missing (obj.a.go is not a function).
 // The server also makes fonts (/font/: DejaVu as TrueType, WOFF and WOFF2) and pictures (/img/rrggbb.png).
 // The checks named in pages/expected.txt must pass, or the run fails.
 import { createServer, type Server } from "node:http";
@@ -67,7 +68,7 @@ const opt = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? ar
 const listAfter = (name: string) => {
   const out: string[] = [];
   for (let i = argv.indexOf(name) + 1; i < argv.length; i++) {
-    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table"].includes(argv[i]!)) i++; continue; }
+    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir"].includes(argv[i]!)) i++; continue; }
     out.push(argv[i]!);
   }
   return out;
@@ -156,7 +157,7 @@ async function webdog(args: string, watch: (since: number, out: () => string) =>
 
 // The smoke test.
 let failed = 0;
-for (const [args, js] of (opt("--pages") ? [] : [["file:///data/t.html", true], ["--enable_javascript=0 file:///data/t.html", false]]) as [string, boolean][]) {
+for (const [args, js] of (opt("--pages") || argv.includes("--sites") ? [] : [["file:///data/t.html", true], ["--enable_javascript=0 file:///data/t.html", false]]) as [string, boolean][]) {
   const r = await webdog(args, async (since) => {
     const id = await windowOf(since);
     if (id < 0) return ["no window was opened"];
@@ -326,6 +327,13 @@ if (argv.includes("--busy")) {
   process.exit(0);
 }
 
+// (Element state: --pointer, see pointerCost below.)
+if (argv.includes("--pointer")) {
+  await pointerCost(listAfter("--pointer"));
+  server.close(); otherServer.close();
+  process.exit(0);
+}
+
 if (argv.includes("--sites")) {
   await sites(listAfter("--sites"));
   server.close(); otherServer.close();
@@ -347,7 +355,7 @@ function resultsIn(out: string): Results {
 const results: Results = {};
 const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []]] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -359,12 +367,13 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "sticky.html" ? ["sticky.held", "sticky.gone", "sticky.no-trails"]
     : page === "calc.html" ? ["calc.painted"]
     : page === "rebuild.html" ? ["rebuild.drawn"]
-    : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-left-out"]
+    : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-drawn"]
     : page === "partial.html" ? ["partial.picture-drawn", "partial.shrunk-no-trail", "partial.moved-no-trail", "partial.hidden-gone", "partial.shown-drawn"]
     : page === "grid.html" ? ["grid.painted"]
     : page === "urlbar.html" ? ["urlbar.selected-drawn", "urlbar.selection-replaced"]
     : page === "webfonts.html" ? ["webfonts.block-hidden", "webfonts.block-shown"]
     : page === "transforms.html" ? ["transform.drawn-moved", "transform.drawn-scaled", "transform.drawn-rotated", "transform.drawn-rotated-shape", "transform.drawn-nested"]
+    : page === "paint.html" ? ["paint.round", "paint.corner", "paint.shadow", "paint.inset", "paint.blur", "paint.grayscale", "paint.clip-circle", "paint.mask-gradient", "paint.clip-polygon", "paint.object-position", "paint.group-opacity", "paint.z-index"] // (paint)
     : page === "anim.html" ? ["anim.opacity-drawn", "anim.opacity-zero-hidden", "anim.moved-drawn"]
     : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped"]
     : page === "elements.html" ? ["ce.drawn", "ce.defined-css", "ce.not-defined-css", "shadow.shown", "shadow.host-styled", "shadow.style-own", "shadow.changed-shown", "shadow.fallback-shown", "shadow.unassigned-hidden", "shadow.adopted-shown", "dom.template-hidden"] : [];
@@ -377,6 +386,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     if (page === "input.html") await userInput(id, out);
     if (page === "urlbar.html") await addressBar(id, out);
     if (page === "anim.html") await motion(id, out);
+    if (page === "state.html") await stateInput(id, out);
     while (performance.now() - t1 < 20_000) {
       const got = resultsIn(out());
       // (webfonts.html: while its block font is coming, its red text is not drawn)
@@ -471,6 +481,28 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       results["transform.drawn-rotated"] = { ok: Math.abs(c(0x20b040) - 3600) < 300, info: `${c(0x20b040)} green pixels` };
       results["transform.drawn-nested"] = { ok: Math.abs(c(0xb0b0f0) - 1000) < 40, info: `${c(0xb0b0f0)} pixels of the box moved inside a moved box` };
       results["transform.drawn-rotated-shape"] = { ok: pixel(130, 30 + 300 + 50 - 38) === 0x20b040 && pixel(130 - 28, 30 + 300 + 50 - 28) === 0xffffff, info: `${pixel(130, 342).toString(16)} near the top corner, ${pixel(102, 352).toString(16)} where its own corner was` };
+    } else if (page === "paint.html") {
+      // (paint: the drawing layer's CSS, each box its own colour; see the page.)
+      await sleep(1000);
+      const sf = surface(id);
+      const seen = colours(id);
+      const c = (v: number) => seen.get(v) ?? 0;
+      const pixel = (x: number, y: number) => { if (!sf) return -1; const i = ((y + 30) * sf.width + x) * 4; return (sf.pixels[i]! << 16) | (sf.pixels[i + 1]! << 8) | sf.pixels[i + 2]!; };
+      const near = (n: number, want: number, by: number) => Math.abs(n - want) <= by;
+      let grey = 0;
+      for (const [v, k] of seen) if ((v >> 16) === ((v >> 8) & 0xff) && (v >> 16) === (v & 0xff) && (v >> 16) >= 40 && (v >> 16) <= 80) grey += k;
+      results["paint.round"] = { ok: c(0xe04080) > 7500 && c(0xe04080) < 7950, info: `${c(0xe04080)} pixels of the circle` };
+      results["paint.corner"] = { ok: pixel(131, 11) === 0xffffff && c(0xf0e060) > 4000 && c(0xf0e060) < 4224 && c(0x105010) > 1500 && c(0x105010) < 1776, info: `${pixel(131, 11).toString(16)} at the corner, ${c(0xf0e060)} inside, ${c(0x105010)} of the border` };
+      results["paint.shadow"] = { ok: near(c(0x40c040), 2000, 10), info: `${c(0x40c040)} pixels of shadow` };
+      results["paint.inset"] = { ok: near(c(0xa04000), 2000, 10) && near(c(0xf0f0a0), 1600, 10), info: `${c(0xa04000)} of the inset shadow, ${c(0xf0f0a0)} inside it` };
+      results["paint.blur"] = { ok: c(0xc08020) < 2500 && pixel(6, 160) !== 0xffffff, info: `${c(0xc08020)} unblurred, ${pixel(6, 160).toString(16)} beside it` };
+      results["paint.grayscale"] = { ok: c(0xff0000) === 0 && grey >= 2400, info: `${c(0xff0000)} red, ${grey} grey pixels` };
+      results["paint.clip-circle"] = { ok: c(0x8020e0) > 1800 && c(0x8020e0) < 2000, info: `${c(0x8020e0)} pixels in the circle` };
+      results["paint.mask-gradient"] = { ok: near(c(0x20a0a0), 1600, 60), info: `${c(0x20a0a0)} pixels where the mask is` };
+      results["paint.clip-polygon"] = { ok: c(0xe0a020) > 1700 && c(0xe0a020) < 1850, info: `${c(0xe0a020)} pixels in the triangle` };
+      results["paint.object-position"] = { ok: pixel(11, 221) === 0x60c0e0 && pixel(95, 270) === 0xffffff, info: `${pixel(11, 221).toString(16)} at the top left, ${pixel(95, 270).toString(16)} at the centre's right` };
+      results["paint.group-opacity"] = { ok: near(c(0x8080ff), 3600, 40), info: `${c(0x8080ff)} pixels of the half-blue group` };
+      results["paint.z-index"] = { ok: c(0xd04010) === 2400 && c(0x10d040) === 1200, info: `${c(0xd04010)} of the higher, ${c(0x10d040)} of the lower` };
     } else if (page === "anim.html") {
       // (A red box at opacity 0.5 over white: pink; a green one at opacity 0: not drawn; a blue box
       // slid by its animation 300 pixels to the right, and held there.)
@@ -552,7 +584,8 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       // (An SVG of 100 by 50 in a box of 100 by 100: drawn 100 by 50, centred, not stretched; what has a mask
       // or a clipping path, which are not drawn, left out.)
       results["svg.aspect-kept"] = near(0x70a030, 5000, 10);
-      results["svg.masked-left-out"] = { ok: at(0x30e0a0) === 0 && at(0x30a0e0) === 0, info: `${at(0x30e0a0)} and ${at(0x30a0e0)} pixels of what had a mask or a clipping path` };
+      // (paint: the mask shows 10 by 10 of the green, under the blue; a clipping path that is not there clips nothing)
+      results["svg.masked-drawn"] = { ok: at(0x30e0a0) === 0 && at(0x30a0e0) === 300, info: `${at(0x30e0a0)} and ${at(0x30a0e0)} pixels of what had a mask or a clipping path` };
       results["colour.alpha-fill"] = { ok: Math.abs(around(127, 127, 255) - 5000) <= 10, info: `${around(127, 127, 255)} pixels of the half-blue fill` };
       results["colour.alpha-faint"] = { ok: around(240, 240, 240) >= 4990 && around(240, 240, 240) <= 5040 && at(0) < 3000, info: `${around(240, 240, 240)} faint grey pixels, ${at(0)} black` };
       results["colour.alpha-border"] = { ok: around(127, 191, 127, 2) >= 2650 && around(127, 191, 127, 2) <= 2810, info: `${around(127, 191, 127, 2)} pixels of the half-green border` };
@@ -827,35 +860,100 @@ async function addressBar(id: number, out: () => string): Promise<void> {
   await ctrl("KeyV", "v");
 }
 
-/** Real sites: each loaded for a while; a picture of the window and what the console said are kept. */
+/** The scoreboard (see sites.txt): each site loaded by WebDog, its window shown at the top and one and two screens
+ * down (the wheel, through raw input), with the time to settle (every fetch it began finished), whether it
+ * crashed, and its script errors grouped by message; and, with WEBDOG_MISSING=1 in the program, the names a page
+ * read and did not find ("missing: window.IntersectionObserver"). The pictures (the window's page area, 944 x 592),
+ * the logs and results.json go to .cache/webdog-suite/<--dir, "sites">; sites-report.ts then makes Chromium's
+ * pictures of the same pages and index.html (a row a site) and prints the summary. Options: --wait S (the longest
+ * wait for a site to settle, 30), --save TAG (a suffix for the files), --dir NAME, --missing (sets WEBDOG_MISSING,
+ * which a program with the hook, built from webzdiag, logs by), --no-report. A word that begins with / is a page of
+ * the suite's. */
 async function sites(urls: string[]): Promise<void> {
-  const dir = new URL("sites/", keep);
+  // (The window's page area under the toolbar and beside the scroll bar; the wheel notches that scroll about a screen: 100 pixels each, so 600 and 1200 pixels down.)
+  const PAGE = { x: 0, y: 30, w: 944, h: 592 }, SCREEN_NOTCHES = 6;
+  const dir = new URL(`${opt("--dir") ?? "sites"}/`, keep);
   mkdirSync(dir, { recursive: true });
-  const wait = Number(opt("--wait") ?? 25) * 1000;
+  const tag = opt("--save") ? `-${opt("--save")}` : "";
+  if (urls.length === 0) urls = readFileSync(new URL("sites.txt", import.meta.url), "utf8").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter(Boolean);
+  if (argv.includes("--missing")) await s.run("*set WEBDOG_MISSING 1");
+  const wait = Number(opt("--wait") ?? 30) * 1000;
+  const resultsFile = new URL("results.json", dir);
+  const results: Record<string, Record<string, unknown>> = existsSync(resultsFile) ? JSON.parse(readFileSync(resultsFile, "utf8")) : {};
   for (const given of urls) {
     // (A path is a page of the suite's.)
     const url = given.startsWith("/") ? `${base}${given.slice(1)}` : given;
-    const name = given.startsWith("/") ? given.slice(1).replace(/\W/g, "-") : new URL(url).hostname.replace(/^www\./, "");
+    const u = new URL(url);
+    const name = (given.startsWith("/") ? given.slice(1) : u.hostname.replace(/^www\./, "") + (u.pathname === "/" ? "" : u.pathname)).replace(/\W+/g, "-").replace(/-$/, "");
     const t0 = performance.now();
-    // (WEBDOG_ARGS: more of its options, -v for its log among them.)
-    const r = await webdog(`${process.env.WEBDOG_ARGS ?? ""} ${url}`.trim(), async (since) => {
+    let doneMs = -1, settled = false, crashed = false, begun = 0, ended = 0, pictures = 0, full = "";
+    // (-v: its log, from which the fetches are counted; WEBDOG_ARGS: more of its options.)
+    const r = await webdog(`-v ${process.env.WEBDOG_ARGS ?? ""} ${url}`.trim(), async (since, out) => {
       const id = await windowOf(since);
       if (id < 0) return ["no window was opened"];
-      await sleep(wait);
-      const sf = surface(id);
-      if (sf) writeFileSync(new URL(`${name}${opt("--save") ? `-${opt("--save")}` : ""}.png`, dir), png(sf));
-      s.host.user({ type: "window-close-request", id });
+      const t1 = performance.now();
+      let scanned = 0, quiet = performance.now();
+      const scan = () => {
+        const text = out();
+        const fresh = text.slice(scanned);
+        scanned = text.length;
+        const b = (fresh.match(/fetch_curl_setup/g) ?? []).length, e = (fresh.match(/fetch_curl_stop/g) ?? []).length;
+        if (b || e) quiet = performance.now();
+        begun += b; ended += e;
+        full = text;
+        return /Return code \d+/.test(fresh) || /signature mismatch|unreachable/.test(fresh);
+      };
+      // Settled: it fetched, and everything fetched has finished for 2 s.
+      while (performance.now() - t1 < wait) {
+        if (scan()) { crashed = true; break; }
+        if (begun > 0 && ended >= begun && performance.now() - quiet > 2000) { settled = true; break; }
+        await sleep(200);
+      }
+      doneMs = Math.round(settled ? quiet - t1 : performance.now() - t1);
+      const shoot = async (n: number) => {
+        const sf = surface(id);
+        if (!sf) return;
+        const px = new Uint8Array(PAGE.w * PAGE.h * 4);
+        for (let y = 0; y < PAGE.h; y++) px.set(sf.pixels.subarray(((y + PAGE.y) * sf.width + PAGE.x) * 4, ((y + PAGE.y) * sf.width + PAGE.x + PAGE.w) * 4), y * PAGE.w * 4);
+        writeFileSync(new URL(`${name}${tag}-${n}.png`, dir), png({ pixels: px, width: PAGE.w, height: PAGE.h }));
+        pictures = Math.max(pictures, n + 1);
+      };
+      if (!crashed) {
+        await sleep(1000);
+        await shoot(0);
+        const act = async (kind: string, more: Record<string, unknown> = {}, ms = 120) => {
+          s.host.user({ type: "input", id, kind, x: 0, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", ...more } as never);
+          await sleep(ms);
+        };
+        await act("focus-in");
+        await act("pointer-move", { x: PAGE.w >> 1, y: PAGE.y + (PAGE.h >> 1) });
+        for (const n of [1, 2]) {
+          for (let i = 0; i < SCREEN_NOTCHES; i++) await act("wheel", { x: PAGE.w >> 1, y: PAGE.y + (PAGE.h >> 1), dy: -1 }, 60);
+          await sleep(1200);
+          if (scan()) { crashed = true; break; }
+          await shoot(n);
+        }
+      }
+      if (!crashed) s.host.user({ type: "window-close-request", id });
       return [];
     });
-    const out = r.output;
-    const errors = [...out.matchAll(/console script error[^\r\n]*/g)].map((m) => m[0]);
-    const logs = [...out.matchAll(/console (log|info|warn|error|debug):[^\r\n]*/g)].length;
-    writeFileSync(new URL(`${name}${opt("--save") ? `-${opt("--save")}` : ""}.log`, dir), out);
-    console.log(`${name}: ${Math.round(performance.now() - t0)} ms; ${errors.length} script errors, ${logs} console lines${r.problems.length ? `; ${r.problems.join("; ")}` : ""}`);
-    for (const e of errors.slice(0, 4)) console.log(`  | ${e.slice(0, 220)}`);
+    const out = full.length > r.output.length ? full : r.output;
+    writeFileSync(new URL(`${name}${tag}.log`, dir), out);
+    const groups = new Map<string, number>();
+    for (const m of out.matchAll(/^console script error error: ([^\r\n]*)/gm)) groups.set(m[1]!.replace(/^Uncaught /, "").slice(0, 200), (groups.get(m[1]!.replace(/^Uncaught /, "").slice(0, 200)) ?? 0) + 1);
+    const missing = [...new Set([...out.matchAll(/^missing: ([^\r\n]+)/gm)].map((m) => m[1]!))];
+    const exit = /Return code (\d+)/.exec(out)?.[1];
+    const status = crashed || (exit && exit !== "0" && r.problems.some((p) => /crash|fail/.test(p))) ? "crash" : doneMs < 0 ? "nowindow" : settled ? "done" : "fetching";
+    results[name] = { url, name, status, exit: exit === undefined ? null : Number(exit), doneMs, started: begun, finished: ended, pictures,
+      errors: [...groups].map(([message, count]) => ({ message, count })).sort((a, b) => b.count - a.count), missing, ms: Math.round(performance.now() - t0), tag };
+    writeFileSync(resultsFile, JSON.stringify(results, null, 1));
+    console.log(`${name}: ${status}${status === "crash" ? ` (exit ${exit})` : ""}, settled in ${doneMs} ms (${begun} fetches begun, ${ended} finished); ${[...groups.values()].reduce((a, b) => a + b, 0)} script errors in ${groups.size} kinds${missing.length ? `; ${missing.length} missing names` : ""}`);
+  }
+  if (!argv.includes("--no-report")) {
+    const { spawnSync } = await import("node:child_process");
+    spawnSync(process.execPath, [new URL("sites-report.ts", import.meta.url).pathname, dir.pathname, ...(argv.includes("--no-ref") ? ["--no-ref"] : [])], { stdio: "inherit" });
   }
 }
-
 /** Idle pages: once a page has settled (5 s), the processor time the system spends and what is sent to
  * the screen over the next 10 s (a page on which nothing moves should cost neither). */
 async function idle(urls: string[]): Promise<void> {
@@ -924,6 +1022,79 @@ async function busy(urls: string[]): Promise<void> {
     });
   }
 }
+
+// ---- element state (state.html, --pointer) ----------------------------------------------------------------------
+
+/** state.html: once it is ready, the pointer moved over plain text, into and out of boxes whose :hover, :active and
+ * transitions it tests, and buttons pressed and keys typed at its places, as the desktop's raw input gives them. */
+async function stateInput(id: number, out: () => string): Promise<void> {
+  const t0 = performance.now();
+  while (!out().includes("RESULT state.ready") && performance.now() - t0 < 20_000) await sleep(100);
+  await sleep(300);
+  const act = async (kind: string, more: Record<string, unknown> = {}, wait = 120) => {
+    s.host.user({ type: "input", id, kind, x: 0, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", ...more } as never);
+    await sleep(wait);
+  };
+  const at = (x: number, y: number) => ({ x, y: y + 30 });
+  const away = () => act("pointer-move", at(560, 380), 700);
+  const click = async (x: number, y: number, hold = 120, wait = 600) => {
+    await act("pointer-move", at(x, y));
+    await act("pointer-down", { ...at(x, y), button: 1, buttons: 1, clicks: 1 }, hold);
+    await act("pointer-up", { ...at(x, y), button: 1 }, wait);
+  };
+  const key = async (code: string, k: string, wait = 600) => { await act("key-down", { code, key: k }); await act("key-up", { code, key: k }, wait); };
+  await act("focus-in");
+  await away();
+  for (const y of [265, 285, 305, 325, 345]) await act("pointer-move", at(100, y), 60);
+  await away();
+  await act("pointer-move", at(60, 30), 600);
+  await away();
+  await act("pointer-move", at(180, 30), 600);
+  await away();
+  await click(300, 30, 450, 600);
+  await click(60, 90);
+  await click(240, 90);
+  await act("pointer-move", at(60, 150), 900);
+  await away();
+  await click(30, 200);
+  await click(300, 210);
+  await key("Escape", "Escape");
+  await click(420, 210);
+  await key("Tab", "Tab", 800);
+}
+
+/** --pointer /statemove.html[?hover]...: what the pointer moving over a long page costs (it sweeps up and down
+ * through its lines for 10 s, once the page has settled): the processor time, the presents, and with ?hover
+ * (a :hover rule on each line) how many lines it went into. */
+async function pointerCost(urls: string[]): Promise<void> {
+  for (const given of urls) {
+    const url = given.startsWith("/") ? `${base}${given.slice(1)}` : given;
+    await webdog(url, async (since) => {
+      const id = await windowOf(since);
+      if (id < 0) return ["no window was opened"];
+      await sleep(5000);
+      const sf = surface(id);
+      if (!sf) return ["no surface"];
+      const move = (y: number) => s.host.user({ type: "input", id, kind: "pointer-move", x: 200, y: y + 30, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "" } as never);
+      s.host.user({ type: "input", id, kind: "focus-in", x: 0, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "" } as never);
+      const a = s.kernel.stats(), seq0 = sf.header[3]!, t0 = performance.now();
+      let y = 10, dy = 4, moves = 0, lines = 0, line = -1;
+      while (performance.now() - t0 < 10_000) {
+        move(y); moves++;
+        if (Math.floor(y / 20) !== line) { line = Math.floor(y / 20); lines++; }
+        y += dy;
+        if (y > 400 || y < 10) dy = -dy;
+        await sleep(16);
+      }
+      const b = s.kernel.stats(), ms = performance.now() - t0, presents = sf.header[3]! - seq0;
+      const user = Number(b.userTime - a.userTime) / 1000, kern = Number(b.kernelTime - a.kernelTime) / 1000;
+      console.log(`pointer ${given}: ${(100 * (user + kern) / ms).toFixed(2)}% of a processor (user ${user.toFixed(0)} ms, kernel ${kern.toFixed(0)} ms in ${ms.toFixed(0)} ms), ${moves} moves, ${lines} lines entered, ${presents} presents`);
+      s.host.user({ type: "window-close-request", id });
+      return [];
+    });
+  }
+}
+// ---- (end of element state) ------------------------------------------------------------------------------------
 
 /** A PNG of a surface (RGBX). */
 function png(sf: { pixels: Uint8Array; width: number; height: number }): Buffer {

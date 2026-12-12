@@ -1208,6 +1208,15 @@ static struct anim_node *node_find(struct html_anim *a, dom_node *n)
 	return NULL;
 }
 
+/* exported interface documented in html/anim.h */
+bool html_anim_involves(html_content *c, dom_node *n,
+		const css_computed_style *style)
+{
+	if (asks(style))
+		return true;
+	return c->anim != NULL && node_find(c->anim, n) != NULL;
+}
+
 static struct anim_node *node_add(struct html_anim *a, dom_node *n)
 {
 	struct anim_node *e = calloc(1, sizeof *e);

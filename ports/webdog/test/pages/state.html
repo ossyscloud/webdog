@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html><head><title>State</title><script src="check.js"></script>
+<style>
+body { margin: 0; font: 14px sans-serif; }
+.b { position: absolute; width: 100px; height: 40px; margin: 0; }
+#h { left: 10px; top: 10px; background-color: rgb(128, 128, 128); }
+#h:hover { background-color: rgb(0, 160, 0); }
+#menu { left: 130px; top: 10px; background-color: rgb(200, 200, 200); }
+#menu .sub { display: none; height: 20px; }
+#menu:hover .sub { display: block; }
+#a { left: 250px; top: 10px; background-color: rgb(128, 128, 128); }
+#a:active { background-color: rgb(160, 0, 0); }
+#fw { left: 10px; top: 70px; width: 200px; background-color: rgb(230, 230, 230); }
+#fw:focus-within { background-color: rgb(0, 0, 160); }
+#fw input { margin: 8px; width: 100px; }
+#cb { position: absolute; left: 230px; top: 80px; width: 20px; height: 20px; margin: 0; }
+#cbl { position: absolute; left: 260px; top: 80px; color: rgb(0, 0, 0); }
+#cb:checked + #cbl { color: rgb(0, 128, 0); }
+#tr { left: 10px; top: 130px; background-color: rgb(0, 0, 0); transition: background-color 0.4s linear; }
+#tr:hover { background-color: rgb(250, 250, 250); }
+#det { position: absolute; left: 10px; top: 190px; width: 200px; }
+#det summary { height: 20px; }
+#open { left: 250px; top: 190px; }
+#pop { left: 370px; top: 190px; }
+#plain { position: absolute; left: 10px; top: 260px; width: 400px; }
+#plain p { margin: 0; height: 20px; }
+#tab1 { position: absolute; left: 430px; top: 10px; }
+</style></head>
+<body>
+<div class="b" id="h"></div>
+<div class="b" id="menu"><div class="sub" id="sub">sub</div></div>
+<div class="b" id="a"></div>
+<div class="b" id="fw"><input type="text" id="fwi" placeholder="type"></div>
+<input type="checkbox" id="cb"><span id="cbl">label</span>
+<div class="b" id="tr"></div>
+<details id="det"><summary>More</summary><p id="detp">inside</p></details>
+<button class="b" id="open">dialog</button>
+<button class="b" id="pop" popovertarget="pp">popover</button>
+<div id="pp" popover>a popover</div>
+<dialog id="dlg"><p>a dialog</p><button id="dlgb">ok</button></dialog>
+<div id="plain"><p>one</p><p>two</p><p>three</p><p>four</p><p>five</p></div>
+<button id="tab1" tabindex="1">first</button>
+<div id="hid" hidden>hidden</div>
+<script>
+// The runner (../run.ts, stateInput) moves the pointer, presses buttons and keys at the places above once this page
+// says state.ready; each check is made a moment after what it waits for.
+function bg(id) { return getComputedStyle(document.getElementById(id)).backgroundColor; }
+function $(id) { return document.getElementById(id); }
+function counts() { return window.__ossysRestyleCounts ? __ossysRestyleCounts() : [-1, -1, -1]; }
+function later(ms, fn) { setTimeout(fn, ms); }
+var c0;
+T("state.hidden", function () { return $("hid").offsetHeight === 0 || $("hid").offsetHeight; });
+T("state.details-closed", function () { return ($("detp").offsetHeight === 0 && $("det").open === false) || $("detp").offsetHeight; });
+// (Pointer movement over elements no rule tests the state of: nothing is built again or restyled.)
+var plainMoves = 0, plainDone = false;
+$("plain").addEventListener("mousemove", function () {
+  if (plainMoves++ === 0) c0 = counts();
+  if (plainMoves === 4 && !plainDone) { plainDone = true; later(300, function () {
+    var c = counts();
+    T("state.no-rebuild", function () { return (c[0] === c0[0] && c[1] === c0[1] && c[2] === c0[2]) || c0.join() + " -> " + c.join(); });
+  }); }
+});
+var hc;
+$("h").addEventListener("mouseenter", function () { hc = counts(); later(250, function () {
+  T("state.hover", function () { return ($("h").matches(":hover") && bg("h") === "rgb(0, 160, 0)") || bg("h"); });
+  var c = counts();
+  T("state.hover-in-place", function () { return (c[1] > hc[1] && c[0] === hc[0] && c[2] === hc[2]) || hc.join() + " -> " + c.join(); });
+}); });
+$("h").addEventListener("mouseleave", function () { later(250, function () {
+  T("state.unhover", function () { return (!$("h").matches(":hover") && bg("h") === "rgb(128, 128, 128)") || bg("h"); });
+}); });
+$("menu").addEventListener("mouseenter", function () { later(250, function () {
+  T("state.ancestor-hover", function () { return ($("sub").offsetHeight === 20 && $("sub").matches("#menu:hover .sub")) || $("sub").offsetHeight; });
+}); });
+$("a").addEventListener("mousedown", function () { later(200, function () {
+  T("state.active", function () { return ($("a").matches(":active") && bg("a") === "rgb(160, 0, 0)") || bg("a"); });
+}); });
+$("a").addEventListener("mouseup", function () { later(250, function () {
+  T("state.active-ends", function () { return (!$("a").matches(":active") && bg("a") === "rgb(128, 128, 128)") || bg("a"); });
+}); });
+$("fwi").addEventListener("focus", function () { later(250, function () {
+  T("state.focus-within", function () { return ($("fw").matches(":focus-within") && $("fwi").matches(":focus") && bg("fw") === "rgb(0, 0, 160)") || bg("fw"); });
+  T("state.placeholder-shown", function () { return $("fwi").matches(":placeholder-shown") || "no"; });
+}); });
+$("cb").addEventListener("click", function () { later(250, function () {
+  T("state.checked", function () { return ($("cb").matches(":checked") && getComputedStyle($("cbl")).color === "rgb(0, 128, 0)") || getComputedStyle($("cbl")).color; });
+}); });
+function level(s) { var m = /rgb\((\d+)/.exec(s); return m ? +m[1] : -1; }
+$("tr").addEventListener("mouseenter", function () { later(150, function () {
+  var mid = level(bg("tr"));
+  later(450, function () {
+    var end = level(bg("tr"));
+    T("state.transition-runs", function () { return (mid > 0 && mid < 250 && end === 250) || mid + " then " + end; });
+  });
+}); });
+$("tr").addEventListener("mouseleave", function () { later(150, function () {
+  var mid = level(bg("tr"));
+  later(450, function () {
+    var end = level(bg("tr"));
+    T("state.transition-reverses", function () { return (mid > 0 && mid < 250 && end === 0) || mid + " then " + end; });
+  });
+}); });
+var toggled = 0;
+$("det").addEventListener("toggle", function () { toggled++; });
+$("det").querySelector("summary").addEventListener("click", function () { later(250, function () {
+  T("state.details-opens", function () { return ($("det").open && $("detp").offsetHeight > 0 && toggled === 1) || [$("det").open, $("detp").offsetHeight, toggled].join(); });
+}); });
+var closed = 0;
+$("dlg").addEventListener("close", function () { closed++; later(250, function () {
+  T("state.dialog-closes", function () { return (!$("dlg").open && !$("dlg").matches(":modal") && $("dlg").offsetHeight === 0 && closed === 1) || [$("dlg").open, $("dlg").offsetHeight, closed].join(); });
+}); });
+$("open").addEventListener("click", function () {
+  $("dlg").showModal();
+  later(250, function () {
+    T("state.dialog-opens", function () { return ($("dlg").open && $("dlg").matches(":modal") && $("dlg").offsetHeight > 0 && document.activeElement === $("dlgb")) || [$("dlg").open, $("dlg").offsetHeight, document.activeElement && document.activeElement.id].join(); });
+  });
+});
+$("pop").addEventListener("click", function () { later(250, function () {
+  T("state.popover-opens", function () { return ($("pp").matches(":popover-open") && $("pp").offsetHeight > 0) || $("pp").offsetHeight; });
+}); });
+$("tab1").addEventListener("focus", function () { later(250, function () {
+  T("state.tab-focus", function () { return ($("tab1").matches(":focus-visible") && document.activeElement === $("tab1") && !$("fw").matches(":focus-within")) || [document.activeElement && document.activeElement.id].join(); });
+}); });
+R("state.ready", true);
+</script>
+</body></html>

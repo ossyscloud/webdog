@@ -84,6 +84,8 @@
 #include "html/box_construct.h"
 #include "html/shadow.h"
 #include "html/webinput.h"
+#include "html/webstate.h"	/* (OSSys element state) */
+#include "html/restyle.h"
 #include "desktop/scrollbar.h"
 #include "desktop/browser_private.h"
 #include "netsurf/window.h"
@@ -3056,6 +3058,61 @@ void ossys_native_media_changed(struct html_content *c)
 	duk_pop_2(ctx);
 }
 
+/* ---- (OSSys) element state: html/webstate.c ----------------------------- */
+
+/* state(what, element, arg): "is" (arg a pseudo-class's name), "focus" (arg: as by the keyboard), "blur",
+ * "focused", "modal", "popover", "indeterminate" (arg: on), "changed" (arg: libcss's CSS_STATE_ bits),
+ * "clicked" (a script's click() not prevented), "close" (a dialog), "counts" (parts built again, restyled
+ * in place, wholes: for the tests). */
+static duk_ret_t n_state(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	const char *what = duk_safe_to_string(ctx, 0);
+	struct dom_node *n = node_arg(ctx, 1);
+	struct html_content *c = p != NULL ? p->htmlc : NULL;
+	if (strcmp(what, "is") == 0) {
+		duk_push_boolean(ctx, n != NULL && html_state_matches(n, duk_safe_to_string(ctx, 2)));
+		return 1;
+	}
+	if (c == NULL) return 0;
+	if (strcmp(what, "focused") == 0) {
+		n = html_state_focused(c);
+		if (n == NULL || !dukky_push_node(ctx, n)) duk_push_null(ctx);
+		return 1;
+	}
+	if (strcmp(what, "counts") == 0) {
+		unsigned r = 0, pa = 0, w = 0;
+		html_restyle_counts(c, &r, &pa, &w);
+		duk_push_array(ctx);
+		duk_push_uint(ctx, r); duk_put_prop_index(ctx, -2, 0);
+		duk_push_uint(ctx, pa); duk_put_prop_index(ctx, -2, 1);
+		duk_push_uint(ctx, w); duk_put_prop_index(ctx, -2, 2);
+		return 1;
+	}
+	if (n == NULL) return 0;
+	if (strcmp(what, "focus") == 0) {
+		html_state_focus(c, n, duk_to_boolean(ctx, 2));
+		duk_push_boolean(ctx, html_state_focused(c) == n);
+		return 1;
+	}
+	if (strcmp(what, "blur") == 0) {
+		if (html_state_focused(c) == n) html_state_focus(c, NULL, false);
+	} else if (strcmp(what, "modal") == 0) {
+		html_state_set_modal(c, n, duk_to_boolean(ctx, 2));
+	} else if (strcmp(what, "popover") == 0) {
+		html_state_set_popover(c, n, duk_to_boolean(ctx, 2));
+	} else if (strcmp(what, "indeterminate") == 0) {
+		html_state_set_indeterminate(c, n, duk_to_boolean(ctx, 2));
+	} else if (strcmp(what, "changed") == 0) {
+		html_state_changed(c, n, (uint32_t)duk_to_uint(ctx, 2));
+	} else if (strcmp(what, "clicked") == 0) {
+		html_state_clicked(c, n);
+	} else if (strcmp(what, "close") == 0) {
+		html_state_dialog_close(c, n);
+	}
+	return 0;
+}
+
 /* ---- installing ----------------------------------------------------------- */
 
 /* (intl.c, OSSys's Intl on ICU: Intl, and the built-ins' locale methods, made when a page first uses them.) */
@@ -3085,6 +3142,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "frameElement", n_frame_element, 0 }, { "windowFor", n_window_for, 1 }, { "windowAlive", n_window_alive, 1 },
 		{ "navigateWindow", n_navigate_window, 2 }, { "postMessage", n_post_message, 3 },
 		{ "reducedMotion", n_reduced_motion, 0 },
+		{ "state", n_state, 3 },	/* (OSSys element state) */
 	};
 	/* (Modules: QuickJS's loader, the runtime's, finds the page by its context.) */
 	JSRuntime *rt = JS_GetRuntime(duk_quickjs_context(ctx));

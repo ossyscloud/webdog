@@ -118,8 +118,15 @@ void html_input_text_changed(struct html_content *html, struct form_control *con
 /** A menu's choice was made, or a text field's change is done with (Return): input and change. */
 void html_input_form_changed(struct html_content *html, struct form_control *control, bool input);
 
-/** The keyboard moved between text fields (html_set_focus): change, blur, focusout, focus, focusin. */
+/** The keyboard moved between text fields (html_set_focus): change; the element with focus follows
+ * (html/webstate.c), and blur, focusout, focus, focusin come from it. */
 void html_input_focus(struct html_content *html, struct form_control *from, struct form_control *to);
+
+/** Focus moved from one element to another (either may be NULL): blur, focusout, focus, focusin. */
+void html_input_focus_moved(struct html_content *html, struct dom_node *from, struct dom_node *to);
+
+/** Whether Shift is held, as the front end last said. */
+bool html_input_shift(void);
 
 /** The front end: a key went down or up (code as the DOM names it), and the modifiers held now. */
 void html_input_front_key(struct browser_window *root, bool down, const char *code, unsigned mods);

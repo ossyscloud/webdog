@@ -650,7 +650,7 @@ svg.inline-drawn
 svg.inline-current-color
 svg.inline-hidden
 svg.aspect-kept
-svg.masked-left-out
+svg.masked-drawn
 colour.alpha-fill
 colour.alpha-faint
 colour.alpha-border
@@ -717,3 +717,44 @@ jsonmodules.wrong-type
 jsonmodules.bad-json
 jsonmodules.unknown-type
 jsonmodules.unknown-attribute
+
+# Element state (state.html; 12 Dec 2026): :hover, :active, :focus-within, :checked, :placeholder-shown,
+# :focus-visible given by the pointer and the keyboard (the runner's stateInput), a hover restyled in place, no
+# restyle for the pointer over elements no rule tests, transitions both ways, details, dialog, popover, [hidden].
+state.ready
+state.hidden
+state.details-closed
+state.no-rebuild
+state.hover
+state.hover-in-place
+state.unhover
+state.ancestor-hover
+state.active
+state.active-ends
+state.focus-within
+state.placeholder-shown
+state.checked
+state.transition-runs
+state.transition-reverses
+state.details-opens
+state.dialog-opens
+state.dialog-closes
+state.popover-opens
+state.tab-focus
+paint.round
+paint.corner
+paint.shadow
+paint.inset
+paint.blur
+paint.grayscale
+paint.clip-circle
+paint.mask-gradient
+paint.clip-polygon
+paint.object-position
+paint.group-opacity
+paint.z-index
+diag.call-named
+diag.call-named-arrow
+diag.read-named
+diag.read-named-global
+diag.call-global

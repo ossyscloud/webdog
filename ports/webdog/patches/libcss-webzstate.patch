@@ -1,0 +1,557 @@
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -475,6 +475,16 @@ css_error css_computed_style_set_animated(css_computed_style *style,
+  * destroyed with css_computed_style_destroy. */
+ css_error css_computed_style_animated_copy(const css_computed_style *style,
+ 		css_computed_style **copy);
++/* (OSSys) How two styles differ: not at all, only in what is painted and
++ * never laid out (colours, outlines, opacity, visibility, text decoration,
++ * the cursor, z-index), or otherwise (or it cannot tell). */
++typedef enum css_style_difference {
++	CSS_STYLE_SAME,
++	CSS_STYLE_PAINT,
++	CSS_STYLE_LAYOUT
++} css_style_difference;
++css_style_difference css_computed_style_compare(const css_computed_style *a,
++		const css_computed_style *b);
+ 
+ uint8_t css_computed_row_gap(
+ 		const css_computed_style *style,
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -162,6 +162,16 @@ typedef struct css_select_handler {
+ 	 */
+ 	css_error (*node_first_child)(void *pw, void *node, void **child);
+ 	css_error (*node_next_sibling)(void *pw, void *node, void **sibling);
++
++	/**
++	 * (OSSys; may be NULL, and then they match nothing) Whether the node
++	 * is in a state libcss does not ask of the calls above, by its
++	 * pseudo-class's name in lower case (interned): focus-within,
++	 * focus-visible, placeholder-shown, indeterminate, required,
++	 * optional, read-only, read-write, open, modal, popover-open.
++	 */
++	css_error (*node_has_state)(void *pw, void *node, lwc_string *name,
++			bool *match);
+ } css_select_handler;
+ 
+ /**
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -211,6 +211,47 @@ css_error css_stylesheet_sibling_dependencies(const css_stylesheet *sheet,
+ 				lwc_string *name),
+ 		void *pw);
+ 
++/* (OSSys) The states of an element that the program keeps and selectors
++ * test, by pseudo-class. */
++#define CSS_STATE_HOVER		0x0001u	/**< :hover */
++#define CSS_STATE_ACTIVE	0x0002u	/**< :active */
++#define CSS_STATE_FOCUS		0x0004u	/**< :focus */
++#define CSS_STATE_FOCUS_WITHIN	0x0008u	/**< :focus-within */
++#define CSS_STATE_FOCUS_VISIBLE	0x0010u	/**< :focus-visible */
++#define CSS_STATE_TARGET	0x0020u	/**< :target */
++#define CSS_STATE_CHECKED	0x0040u	/**< :checked */
++#define CSS_STATE_ENABLED	0x0080u	/**< :enabled, :disabled */
++#define CSS_STATE_PLACEHOLDER	0x0100u	/**< :placeholder-shown */
++#define CSS_STATE_INDETERMINATE	0x0200u	/**< :indeterminate */
++#define CSS_STATE_REQUIRED	0x0400u	/**< :required, :optional */
++#define CSS_STATE_READ_ONLY	0x0800u	/**< :read-only, :read-write */
++#define CSS_STATE_OPEN		0x1000u	/**< :open */
++#define CSS_STATE_MODAL		0x2000u	/**< :modal */
++#define CSS_STATE_POPOVER	0x4000u	/**< :popover-open */
++#define CSS_STATE_ALL		0x7fffu
++/** What a compound that tests a state names besides (when it is not
++ * negated): an element name, a class or an id. */
++typedef enum css_state_dep_kind {
++	CSS_STATE_DEP_ELEMENT,
++	CSS_STATE_DEP_CLASS,
++	CSS_STATE_DEP_ID
++} css_state_dep_kind;
++/**
++ * (OSSys) What a change to an element's state may change. Adds to *any the
++ * states tested by a compound that names no element, class or id (any
++ * element's change of them may matter), to *sibling those tested before a
++ * sibling combinator ("+", "~": the element's following siblings' styles
++ * may change too), and to *has those tested inside :has() (an ancestor's
++ * may); and calls key() with the states a compound tests and each element
++ * name, class and id it names (a change of those states matters only to
++ * an element that has one of them). The sheets it imports are included.
++ */
++css_error css_stylesheet_state_dependencies(const css_stylesheet *sheet,
++		uint32_t *any, uint32_t *sibling, uint32_t *has,
++		void (*key)(void *pw, uint32_t states,
++				css_state_dep_kind kind, lwc_string *name),
++		void *pw);
++
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -1723,6 +1723,38 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
+ 		type = CSS_SELECTOR_PSEUDO_CLASS;
+ 	}
+ 
++	/* (OSSys) States the program keeps beyond those libcss knows
++	 * (:focus-within, :placeholder-shown, :open...): a pseudo-class whose
++	 * name, in lower case, the selection handler's node_has_state is
++	 * asked about. */
++	if (lut_idx == N_ELEMENTS(pseudo_lut) && !require_element &&
++			token->type == CSS_TOKEN_IDENT) {
++		static const char *const states[] = { "focus-within",
++			"focus-visible", "placeholder-shown", "indeterminate",
++			"required", "optional", "read-only", "read-write",
++			"open", "modal", "popover-open", NULL };
++		/* (interned once, and kept, as never_name is) */
++		static lwc_string *names[11];
++		const char *d = lwc_string_data(qname.name);
++		size_t n = lwc_string_length(qname.name);
++		for (int k = 0; states[k] != NULL; k++) {
++			if (strlen(states[k]) != n ||
++					strncasecmp(states[k], d, n) != 0)
++				continue;
++			if (names[k] == NULL && lwc_intern_string(states[k], n,
++					&names[k]) != lwc_error_ok)
++				return CSS_NOMEM;
++			qname.ns = NULL;
++			qname.name = names[k];
++			detail_value.string = NULL;
++			return css__stylesheet_selector_detail_init(c->sheet,
++					CSS_SELECTOR_PSEUDO_CLASS, &qname,
++					detail_value,
++					CSS_SELECTOR_DETAIL_VALUE_STRING, false,
++					specific);
++		}
++	}
++
+ 	/* (OSSys) Pseudo-classes and pseudo-elements browsers know that this
+ 	 * one never matches (states it does not keep, :host outside a shadow
+ 	 * tree) or never makes (::placeholder, ::backdrop...): they match
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -149,6 +149,14 @@ static inline bool css__arena_style_is_equal(
+ }
+ 
+ 
++/* Internally exported function, documented in src/select/arena.h */
++bool css__arena_styles_equal(struct css_computed_style *a,
++		struct css_computed_style *b)
++{
++	return css__arena_style_is_equal(a, b);
++}
++
++
+ /* Internally exported function, documented in src/select/arena.h */
+ css_error css__arena_intern_style(struct css_computed_style **style)
+ {
+--- a/src/select/arena.h
++++ b/src/select/arena.h
+@@ -9,6 +9,8 @@
+ #ifndef css_select_arena_h_
+ #define css_select_arena_h_
+ 
++#include <stdbool.h>
++
+ struct css_computed_style;
+ 
+ /*
+@@ -31,5 +33,10 @@ enum css_error css__arena_intern_style(struct css_computed_style **style);
+  */
+ enum css_error css__arena_remove_style(struct css_computed_style *style);
+ 
++/* (OSSys) Whether two computed styles are equal, as interning finds them. */
++bool css__arena_styles_equal(struct css_computed_style *a,
++		struct css_computed_style *b);
++
+ #endif
++#include <stdbool.h>
+ 
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -5,6 +5,7 @@
+  * Copyright 2009 John-Mark Bell <jmb@netsurf-browser.org>
+  */
+ 
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include "select/arena.h"
+@@ -1195,6 +1196,81 @@ css_error css_computed_style_animated_copy(const css_computed_style *style,
+ }
+ 
+ 
++/* exported interface documented in libcss/computed.h */
++css_style_difference css_computed_style_compare(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	css_computed_style *t;
++	css_color colour;
++	css_fixed len;
++	css_unit unit;
++	int32_t integer;
++	uint8_t type;
++	bool same;
++
++	if (a == b)
++		return CSS_STYLE_SAME;
++	if (a == NULL || b == NULL)
++		return CSS_STYLE_LAYOUT;
++	if (css__arena_styles_equal((css_computed_style *) a,
++			(css_computed_style *) b))
++		return CSS_STYLE_SAME;
++	/* (a shallow copy of a, given b's values of those properties, must
++	 * be b: it shares a's lists and is freed alone) */
++	t = malloc(sizeof *t);
++	if (t == NULL)
++		return CSS_STYLE_LAYOUT;
++	memcpy(t, a, sizeof *t);
++	colour = 0;
++	type = get_color(b, &colour);
++	set_color(t, type, colour);
++	colour = 0;
++	type = get_background_color(b, &colour);
++	set_background_color(t, type, colour);
++	colour = 0;
++	type = get_border_top_color(b, &colour);
++	set_border_top_color(t, type, colour);
++	colour = 0;
++	type = get_border_right_color(b, &colour);
++	set_border_right_color(t, type, colour);
++	colour = 0;
++	type = get_border_bottom_color(b, &colour);
++	set_border_bottom_color(t, type, colour);
++	colour = 0;
++	type = get_border_left_color(b, &colour);
++	set_border_left_color(t, type, colour);
++	colour = 0;
++	type = get_outline_color(b, &colour);
++	set_outline_color(t, type, colour);
++	colour = 0;
++	type = get_column_rule_color(b, &colour);
++	set_column_rule_color(t, type, colour);
++	set_outline_style(t, get_outline_style(b));
++	len = 0;
++	unit = CSS_UNIT_PX;
++	type = get_outline_width(b, &len, &unit);
++	set_outline_width(t, type, len, unit);
++	len = 0;
++	type = get_opacity(b, &len);
++	set_opacity(t, type, len);
++	set_visibility(t, get_visibility(b));
++	set_text_decoration(t, get_text_decoration(b));
++	integer = 0;
++	type = get_z_index(b, &integer);
++	set_z_index(t, type, integer);
++	{
++		lwc_string **list = NULL;
++		type = get_cursor(b, &list);
++		t->cursor = NULL;
++		set_cursor(t, type, NULL);
++		t->cursor = b->cursor;
++	}
++	same = css__arena_styles_equal(t, (css_computed_style *) b);
++	free(t);
++	return same ? CSS_STYLE_PAINT : CSS_STYLE_LAYOUT;
++}
++
++
+ uint8_t css_computed_column_rule_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -2858,6 +2858,10 @@ css_error match_detail(css_select_ctx *ctx, void *node,
+ 			css_qname q = { NULL, ctx->str.defined_attr };
+ 			error = state->handler->node_has_attribute(state->pw,
+ 					node, &q, match);
++		} else if (state->handler->node_has_state != NULL) {
++			/* (OSSys) the program's other states */
++			error = state->handler->node_has_state(state->pw,
++					node, detail->qname.name, match);
+ 		} else {
+ 			*match = false;
+ 		}
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -315,6 +315,13 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 	free(sheet->sibling_names);
+ 	free(sheet->sibling_kinds);
+ 
++	/* (OSSys) state dependencies */
++	for (index = 0; index < sheet->state_n; index++)
++		lwc_string_unref(sheet->state_names[index]);
++	free(sheet->state_names);
++	free(sheet->state_kinds);
++	free(sheet->state_masks);
++
+ 	css__propstrings_unref();
+ 
+ 	free(sheet);
+@@ -696,6 +703,33 @@ css_error css_stylesheet_sibling_dependencies(const css_stylesheet *sheet,
+ 	return CSS_OK;
+ }
+ 
++/* exported interface documented in libcss/stylesheet.h */
++css_error css_stylesheet_state_dependencies(const css_stylesheet *sheet,
++		uint32_t *any, uint32_t *sibling, uint32_t *has,
++		void (*key)(void *pw, uint32_t states,
++				css_state_dep_kind kind, lwc_string *name),
++		void *pw)
++{
++	uint32_t i;
++	if (sheet == NULL || any == NULL || sibling == NULL || has == NULL)
++		return CSS_BADPARM;
++	*any |= sheet->state_any;
++	*sibling |= sheet->state_sibling;
++	*has |= sheet->state_has;
++	if (key != NULL)
++		for (i = 0; i < sheet->state_n; i++)
++			key(pw, sheet->state_masks[i],
++					(css_state_dep_kind) sheet->state_kinds[i],
++					sheet->state_names[i]);
++	for (const css_rule *r = sheet->rule_list; r != NULL; r = r->next) {
++		const css_rule_import *imp = (const css_rule_import *) r;
++		if (r->type == CSS_RULE_IMPORT && imp->sheet != NULL)
++			css_stylesheet_state_dependencies(imp->sheet, any,
++					sibling, has, key, pw);
++	}
++	return CSS_OK;
++}
++
+ /* (OSSys) Keeps a @keyframes rule's name and text (both referenced). */
+ css_error css__stylesheet_add_keyframes(css_stylesheet *sheet,
+ 		lwc_string *name, lwc_string *text)
+@@ -1397,6 +1431,205 @@ void css__stylesheet_note_has(css_stylesheet *sheet,
+ 		has_note_chain(sheet, list->sel[i], 0);
+ }
+ 
++/* (OSSys) State dependencies: which states (:hover, :focus...) a sheet's
++ * selectors test, and what else the compounds that test them name, so that
++ * a program can tell whether an element's change of state may change any
++ * style (css_stylesheet_state_dependencies). */
++
++/* The state a pseudo-class tests, or 0. */
++static uint32_t state_of_pseudo(lwc_string *name)
++{
++	static const struct { const char *name; uint32_t state; } states[] = {
++		{ "hover", CSS_STATE_HOVER }, { "active", CSS_STATE_ACTIVE },
++		{ "focus", CSS_STATE_FOCUS },
++		{ "focus-within", CSS_STATE_FOCUS_WITHIN },
++		{ "focus-visible", CSS_STATE_FOCUS_VISIBLE },
++		{ "target", CSS_STATE_TARGET },
++		{ "checked", CSS_STATE_CHECKED },
++		{ "enabled", CSS_STATE_ENABLED },
++		{ "disabled", CSS_STATE_ENABLED },
++		{ "placeholder-shown", CSS_STATE_PLACEHOLDER },
++		{ "indeterminate", CSS_STATE_INDETERMINATE },
++		{ "required", CSS_STATE_REQUIRED },
++		{ "optional", CSS_STATE_REQUIRED },
++		{ "read-only", CSS_STATE_READ_ONLY },
++		{ "read-write", CSS_STATE_READ_ONLY },
++		{ "open", CSS_STATE_OPEN }, { "modal", CSS_STATE_MODAL },
++		{ "popover-open", CSS_STATE_POPOVER },
++	};
++	size_t i, n;
++	if (name == NULL)
++		return 0;
++	n = lwc_string_length(name);
++	for (i = 0; i < sizeof states / sizeof states[0]; i++)
++		if (strlen(states[i].name) == n && strncasecmp(states[i].name,
++				lwc_string_data(name), n) == 0)
++			return states[i].state;
++	return 0;
++}
++
++/* What a compound names (not negated): at most a few of them. */
++struct state_keys {
++	uint32_t n;
++	uint8_t kind[8];
++	lwc_string *name[8];
++	bool more;
++};
++
++static void state_keys_of(const css_selector *s, struct state_keys *k)
++{
++	const css_selector_detail *det;
++	k->n = 0;
++	k->more = false;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL) {
++		css_state_dep_kind kind;
++		if (det->negate || det->qname.name == NULL)
++			continue;
++		switch (det->type) {
++		case CSS_SELECTOR_ELEMENT:
++			if (lwc_string_length(det->qname.name) == 1 &&
++					lwc_string_data(det->qname.name)[0] == '*')
++				continue;
++			kind = CSS_STATE_DEP_ELEMENT;
++			break;
++		case CSS_SELECTOR_CLASS:
++			kind = CSS_STATE_DEP_CLASS;
++			break;
++		case CSS_SELECTOR_ID:
++			kind = CSS_STATE_DEP_ID;
++			break;
++		default:
++			continue;
++		}
++		/* (any one of them is in every element the compound
++		 * matches: the first few are enough) */
++		if (k->n == sizeof k->name / sizeof k->name[0])
++			continue;
++		k->kind[k->n] = kind;
++		k->name[k->n] = det->qname.name;
++		k->n++;
++	}
++}
++
++static void state_note_key(css_stylesheet *sheet, uint32_t states,
++		css_state_dep_kind kind, lwc_string *name)
++{
++	uint32_t i;
++	/* (the last few: a sheet names the same one in rules together) */
++	for (i = sheet->state_n; i > 0 && i + 16 > sheet->state_n; i--) {
++		if (sheet->state_kinds[i - 1] == kind &&
++				sheet->state_names[i - 1] == name) {
++			sheet->state_masks[i - 1] |= states;
++			return;
++		}
++	}
++	if (sheet->state_n == sheet->state_cap) {
++		uint32_t cap = sheet->state_cap == 0 ? 16 :
++				sheet->state_cap * 2;
++		lwc_string **names = realloc(sheet->state_names,
++				cap * sizeof *names);
++		uint8_t *kinds;
++		uint16_t *masks;
++		if (names == NULL) {
++			sheet->state_any |= states;
++			return;
++		}
++		sheet->state_names = names;
++		kinds = realloc(sheet->state_kinds, cap);
++		if (kinds == NULL) {
++			sheet->state_any |= states;
++			return;
++		}
++		sheet->state_kinds = kinds;
++		masks = realloc(sheet->state_masks, cap * sizeof *masks);
++		if (masks == NULL) {
++			sheet->state_any |= states;
++			return;
++		}
++		sheet->state_masks = masks;
++		sheet->state_cap = cap;
++	}
++	sheet->state_names[sheet->state_n] = lwc_string_ref(name);
++	sheet->state_kinds[sheet->state_n] = kind;
++	sheet->state_masks[sheet->state_n] = (uint16_t) states;
++	sheet->state_n++;
++}
++
++static void state_note_chain(css_stylesheet *sheet, const css_selector *s,
++		const struct state_keys *outer, bool sibling, bool has,
++		int depth);
++
++/* What one compound tests: outer is what the compound it is inside names
++ * (for a selector inside :is() and the like), sibling whether a sibling
++ * combinator follows it, has whether it is inside :has(). */
++static void state_note_compound(css_stylesheet *sheet, const css_selector *s,
++		const struct state_keys *outer, bool sibling, bool has,
++		int depth)
++{
++	const css_selector_detail *det;
++	struct state_keys k;
++	const struct state_keys *use;
++	uint32_t states = 0;
++
++	state_keys_of(s, &k);
++	use = k.n > 0 ? &k : outer;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL) {
++		if (det->type != CSS_SELECTOR_PSEUDO_CLASS)
++			continue;
++		if (det->value_type == CSS_SELECTOR_DETAIL_VALUE_SELECTORS &&
++				det->value.list != NULL) {
++			uint32_t i;
++			bool in_has = has || det->value.list->kind ==
++					CSS_SELECTOR_LIST_HAS;
++			for (i = 0; i < det->value.list->n; i++)
++				state_note_chain(sheet, det->value.list->sel[i],
++						use, sibling, in_has, depth + 1);
++			continue;
++		}
++		states |= state_of_pseudo(det->qname.name);
++	}
++	if (states == 0)
++		return;
++	if (sibling)
++		sheet->state_sibling |= states;
++	if (has)
++		sheet->state_has |= states;
++	if (use == NULL || use->n == 0) {
++		sheet->state_any |= states;
++	} else {
++		uint32_t i;
++		/* (an element the compound matches has every one of them:
++		 * the first is enough) */
++		for (i = 0; i < use->n && i < 1; i++)
++			state_note_key(sheet, states,
++					(css_state_dep_kind) use->kind[i],
++					use->name[i]);
++	}
++}
++
++static void state_note_chain(css_stylesheet *sheet, const css_selector *s,
++		const struct state_keys *outer, bool sibling, bool has,
++		int depth)
++{
++	if (depth > 8) {
++		sheet->state_any |= CSS_STATE_ALL;
++		sheet->state_sibling |= CSS_STATE_ALL;
++		sheet->state_has |= CSS_STATE_ALL;
++		return;
++	}
++	for (; s != NULL; s = s->combinator) {
++		state_note_compound(sheet, s, outer, sibling, has, depth);
++		/* (the combinator between it and the compound before it) */
++		sibling = sibling || s->data.comb == CSS_COMBINATOR_SIBLING ||
++				s->data.comb == CSS_COMBINATOR_GENERIC_SIBLING;
++		/* (what the compound it is inside names is the subject's,
++		 * not the subject's ancestors' or siblings') */
++		outer = NULL;
++	}
++}
++
+ css_error css__stylesheet_selector_combine(css_stylesheet *sheet,
+ 		css_combinator type, css_selector *a, css_selector *b)
+ {
+@@ -1639,6 +1872,9 @@ css_error css__stylesheet_rule_add_selector(css_stylesheet *sheet,
+ 	/* Set selector's rule field */
+ 	selector->rule = rule;
+ 
++	/* (OSSys) what states it tests */
++	state_note_chain(sheet, selector, NULL, false, false, 0);
++
+ 	return CSS_OK;
+ }
+ 
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -247,6 +247,15 @@ struct css_stylesheet {
+ 	lwc_string **sibling_names;
+ 	uint8_t *sibling_kinds;
+ 	uint32_t sibling_n, sibling_cap;
++	/** (OSSys) The states its selectors test
++	 * (css_stylesheet_state_dependencies): CSS_STATE_* tested by a
++	 * compound that names nothing, before a sibling combinator, inside
++	 * :has(); and by the names compounds that test them name. */
++	uint32_t state_any, state_sibling, state_has;
++	lwc_string **state_names;
++	uint8_t *state_kinds;
++	uint16_t *state_masks;
++	uint32_t state_n, state_cap;
+ };
+ 
+ css_error css__stylesheet_style_create(css_stylesheet *sheet,

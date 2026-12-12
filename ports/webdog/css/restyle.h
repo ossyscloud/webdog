@@ -95,6 +95,24 @@ void html_restyle_sheets_changed(struct html_content *c);
 /** What the last part took (ms), for pacing. */
 unsigned html_restyle_took(struct html_content *c);
 
+/**
+ * OSSys: an element's state changed (html/webstate.c) and some rule tests
+ * it: its style, and its descendants' (and with siblings its following
+ * siblings'), are selected again soon. Where only what is drawn changed,
+ * the new styles are given to the boxes in place and only they are drawn
+ * again; otherwise its part of the tree is built again. With has (a
+ * :has() tests the state) the whole tree is.
+ */
+void html_restyle_state(struct html_content *c, struct dom_node *node,
+		bool siblings, bool has);
+
+/**
+ * OSSys: how many parts were built again, and how many restyled in place,
+ * since the document was made (for the tests).
+ */
+void html_restyle_counts(struct html_content *c, unsigned *rebuilt,
+		unsigned *painted, unsigned *whole);
+
 /** The document is going. */
 void html_restyle_destroy(struct html_content *c);
 

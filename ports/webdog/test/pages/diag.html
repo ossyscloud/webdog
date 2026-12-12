@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html><head><title>Errors that name what is missing</title><script src="check.js"></script></head>
+<body>
+<!-- A script's error says which name was not a function, or was undefined: "obj.a.go is not a function",
+"cannot read property 'c' of undefined (obj.a.b is undefined)", so that a log of a page's errors shows which
+web API it wanted. -->
+<script>
+var obj = { a: {} }, u;
+function msg(f) { try { f(); } catch (e) { return e.message; } return ""; }
+T("diag.call-named", function () { var m = msg(function () { obj.a.go(1, 2); }); return m === "obj.a.go is not a function" || m; });
+T("diag.call-named-arrow", function () { var m = msg(() => { obj.a.go(1); }); return m === "obj.a.go is not a function" || m; });
+T("diag.read-named", function () { var m = msg(function () { obj.a.b.c(); }); return m === "cannot read property 'c' of undefined (obj.a.b is undefined)" || m; });
+T("diag.read-named-global", function () { var m = msg(function () { return u.prototype; }); return m === "cannot read property 'prototype' of undefined (u is undefined)" || m; });
+T("diag.call-global", function () { var m = msg(function () { window.nothere(); }); return m === "window.nothere is not a function" || m; });
+</script>
+</body></html>
