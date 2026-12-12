@@ -180,6 +180,10 @@ script.runs-once
 script.inserted-inline
 module.cors-allowed
 module.cors-refused
+geometry.early
+geometry.dcl
+geometry.slow-sheet
+geometry.on-load
 geometry.rect
 geometry.offset
 geometry.client

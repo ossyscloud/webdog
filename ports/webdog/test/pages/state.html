@@ -48,6 +48,8 @@ function bg(id) { return getComputedStyle(document.getElementById(id)).backgroun
 function $(id) { return document.getElementById(id); }
 function counts() { return window.__ossysRestyleCounts ? __ossysRestyleCounts() : [-1, -1, -1]; }
 function later(ms, fn) { setTimeout(fn, ms); }
+// (Waits for what the check is of, up to three seconds, not a time that a busy machine may not be enough of.)
+function when(cond, fn) { var n = 0; (function t() { var ok = false; try { ok = cond(); } catch (e) { } if (ok || ++n > 150) fn(); else setTimeout(t, 20); })(); }
 var c0;
 T("state.hidden", function () { return $("hid").offsetHeight === 0 || $("hid").offsetHeight; });
 T("state.details-closed", function () { return ($("detp").offsetHeight === 0 && $("det").open === false) || $("detp").offsetHeight; });
@@ -61,28 +63,28 @@ $("plain").addEventListener("mousemove", function () {
   }); }
 });
 var hc;
-$("h").addEventListener("mouseenter", function () { hc = counts(); later(250, function () {
+$("h").addEventListener("mouseenter", function () { hc = counts(); when(function () { return $("h").matches(":hover") && bg("h") === "rgb(0, 160, 0)"; }, function () {
   T("state.hover", function () { return ($("h").matches(":hover") && bg("h") === "rgb(0, 160, 0)") || bg("h"); });
   var c = counts();
   T("state.hover-in-place", function () { return (c[1] > hc[1] && c[0] === hc[0] && c[2] === hc[2]) || hc.join() + " -> " + c.join(); });
 }); });
-$("h").addEventListener("mouseleave", function () { later(250, function () {
+$("h").addEventListener("mouseleave", function () { when(function () { return !$("h").matches(":hover") && bg("h") === "rgb(128, 128, 128)"; }, function () {
   T("state.unhover", function () { return (!$("h").matches(":hover") && bg("h") === "rgb(128, 128, 128)") || bg("h"); });
 }); });
-$("menu").addEventListener("mouseenter", function () { later(250, function () {
+$("menu").addEventListener("mouseenter", function () { when(function () { return $("sub").offsetHeight === 20; }, function () {
   T("state.ancestor-hover", function () { return ($("sub").offsetHeight === 20 && $("sub").matches("#menu:hover .sub")) || $("sub").offsetHeight; });
 }); });
-$("a").addEventListener("mousedown", function () { later(200, function () {
+$("a").addEventListener("mousedown", function () { when(function () { return bg("a") === "rgb(160, 0, 0)"; }, function () {
   T("state.active", function () { return ($("a").matches(":active") && bg("a") === "rgb(160, 0, 0)") || bg("a"); });
 }); });
-$("a").addEventListener("mouseup", function () { later(250, function () {
+$("a").addEventListener("mouseup", function () { when(function () { return bg("a") === "rgb(128, 128, 128)"; }, function () {
   T("state.active-ends", function () { return (!$("a").matches(":active") && bg("a") === "rgb(128, 128, 128)") || bg("a"); });
 }); });
-$("fwi").addEventListener("focus", function () { later(250, function () {
+$("fwi").addEventListener("focus", function () { when(function () { return bg("fw") === "rgb(0, 0, 160)"; }, function () {
   T("state.focus-within", function () { return ($("fw").matches(":focus-within") && $("fwi").matches(":focus") && bg("fw") === "rgb(0, 0, 160)") || bg("fw"); });
   T("state.placeholder-shown", function () { return $("fwi").matches(":placeholder-shown") || "no"; });
 }); });
-$("cb").addEventListener("click", function () { later(250, function () {
+$("cb").addEventListener("click", function () { when(function () { return getComputedStyle($("cbl")).color === "rgb(0, 128, 0)"; }, function () {
   T("state.checked", function () { return ($("cb").matches(":checked") && getComputedStyle($("cbl")).color === "rgb(0, 128, 0)") || getComputedStyle($("cbl")).color; });
 }); });
 function level(s) { var m = /rgb\((\d+)/.exec(s); return m ? +m[1] : -1; }

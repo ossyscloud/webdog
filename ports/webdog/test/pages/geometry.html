@@ -20,10 +20,33 @@ body { margin: 0; font-family: sans-serif; }
 <div id="scroller"><div id="tall"></div></div>
 <div id="bb" class="bb"></div>
 <div id="spacer"></div>
+<div style="position: absolute; left: 600px; top: 0; width: 300px">
+<div id="early" style="width: 123px; height: 45px"></div>
+<script>
+// Asked as the page is parsed, nothing after it is in the DOM yet: it is laid out for this.
+T("geometry.early", function () { var e = document.getElementById("early"), r = e.getBoundingClientRect(); return (e.offsetWidth === 123 && r.width === 123 && r.height === 45 && getComputedStyle(e).width === "123px") || [e.offsetWidth, r.width, r.height].join(); });
+document.addEventListener("DOMContentLoaded", function () {
+  T("geometry.dcl", function () { var a = document.getElementById("a"); return (a.offsetWidth === 230 && a.getBoundingClientRect().top === 40 && document.documentElement.scrollHeight >= 3000) || [a.offsetWidth, a.getBoundingClientRect().top, document.documentElement.scrollHeight].join(); });
+});
+</script>
+<div id="slowbox"></div>
+<link rel="stylesheet" href="geomslow.css?delay=400">
+<script>
+// A script after a style sheet waits for it, as in a browser.
+T("geometry.slow-sheet", function () { var b = document.getElementById("slowbox"); return (b.offsetWidth === 77 && getComputedStyle(b).height === "11px") || [b.offsetWidth, getComputedStyle(b).height].join(); });
+</script>
+<div id="many"></div>
+<script>
+// (Many elements: the box tree is built in several steps, and a timer may run between two of them.)
+document.getElementById("many").innerHTML = new Array(401).join("<i></i>");
+</script>
+</div>
 <script>
 // Everything here is read after the page is laid out (on load), and some of it again just after
 // the page was changed, which must lay it out first.
-window.addEventListener("load", function () { setTimeout(function () {
+window.addEventListener("load", function () {
+  T("geometry.on-load", function () { var a = document.getElementById("a"); return (a.offsetWidth === 230 && a.getBoundingClientRect().left === 50) || [a.offsetWidth, a.getBoundingClientRect().left].join(); });
+  setTimeout(function () {
   var a = document.getElementById("a"), flow = document.getElementById("flow"), hidden = document.getElementById("hidden");
   T("geometry.rect", function () { var r = a.getBoundingClientRect(); return (r.x === 50 && r.y === 40 && r.width === 230 && r.height === 130 && r.right === 280 && r.bottom === 170) || JSON.stringify(r); });
   T("geometry.offset", function () { return (a.offsetWidth === 230 && a.offsetHeight === 130 && a.offsetLeft === 50 && a.offsetTop === 40 && a.offsetParent === document.body) || [a.offsetWidth, a.offsetHeight, a.offsetLeft, a.offsetTop, a.offsetParent && a.offsetParent.nodeName].join(); });

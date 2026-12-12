@@ -65,6 +65,7 @@
 #include <stdint.h>
 #include <strings.h>
 #include <math.h>
+#include <time.h>
 
 #include <quickjs.h>
 #include <nsutils/time.h>
@@ -2010,19 +2011,36 @@ static void modules_close(struct page *p)
 /* Whether the page is laid out, brought up to date first. (A script that changes the page and asks
  * where things are, again and again, has the whole page laid out each time: after a quarter of a
  * second of that in a second, it is told where things were until the second is over.) */
+static uint64_t cpu_ms(void)
+{
+	struct timespec ts;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) {
+		uint64_t t = 0;
+		nsu_getmonotonic_ms(&t);
+		return t;
+	}
+	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+}
+
 static bool laid_out(struct page *p)
 {
-	uint64_t t0 = 0, t1 = 0;
+	uint64_t t0 = 0, c0, c1;
 	if (p == NULL || p->htmlc == NULL) return false;
+	/* (Current: nothing to do, nothing to time.) */
+	if (!html_layout_pending(p->htmlc))
+		return html_layout_usable(p->htmlc) && p->htmlc->box_conversion_context == NULL;
+	/* (The window is in wall-clock time, what is spent in the thread's own processor time: a machine
+	 * that is busy makes a layout slow to finish, not costly.) */
 	nsu_getmonotonic_ms(&t0);
 	if (t0 - p->layout_since > 1000) { p->layout_since = t0; p->layout_spent = 0; }
 	bool ok;
 	if (p->layout_spent > 250) {
-		ok = p->htmlc->layout != NULL && p->htmlc->had_initial_layout;
+		ok = html_layout_usable(p->htmlc);
 	} else {
+		c0 = cpu_ms();
 		ok = html_layout_now(p->htmlc);
-		nsu_getmonotonic_ms(&t1);
-		p->layout_spent += t1 - t0;
+		c1 = cpu_ms();
+		p->layout_spent += c1 - c0;
 	}
 	/* (While a box tree is being built, the elements' boxes are of no layout yet.) */
 	return ok && p->htmlc->box_conversion_context == NULL;

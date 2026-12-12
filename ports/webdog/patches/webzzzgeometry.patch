@@ -1,0 +1,562 @@
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1284,9 +1284,21 @@
+ /* OSSys: while true, a conversion goes on to its end without yielding
+  * (dom_to_box_now). */
+ static bool convert_now = false;
++/* (OSSys: set while a step of a conversion runs, which another cannot be
++ * begun inside of: a script that a step runs may ask where things are.) */
++static bool convert_running = false;
++
++static void convert_xml_to_box_step(struct box_construct_ctx *ctx);
+ 
+ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ {
++	convert_running = true;
++	convert_xml_to_box_step(ctx);
++	convert_running = false;
++}
++
++static void convert_xml_to_box_step(struct box_construct_ctx *ctx)
++{
+ 	dom_node *next;
+ 	bool convert_children;
+ 	uint32_t num_processed = 0;
+@@ -1467,12 +1479,15 @@
+ }
+ 
+ /* exported function documented in html/box_construct.h */
+-void dom_to_box_now(void *box_conversion_context)
++bool dom_to_box_now(void *box_conversion_context)
+ {
++	if (convert_running)
++		return false;
+ 	guit->misc->schedule(-1, (void *)convert_xml_to_box, box_conversion_context);
+ 	convert_now = true;
+ 	convert_xml_to_box(box_conversion_context);
+ 	convert_now = false;
++	return true;
+ }
+ 
+ 
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -93,7 +93,7 @@
+  * OSSys: finishes a conversion begun by dom_to_box at once (its callback is
+  * called before this returns).
+  */
+-void dom_to_box_now(void *box_conversion_context);
++bool dom_to_box_now(void *box_conversion_context);
+ 
+ 
+ /**
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -810,7 +810,7 @@
+ 
+ 	gadget = html_forms_get_control_for_node(content->forms, n);
+ 	if (!gadget)
+-		return false;
++		return content->prov_building;
+ 
+ 	gadget->html = content;
+ 	box->gadget = gadget;
+@@ -1251,7 +1251,7 @@
+ 
+ 	gadget = html_forms_get_control_for_node(content->forms, n);
+ 	if (gadget == NULL) {
+-		return false;
++		return content->prov_building;
+ 	}
+ 
+ 	box->gadget = gadget;
+@@ -1680,7 +1680,7 @@
+ 
+ 	gadget = html_forms_get_control_for_node(content->forms, n);
+ 	if (gadget == NULL)
+-		return false;
++		return content->prov_building;
+ 
+ 	gadget->html = content;
+ 	err = dom_node_get_first_child(n, &c);
+@@ -1837,7 +1837,7 @@
+ 	/* Get the form_control for the DOM node */
+ 	box->gadget = html_forms_get_control_for_node(content->forms, n);
+ 	if (box->gadget == NULL)
+-		return false;
++		return content->prov_building;
+ 
+ 	box->flags |= IS_REPLACED;
+ 	box->gadget->html = content;
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -149,6 +149,9 @@
+ 
+ 	assert(i != parent->stylesheet_count);
+ 
++	/* (OSSys: a sheet that came, or failed, changes a provisional layout) */
++	parent->prov_stale = true;
++
+ 	switch (event->type) {
+ 
+ 	case CONTENT_MSG_DONE:
+@@ -186,6 +189,10 @@
+ 		break;
+ 	}
+ 
++	/* (OSSys: the script that waited for the style sheets runs when the last has come) */
++	if (parent->held_script != NULL)
++		html_script_release_held(parent);
++
+ 	if (html_can_begin_conversion(parent)) {
+ 		html_begin_conversion(parent);
+ 	}
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -57,6 +57,7 @@
+ #include "javascript/js.h"
+ #include "desktop/gui_internal.h"
+ #include "desktop/frames.h"
++#include "desktop/browser_private.h"
+ 
+ #include "html/webstate.h"
+ #include "html/html.h"
+@@ -323,8 +324,8 @@
+ 	css_fixed device_dpi = nscss_screen_dpi;
+ 	unsigned f_size;
+ 	unsigned f_min;
+-	unsigned w;
+-	unsigned h;
++	unsigned w = 0;
++	unsigned h = 0;
+ 	union content_msg_data msg_data = {
+ 		.getdims = {
+ 			.viewport_width = &w,
+@@ -334,6 +335,16 @@
+ 
+ 	content_broadcast(&htmlc->base, CONTENT_MSG_GETDIMS, &msg_data);
+ 
++	/* (OSSys: before the page is shown nothing answers: the window's own.) */
++	if (w == 0 && h == 0 && htmlc->bw != NULL) {
++		int bw_w = 0, bw_h = 0;
++		float scale = browser_window_get_scale(htmlc->bw);
++		if (browser_window_get_dimensions(htmlc->bw, &bw_w, &bw_h) == NSERROR_OK && bw_w > 0) {
++			w = bw_w / (scale > 0 ? scale : 1);
++			h = bw_h / (scale > 0 ? scale : 1);
++		}
++	}
++
+ 
+ 	w = css_unit_device2css_px(INTTOFIX(w), device_dpi);
+ 	h = css_unit_device2css_px(INTTOFIX(h), device_dpi);
+@@ -352,6 +363,8 @@
+ 	htmlc->unit_len_ctx.font_size_minimum = f_min;
+ }
+ 
++static void html_provisional_drop(html_content *c);
++
+ /* exported function documented in html/html_internal.h */
+ void html_finish_conversion(html_content *htmlc)
+ {
+@@ -367,6 +380,10 @@
+ 		return;
+ 	}
+ 
++	/* (OSSys: what scripts were told of the layout so far, by a tree
++	 * that is let go now, with its selection context if it was its own.) */
++	html_provisional_drop(htmlc);
++
+ 	/* If we already have a selection context, then we have already
+ 	 * "finished" conversion.  We can get here twice if e.g. some JS
+ 	 * adds a new stylesheet, and the stylesheet gets added after
+@@ -402,6 +419,9 @@
+ 		js_fire_event(htmlc->jsthread, "load", htmlc->document, NULL);
+ 	}
+ 
++	/* (OSSys: a handler may have asked where things are.) */
++	html_provisional_drop(htmlc);
++
+ 	/* convert dom tree to box tree */
+ 	NSLOG(netsurf, INFO, "DOM to box (%p)", htmlc);
+ 	content_set_status(&htmlc->base, messages_get("Processing"));
+@@ -765,6 +785,9 @@
+ 	dom_hubbub_error dom_ret;
+ 	nserror err = NSERROR_OK; /* assume its all going to be ok */
+ 
++	/* (OSSys: what the parser adds changes a provisional layout) */
++	html->prov_stale = true;
++
+ 	dom_ret = dom_hubbub_parser_parse_chunk(html->parser,
+ 					      (const uint8_t *) data,
+ 					      size);
+@@ -1406,11 +1429,154 @@
+ 	dom_node_unref(html);
+ }
+ 
++/* OSSys: a provisional layout. Before the page's first layout (scripts that run
++ * as the page is parsed, deferred ones, DOMContentLoaded and load handlers)
++ * scripts that ask where things are are answered from a box tree built from the
++ * DOM as it is then, and laid out: what a browser does, with what has come. It
++ * has no objects (nothing is fetched for it: pictures have the size their
++ * attributes give) and no form controls of their own, and it is let go when the
++ * page is converted for good (html_finish_conversion) or the DOM, the style
++ * sheets or the parser's progress change it (prov_stale): a script that reads
++ * again and again after one change has one tree built. */
++static void html_provisional_done(html_content *c, bool success)
++{
++	(void)success;
++	c->box_conversion_context = NULL;
++}
++
++static void html_provisional_drop(html_content *c)
++{
++	dom_node *html = NULL;
++	if (!c->prov_built && !c->prov_select)
++		return;
++	c->prov_built = false;
++	if (c->layout != NULL)
++		html_rebuild_detach(c->layout);
++	if (c->frameset != NULL) {
++		html_destroy_frameset(c->frameset);
++		talloc_free(c->frameset);
++		c->frameset = NULL;
++	}
++	c->iframe = NULL;
++	c->layout = NULL;
++	if (c->bctx != NULL) {
++		talloc_free(c->bctx);
++		c->bctx = NULL;
++	}
++	if (dom_document_get_document_element(c->document, (void *)&html) == DOM_NO_ERR && html != NULL) {
++		nscss_forget_node_data(html);
++		dom_node_unref(html);
++	}
++	if (c->prov_select) {
++		shadow_forget(c);
++		shadow_build++;
++		if (c->select_ctx != NULL)
++			css_select_ctx_destroy(c->select_ctx);
++		c->select_ctx = NULL;
++		c->prov_select = false;
++	}
++	c->base.width = 0;
++	c->base.height = 0;
++}
++
++static bool html_provisional_build(html_content *c)
++{
++	dom_node *html = NULL;
++	struct box *layout;
++
++	html_get_dimensions(c);
++	if (c->select_ctx == NULL) {
++		if (html_css_new_selection_context(c, &c->select_ctx) != NSERROR_OK)
++			return false;
++		c->prov_select = true;
++	}
++	if (dom_document_get_document_element(c->document, (void *)&html) != DOM_NO_ERR || html == NULL)
++		return false;
++	c->prov_building = true;
++	if (dom_to_box(html, c, html_provisional_done, &c->box_conversion_context) == NSERROR_OK) {
++		if (!dom_to_box_now(c->box_conversion_context)) {
++			/* (inside a step of a conversion: not now) */
++			cancel_dom_to_box(c->box_conversion_context);
++			c->box_conversion_context = NULL;
++		}
++	}
++	c->prov_building = false;
++	dom_node_unref(html);
++	layout = c->layout;
++	if (layout == NULL || c->box_conversion_context != NULL) {
++		c->prov_built = true;	/* (for what it has made to be let go) */
++		html_provisional_drop(c);
++		return false;
++	}
++	c->prov_built = true;
++	c->prov_stale = false;
++
++	/* (laid out as html_reformat does, without calling the page ready) */
++	c->unit_len_ctx.root_style = layout->style;
++	c->reflowing = true;
++	layout_document(c, c->media.width, c->media.height);
++	layout = c->layout;
++	c->reflowing = false;
++	c->base.width = layout->x + layout->padding[LEFT] + layout->width +
++		layout->padding[RIGHT] + layout->border[RIGHT].width +
++		layout->margin[RIGHT];
++	c->base.height = layout->y + layout->padding[TOP] + layout->height +
++		layout->padding[BOTTOM] + layout->border[BOTTOM].width +
++		layout->margin[BOTTOM];
++	if (c->base.width < layout->x + layout->descendant_x1)
++		c->base.width = layout->x + layout->descendant_x1;
++	if (c->base.height < layout->y + layout->descendant_y1)
++		c->base.height = layout->y + layout->descendant_y1;
++	return true;
++}
++
++static bool html_provisional_layout(html_content *c)
++{
++	unsigned int i;
++	if (c->prov_built && !c->prov_stale)
++		return true;
++	/* (The user agent's own sheets must be here, or nothing is styled.) */
++	for (i = STYLESHEET_BASE; i < STYLESHEET_START && i < c->stylesheet_count; i++)
++		if (c->stylesheets[i].sheet != NULL && !c->stylesheets[i].unused &&
++		    content_get_status(c->stylesheets[i].sheet) != CONTENT_STATUS_DONE)
++			return false;
++	if (c->base.status != CONTENT_STATUS_LOADING || c->prov_building ||
++	    c->aborted || c->reflowing || c->document == NULL ||
++	    c->box_conversion_context != NULL || c->rebuild_old_layout != NULL)
++		return false;
++	html_provisional_drop(c);
++	if (c->layout != NULL || c->bctx != NULL)
++		return false;
++	return html_provisional_build(c);
++}
++
++/* exported interface documented in html/private.h */
++bool html_layout_usable(html_content *c)
++{
++	return c->layout != NULL && (c->had_initial_layout || c->prov_built);
++}
++
++/* exported interface documented in html/private.h */
++bool html_layout_pending(html_content *c)
++{
++	if (c->had_initial_layout)
++		return c->rebuild_pending || c->box_conversion_context != NULL;
++	return c->box_conversion_context != NULL || !c->prov_built || c->prov_stale;
++}
++
+ /* exported interface documented in html/private.h */
+ bool html_layout_now(html_content *c)
+ {
+-	/* (Before the first layout there is nothing to bring up to date.) */
+-	if (c->had_initial_layout == false || c->layout == NULL)
++	/* (The first box tree being built, in steps: it is finished now, which
++	 * lays the page out; a timer that fired between two steps asks.) */
++	if (c->had_initial_layout == false && c->box_conversion_context != NULL &&
++	    c->rebuild_old_layout == NULL && !c->reflowing &&
++	    c->base.status == CONTENT_STATUS_LOADING)
++		dom_to_box_now(c->box_conversion_context);
++	/* (Before the first layout, a provisional one.) */
++	if (c->had_initial_layout == false)
++		return html_provisional_layout(c);
++	if (c->layout == NULL)
+ 		return false;
+ 	if (c->base.locked || c->reflowing)
+ 		return true;
+@@ -1432,8 +1598,10 @@
+ 	 * frameset document is rebuilt too: its frameset is made anew from the
+ 	 * DOM, and its frames' windows carried over to it by their elements,
+ 	 * browser_window_rebuild_frameset.) */
+-	if (c->had_initial_layout == false)
++	if (c->had_initial_layout == false) {
++		c->prov_stale = true;
+ 		return;
++	}
+ 	if (c->box_conversion_context != NULL) {
+ 		c->rebuild_again = true;
+ 		return;
+@@ -1454,8 +1622,10 @@
+ void html_dom_changed_at(html_content *c, dom_node *node, dom_event *evt)
+ {
+ 	int delay;
+-	if (c->had_initial_layout == false)
++	if (c->had_initial_layout == false) {
++		c->prov_stale = true;
+ 		return;
++	}
+ 	if (c->box_conversion_context != NULL) {
+ 		/* (the whole tree is being built again: what changes
+ 		 * meanwhile is noted, and built again in part when it is
+@@ -1514,6 +1684,13 @@
+ 	}
+ 	html_restyle_destroy(html);
+ 
++	/* (OSSys: a provisional tree, and a script held up by style sheets) */
++	html_provisional_drop(html);
++	if (html->held_script != NULL) {
++		dom_node_unref(html->held_script);
++		html->held_script = NULL;
++	}
++
+ 	/* If we're still converting a layout, cancel it */
+ 	if (html->box_conversion_context != NULL) {
+ 		if (cancel_dom_to_box(html->box_conversion_context) != NSERROR_OK) {
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -805,6 +805,10 @@
+ 	if (c->aborted)
+ 		return true;
+ 
++	/* (OSSys: a provisional tree has no objects.) */
++	if (c->prov_building)
++		return true;
++
+ 	child.charset = c->encoding;
+ 	child.quirks = c->base.quirks;
+ 
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -243,6 +243,20 @@
+ 	struct content_html_object *rebuild_old_objects;
+ 	struct content_html_iframe *rebuild_old_iframe;
+ 	struct content_html_frames *rebuild_old_frameset;
++	/** OSSys: a provisional box tree stands for the page's layout, for
++	 * scripts that ask where things are before the first layout: it was
++	 * built from the DOM as it was (prov_built), and is built again when
++	 * anything changed since (prov_stale); prov_building while it is made
++	 * (nothing is fetched then); prov_select if its selection context is
++	 * its own. */
++	/** OSSys: the script element a style sheet still to come holds up (the
++	 * parser is paused at it), and how many scripts run (nested) */
++	struct dom_node *held_script;
++	unsigned int script_depth;
++	bool prov_built;
++	bool prov_stale;
++	bool prov_building;
++	bool prov_select;
+ 	/** OSSys: when the last rebuild began and how long it took (ms) */
+ 	uint64_t rebuild_started, rebuild_took;
+ 	/** OSSys: CSS transitions and animations (html/anim.c), or NULL if
+@@ -315,6 +329,12 @@
+  */
+ nserror html_script_exec(html_content *htmlc, bool allow_defer);
+ 
++/**
++ * OSSys: the script a style sheet held up runs now that none is to come, and
++ * the parser goes on (script.c).
++ */
++void html_script_release_held(html_content *htmlc);
++
+ 
+ /**
+  * Free all script resources and references for a html content.
+@@ -361,6 +381,17 @@
+  */
+ bool html_layout_now(html_content *html);
+ 
++/**
++ * OSSys: whether there is a layout to answer from (the throttled answer).
++ */
++bool html_layout_usable(html_content *html);
++
++/**
++ * OSSys: whether bringing the layout up to date has anything to do (nothing
++ * when it is current, which costs scripts nothing).
++ */
++bool html_layout_pending(html_content *html);
++
+ 
+ /* in html/redraw.c */
+ bool html_redraw(struct content *c, struct content_redraw_data *data,
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -60,7 +60,9 @@
+ {
+ #if defined(OSSYS_SCRIPTS)
+ 	dom_node *was = ossys_native_current_script(c, node);
++	c->script_depth++;
+ 	handler(c->jsthread, data, size, name);
++	c->script_depth--;
+ 	ossys_native_current_script(c, was);
+ #else
+ 	(void)node;
+@@ -103,6 +105,8 @@
+ 	script_handler_t *script_handler;
+ 	bool have_run_something = false;
+ 
++	c->prov_stale = true;
++
+ 	if (c->jsthread == NULL) {
+ 		return NSERROR_BAD_PARAMETER;
+ 	}
+@@ -693,6 +697,57 @@
+ #if defined(OSSYS_SCRIPTS)
+ enum { SCRIPT_KIND_OTHER, SCRIPT_KIND_EMPTY, SCRIPT_KIND_MODULE, SCRIPT_KIND_IMPORTMAP };
+ 
++/* Whether a style sheet (a link element's, or the user agent's) is still to come. */
++static bool html_styles_pending(html_content *c)
++{
++	unsigned int i;
++	for (i = 0; i != c->stylesheet_count; i++) {
++		if (c->stylesheets[i].link != NULL)
++			return true;
++		/* (and the user agent's own, which come as the page does) */
++		if (i < STYLESHEET_START && c->stylesheets[i].sheet != NULL && !c->stylesheets[i].unused &&
++		    content_get_status(c->stylesheets[i].sheet) != CONTENT_STATUS_DONE)
++			return true;
++	}
++	return false;
++}
++
++/* Whether the script holds the parser (not an async or a deferred one) and is one that runs. */
++static bool script_blocks_parser(html_content *c, dom_node *node, dom_string *src, dom_string *mimetype)
++{
++	bool async = false, defer = false;
++	struct lwc_string_s *lwcmimetype;
++	script_handler_t *handler;
++	(void)c;
++	if (src != NULL) {
++		(void)dom_element_has_attribute(node, corestring_dom_async, &async);
++		(void)dom_element_has_attribute(node, corestring_dom_defer, &defer);
++		if (async || defer)
++			return false;
++	}
++	if (dom_string_intern(mimetype, &lwcmimetype) != DOM_NO_ERR)
++		return false;
++	handler = select_script_handler(content_factory_type_from_mime_type(lwcmimetype));
++	lwc_string_unref(lwcmimetype);
++	return handler != NULL;
++}
++
++/* exported internal interface documented in html/private.h */
++void html_script_release_held(html_content *c)
++{
++	dom_node *node = c->held_script;
++	dom_hubbub_error err;
++	if (node == NULL || c->parser == NULL || html_styles_pending(c))
++		return;
++	c->held_script = NULL;
++	err = html_process_script(c, node);
++	dom_node_unref(node);
++	if (err == (DOM_HUBBUB_HUBBUB_ERR | HUBBUB_PAUSED) || c->held_script != NULL)
++		return;
++	if (c->parser != NULL)
++		(void)dom_hubbub_parser_pause(c->parser, false);
++}
++
+ /* What a script's type says it is (OSSys). */
+ static int script_kind(dom_string *type)
+ {
+@@ -802,6 +857,9 @@
+ 	dom_string *src, *mimetype;
+ 	dom_hubbub_error err = DOM_HUBBUB_OK;
+ 
++	/* (OSSys: the parser has added to the DOM since a provisional layout) */
++	c->prov_stale = true;
++
+ 	/* ensure javascript context is available */
+ 	/* We should only ever be here if scripting was enabled for this
+ 	 * content so it's correct to make a javascript context if there
+@@ -857,6 +915,19 @@
+ 		if (text != NULL)
+ 			dom_string_unref(text);
+ 	}
++	/* A classic script that blocks the parser waits for the style sheets
++	 * before it (link elements whose files have not come): what it reads
++	 * of the page's looks is theirs. The parser is paused here, and
++	 * html_script_release_held goes on when the last has come. */
++	if (started && kind == SCRIPT_KIND_OTHER && c->held_script == NULL &&
++	    c->script_depth == 0 && c->parser != NULL && !c->parse_completed &&
++	    html_styles_pending(c) && script_blocks_parser(c, node, src, mimetype)) {
++		c->held_script = dom_node_ref(node);
++		if (src != NULL)
++			dom_string_unref(src);
++		dom_string_unref(mimetype);
++		return DOM_HUBBUB_HUBBUB_ERR | HUBBUB_PAUSED;
++	}
+ 	if (flagged && started)
+ 		dom_html_script_element_set_flags((dom_html_script_element *)node,
+ 			flags | DOM_HTML_SCRIPT_ELEMENT_FLAG_ALREADY_STARTED);
