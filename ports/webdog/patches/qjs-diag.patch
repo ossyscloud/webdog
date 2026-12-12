@@ -20,7 +20,7 @@
  int JS_AddRuntimeFinalizer(JSRuntime *rt, JSRuntimeFinalizer *finalizer,
                             void *arg)
  {
-@@ -8597,8 +8603,130 @@
+@@ -8597,8 +8603,132 @@
      return JS_ThrowTypeError(ctx, "not a constructor");
  }
  
@@ -81,6 +81,8 @@
 +        cur++;
 +    }
 +    off += (line == b->line_num) ? col - b->col_num : col - 1;
++    if (off < 0 || off > srclen)
++        return 0;
 +    for (k = 0; k < 10; k++) {
 +        static const signed char order[10] = { 1, 0, 2, 3, -1, 4, -2, 5, -3, 6 };
 +        int o = off + order[k];
