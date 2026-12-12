@@ -64,9 +64,15 @@ void wdt_position(const struct wdt_font *f, const char *s, size_t n, int x,
 void wdt_split(const struct wdt_font *f, const char *s, size_t n, int x,
 		size_t *offset, int *actual_x);
 
+/* Where the word that starts at offset at ends, for the narrowest a line of the
+ * string can be: at the next space, or between two characters a line may
+ * break between (ideographs); at itself if it is a space. */
+size_t wdt_word_end(const char *s, size_t n, size_t at);
+
 /* Draws a string with its baseline's left end at (x, y): each glyph's bitmap
  * is given to fn with the point its bitmap's left and top are measured from
- * (bitmap glyphs as FreeType's cache renders them). */
+ * (bitmap glyphs as FreeType's cache renders them; a colour glyph, an emoji, is
+ * a bitmap in FT_PIXEL_MODE_BGRA, premultiplied, to be drawn with its own colours). */
 typedef void (*wdt_glyph_fn)(void *pw, FT_BitmapGlyph glyph, int x, int y);
 void wdt_draw(const struct wdt_font *f, const char *s, size_t n, int x, int y,
 		wdt_glyph_fn fn, void *pw);

@@ -23,6 +23,7 @@
  * and its layout table.
  */
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -78,40 +79,43 @@ void canvas_text_metrics(const struct canvas_font *font, float *ascent,
 	*descent = font->px * 0.24f;
 }
 
+/* A glyph of the text, its coverage into the mask (a colour glyph, an emoji, by its alpha). */
+struct mask_ctx {
+	uint8_t *mask;
+	int width, height;
+};
+
+static void mask_glyph(void *pw, FT_BitmapGlyph g, int x, int y)
+{
+	struct mask_ctx *m = pw;
+	int gx = x + g->left, gy = y - g->top;
+	bool mono = g->bitmap.pixel_mode == FT_PIXEL_MODE_MONO;
+	bool bgra = g->bitmap.pixel_mode == FT_PIXEL_MODE_BGRA;
+	for (int row = 0; row < (int) g->bitmap.rows; row++) {
+		const uint8_t *src = g->bitmap.buffer + row * g->bitmap.pitch;
+		int my = gy + row;
+		if (my < 0 || my >= m->height)
+			continue;
+		for (int col = 0; col < (int) g->bitmap.width; col++) {
+			int mx = gx + col;
+			uint8_t v = bgra ? src[col * 4 + 3] : mono ?
+					((src[col >> 3] >> (7 - (col & 7))) & 1) * 255 : src[col];
+			if (mx < 0 || mx >= m->width)
+				continue;
+			if (v > m->mask[my * m->width + mx])
+				m->mask[my * m->width + mx] = v;
+		}
+	}
+}
+
 void canvas_text_draw(const struct canvas_font *font, const char *text,
 		size_t length, uint8_t *mask, int width, int height, float x,
 		float baseline)
 {
 	plot_font_style_t s;
-	size_t next = 0;
-	int pen = (int) (x + 0.5f), base = (int) (baseline + 0.5f);
+	struct mask_ctx m = { mask, width, height };
 	style_of(font, &s);
-	while (next < length) {
-		uint32_t ucs4 = utf8_to_ucs4(text + next, length - next);
-		FT_Glyph glyph;
-		next = utf8_next(text, length, next);
-		glyph = fb_getglyph(&s, ucs4);
-		if (glyph == NULL)
-			continue;
-		if (glyph->format == FT_GLYPH_FORMAT_BITMAP) {
-			FT_BitmapGlyph g = (FT_BitmapGlyph) glyph;
-			int gx = pen + g->left, gy = base - g->top;
-			bool mono = g->bitmap.pixel_mode == FT_PIXEL_MODE_MONO;
-			for (int row = 0; row < (int) g->bitmap.rows; row++) {
-				const uint8_t *src = g->bitmap.buffer + row * g->bitmap.pitch;
-				int my = gy + row;
-				if (my < 0 || my >= height)
-					continue;
-				for (int col = 0; col < (int) g->bitmap.width; col++) {
-					int mx = gx + col;
-					uint8_t v = mono ? ((src[col >> 3] >> (7 - (col & 7))) & 1) * 255 : src[col];
-					if (mx < 0 || mx >= width)
-						continue;
-					if (v > mask[my * width + mx])
-						mask[my * width + mx] = v;
-				}
-			}
-		}
-		pen += glyph->advance.x >> 16;
-	}
+	/* (shaped and from whichever face has each character, as the page's text is) */
+	fb_font_glyphs(&s, (int) (x + 0.5f), (int) (baseline + 0.5f), text, length,
+			mask_glyph, &m);
 }

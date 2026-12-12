@@ -401,6 +401,34 @@ void fbz_glyph(const nsfb_bbox_t *loc, const uint8_t *pixels, int pitch,
 	}
 }
 
+/* A colour glyph (an emoji): premultiplied blue, green, red and alpha, as FreeType renders a
+ * colour bitmap, drawn as it is. */
+void fbz_glyph_bgra(const nsfb_bbox_t *loc, const uint8_t *pixels, int pitch)
+{
+	struct fbz_target *t = target();
+	nsfb_bbox_t k;
+	if (!clip_of(t, &k))
+		return;
+	if (loc->x0 > k.x0) k.x0 = loc->x0;
+	if (loc->y0 > k.y0) k.y0 = loc->y0;
+	if (loc->x1 < k.x1) k.x1 = loc->x1;
+	if (loc->y1 < k.y1) k.y1 = loc->y1;
+	for (int y = k.y0; y < k.y1; y++) {
+		const uint8_t *row = pixels + (y - loc->y0) * pitch + (k.x0 - loc->x0) * 4;
+		uint8_t *d = at(t, k.x0, y);
+		for (int x = k.x0; x < k.x1; x++, d += 4, row += 4) {
+			uint8_t s[4];
+			if (row[3] == 0)
+				continue;
+			s[R] = row[2];
+			s[1] = row[1];
+			s[B] = row[0];
+			s[3] = row[3];
+			over(d, s);
+		}
+	}
+}
+
 /* --- paths ---------------------------------------------------------------- */
 
 static void add_path(plutovg_canvas_t *cv, const float *p, unsigned int n)

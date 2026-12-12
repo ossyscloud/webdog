@@ -1,0 +1,72 @@
+--- a/content/handlers/html/layout.c	2026-12-12 15:23:11.171385331 +0000
++++ b/content/handlers/html/layout.c	2026-12-12 15:23:37.849924804 +0000
+@@ -106,6 +106,9 @@
+ 	[LEFT]   = css_computed_border_left_style,
+ };
+ 
++/* (OSSys) text/wd_text.c */
++size_t wdt_word_end(const char *s, size_t n, size_t at);
++
+ /** Array of per-side access functions for computed style border colors. */
+ const css_border_color_func border_color_funcs[4] = {
+ 	[TOP]    = css_computed_border_top_color,
+@@ -654,14 +657,18 @@
+ 				/* min = widest single word */
+ 				i = 0;
+ 				do {
+-					for (j = i; j != b->length &&
+-							b->text[j] != ' '; j++)
+-						;
++					/* (OSSys) a word ends at a space or
++					 * where a line may break between
++					 * ideographs (wd_text.c) */
++					j = wdt_word_end(b->text,
++							b->length, i);
+ 					font_func->width(&fstyle, b->text + i,
+ 							 j - i, &width);
+ 					if (min < width)
+ 						min = width;
+-					i = j + 1;
++					i = (j != b->length &&
++							b->text[j] == ' ') ?
++							j + 1 : j;
+ 				} while (j != b->length);
+ 			}
+ 
+--- a/frontends/framebuffer/framebuffer.c	2026-12-12 15:23:11.173377903 +0000
++++ b/frontends/framebuffer/framebuffer.c	2026-12-12 15:23:37.850922328 +0000
+@@ -494,6 +494,34 @@
+ 	loc.x1 = loc.x0 + bglyph->bitmap.width;
+ 	loc.y1 = loc.y0 + bglyph->bitmap.rows;
+ 
++	/* (OSSys) a colour glyph, an emoji: its own colours, premultiplied
++	 * blue, green, red and alpha */
++	if (bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_BGRA) {
++		int gw = bglyph->bitmap.width, gh = bglyph->bitmap.rows;
++		static nsfb_colour_t px[65536];
++		if (fbz_active()) {
++			fbz_glyph_bgra(&loc, bglyph->bitmap.buffer,
++					bglyph->bitmap.pitch);
++		} else if (gw > 0 && gh > 0 && gw * gh <= 65536) {
++			for (int gy = 0; gy < gh; gy++) {
++				const uint8_t *row = bglyph->bitmap.buffer +
++						gy * bglyph->bitmap.pitch;
++				for (int gx = 0; gx < gw; gx++, row += 4) {
++					unsigned a = row[3];
++					unsigned r = a ? row[2] * 255 / a : 0;
++					unsigned g = a ? row[1] * 255 / a : 0;
++					unsigned b = a ? row[0] * 255 / a : 0;
++					px[gy * gw + gx] = (a << 24) |
++							((b > 255 ? 255 : b) << 16) |
++							((g > 255 ? 255 : g) << 8) |
++							(r > 255 ? 255 : r);
++				}
++			}
++			nsfb_plot_bitmap(nsfb, &loc, px, gw, gh, gw, true);
++		}
++		return;
++	}
++
+ 	/* now, draw to our target surface */
+ 	if (fbz_active()) {
+ 		/* (OSSys) in a group */

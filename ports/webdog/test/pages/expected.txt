@@ -862,3 +862,15 @@ text.rtl-align
 text.mixed-order
 text.css-rtl
 text.fallback
+
+# The image's CJK and colour emoji fonts, through the coverage index, and a line breaking between ideographs (fonts.html; 12 Dec 2026)
+fonts.cjk-width
+fonts.emoji-width
+fonts.latin-unchanged
+fonts.cjk-wraps
+fonts.cjk-punctuation
+fonts.latin-breaks-at-spaces
+fonts.cjk-cell-shrinks
+fonts.cjk-drawn
+fonts.emoji-colour
+fonts.canvas-text

@@ -14,7 +14,12 @@
  * Within a piece, each character is drawn from the face chosen, or else from
  * the first installed face that has it (the web font's own fallback face
  * first, then the front end's faces, then every font file found), found once
- * for a face and a character.
+ * for a face and a character. A directory's file "coverage" lists the
+ * characters of its big fonts (CJK, colour emoji), which are then opened only
+ * when one of those characters is wanted. Emoji, whole sequences of them, come
+ * from the colour emoji font, whose bitmaps (one size) are scaled to the text's.
+ * A line may break between ideographs, kana, hangul and emoji (wdt_split, and
+ * the pieces: one a character there).
  *
  * The bidirectional algorithm (Unicode's UAX #9) is ours, for one paragraph
  * level: the weak and neutral types resolved, the implicit levels, trailing
@@ -67,6 +72,11 @@ struct face {
 	bool covered;        /* cov made */
 	struct range *cov;
 	int ncov;
+	bool indexed;        /* from a coverage index: opened only when wanted */
+	bool dead;           /* an indexed face FreeType could not open */
+	bool emoji;          /* the colour emoji face: chosen for emoji, not as an ordinary fallback */
+	bool color;          /* colour bitmaps in fixed strikes (CBDT, sbix): drawn by scaling a strike */
+	int strike;          /* its strike's size in pixels */
 };
 
 #define FACE_BUCKETS 64
@@ -118,8 +128,13 @@ static hb_font_t *face_hb(struct face *fc, int scale)
 		fc->shaped = true;
 		if (FTC_Manager_LookupFace(mgr, fc->id, &ft) == 0 &&
 				FT_IS_SFNT(ft)) {
-			hb_face_t *hf = hb_face_create_for_tables(face_table,
-					fc->id, NULL);
+			hb_face_t *hf;
+			if (FT_HAS_COLOR(ft) && FT_HAS_FIXED_SIZES(ft) &&
+					ft->num_fixed_sizes > 0) {
+				fc->color = true;
+				fc->strike = (int) ((ft->available_sizes[0].y_ppem + 32) >> 6);
+			}
+			hf = hb_face_create_for_tables(face_table, fc->id, NULL);
 			hb_face_set_upem(hf, ft->units_per_EM);
 			fc->hb = hb_font_create(hf);
 			hb_face_destroy(hf);
@@ -188,7 +203,7 @@ static void add_cand(FTC_FaceID id, const char *path, bool bold)
 	if (id == NULL)
 		return;
 	for (i = 0; i < ncands; i++)
-		if (cands[i]->id == id ||
+		if ((cands[i]->id != NULL && cands[i]->id == id) ||
 				(path && cands[i]->path && strcmp(cands[i]->path, path) == 0))
 			return;
 	if (ncands == capcands) {
@@ -250,6 +265,164 @@ static void scan_dir(const char *dir, int depth, char ***list, int *n, int *cap)
 	closedir(d);
 }
 
+/* A directory's coverage index, a file named "coverage": a line a font file,
+ * its name, "text" or "emoji", and the characters its character map has, as
+ * hexadecimal ranges (first-last or one character, separated by commas).
+ * Fonts in it are candidates that are opened only when a character they have
+ * is wanted, so that a font of many megabytes (CJK, colour emoji), which the
+ * image's files bring to the browser when first read, is read for a page that
+ * wants it and for no other. */
+struct idx {
+	char *path;
+	bool emoji;
+	struct range *r;
+	int n;
+};
+static struct idx *idxs;
+static int nidx, capidx;
+static char **idx_dirs;
+static int nidx_dirs;
+
+static void idx_add(char *dir, char *name, bool emoji, char *list)
+{
+	struct idx e;
+	int cap = 0;
+	char *p = list;
+	size_t l = strlen(dir) + strlen(name) + 2;
+	e.path = malloc(l);
+	e.r = NULL;
+	e.n = 0;
+	e.emoji = emoji;
+	if (e.path == NULL)
+		return;
+	snprintf(e.path, l, "%s/%s", dir, name);
+	while (*p != '\0') {
+		char *end;
+		unsigned long a = strtoul(p, &end, 16), b = a;
+		if (end == p)
+			break;
+		if (*end == '-')
+			b = strtoul(end + 1, &end, 16);
+		if (e.n == cap) {
+			struct range *r = realloc(e.r, (cap = cap ? cap * 2 : 256) * sizeof *r);
+			if (r == NULL)
+				break;
+			e.r = r;
+		}
+		e.r[e.n].first = (uint32_t) a;
+		e.r[e.n].last = (uint32_t) b;
+		e.n++;
+		p = end;
+		if (*p == ',')
+			p++;
+	}
+	if (nidx == capidx) {
+		struct idx *t = realloc(idxs, (capidx = capidx ? capidx * 2 : 4) * sizeof *t);
+		if (t == NULL)
+			return;
+		idxs = t;
+	}
+	idxs[nidx++] = e;
+}
+
+static void idx_load(const char *dir)
+{
+	char path[1024], *line = NULL;
+	size_t cap = 0;
+	FILE *f;
+	int i;
+	for (i = 0; i < nidx_dirs; i++)
+		if (strcmp(idx_dirs[i], dir) == 0)
+			return;
+	{
+		char **t = realloc(idx_dirs, (nidx_dirs + 1) * sizeof *t);
+		if (t == NULL)
+			return;
+		idx_dirs = t;
+		idx_dirs[nidx_dirs++] = strdup(dir);
+	}
+	if ((size_t) snprintf(path, sizeof path, "%s/coverage", dir) >= sizeof path)
+		return;
+	f = fopen(path, "r");
+	if (f == NULL)
+		return;
+	while (getline(&line, &cap, f) > 0) {
+		char *name = line, *kind, *list;
+		if (line[0] == '#')
+			continue;
+		kind = strchr(name, ' ');
+		if (kind == NULL)
+			continue;
+		*kind++ = '\0';
+		list = strchr(kind, ' ');
+		if (list == NULL)
+			continue;
+		*list++ = '\0';
+		list[strcspn(list, "\r\n")] = '\0';
+		idx_add((char *) dir, name, strcmp(kind, "emoji") == 0, list);
+	}
+	free(line);
+	fclose(f);
+}
+
+static const struct idx *idx_find(const char *path)
+{
+	for (int i = 0; i < nidx; i++)
+		if (strcmp(idxs[i].path, path) == 0)
+			return &idxs[i];
+	return NULL;
+}
+
+/* A candidate from an index: no face yet, its coverage known. */
+static void add_indexed(const char *path, const struct idx *e)
+{
+	struct face *fc;
+	if (ncands == capcands) {
+		struct face **c = realloc(cands, (capcands = capcands ? capcands * 2 : 32) * sizeof *c);
+		if (c == NULL)
+			return;
+		cands = c;
+	}
+	fc = calloc(1, sizeof *fc);
+	if (fc == NULL)
+		return;
+	fc->path = strdup(path);
+	fc->cov = malloc((e->n ? e->n : 1) * sizeof *fc->cov);
+	if (fc->path == NULL || fc->cov == NULL) {
+		free(fc->path);
+		free(fc->cov);
+		free(fc);
+		return;
+	}
+	memcpy(fc->cov, e->r, e->n * sizeof *fc->cov);
+	fc->ncov = e->n;
+	fc->covered = true;
+	fc->indexed = true;
+	fc->emoji = e->emoji;
+	cands[ncands++] = fc;
+}
+
+/* The face of an indexed candidate, made when first wanted. */
+static bool cand_open(struct face *fc)
+{
+	FTC_FaceID id;
+	unsigned h;
+	if (fc->id != NULL)
+		return true;
+	if (fc->dead || face_for_file == NULL)
+		return false;
+	id = face_for_file(fc->path);
+	if (id == NULL) {
+		fc->dead = true;
+		return false;
+	}
+	fc->id = id;
+	h = ((uintptr_t) id >> 4) & (FACE_BUCKETS - 1);
+	fc->next = faces[h];
+	faces[h] = fc;
+	return true;
+}
+
 /* Every font file in the directories, in order of name: once, when a
  * character is first in none of the front end's faces. */
 static void scan_fonts(void)
@@ -272,8 +445,22 @@ static void scan_fonts(void)
 				if (cands[k]->path && strcmp(cands[k]->path, list[i]) == 0)
 					known = true;
 			if (!known) {
-				FTC_FaceID id = face_for_file(list[i]);
-				add_cand(id, list[i], strstr(list[i], "Bold") != NULL);
+				const struct idx *e;
+				char dirname[1024], *slash;
+				strncpy(dirname, list[i], sizeof dirname - 1);
+				dirname[sizeof dirname - 1] = '\0';
+				slash = strrchr(dirname, '/');
+				if (slash != NULL) {
+					*slash = '\0';
+					idx_load(dirname);
+				}
+				e = idx_find(list[i]);
+				if (e != NULL) {
+					add_indexed(list[i], e);
+				} else {
+					FTC_FaceID id = face_for_file(list[i]);
+					add_cand(id, list[i], strstr(list[i], "Bold") != NULL);
+				}
 			}
 		}
 	}
@@ -285,6 +472,93 @@ static void scan_fonts(void)
 static bool has_glyph(FTC_FaceID id, uint32_t c)
 {
 	return FTC_CMapCache_Lookup(cmaps, id, -1, c) != 0;
+}
+
+/* ---- emoji ------------------------------------------------------------------ */
+
+/* The characters with Unicode's Emoji_Presentation property (emoji-data.txt):
+ * drawn as emoji unless a variation selector says text. */
+static const struct range emoji_pres[] = {
+	{0x231a, 0x231b}, {0x23e9, 0x23ec}, {0x23f0, 0x23f0}, {0x23f3, 0x23f3},
+	{0x25fd, 0x25fe}, {0x2614, 0x2615}, {0x2648, 0x2653}, {0x267f, 0x267f},
+	{0x2693, 0x2693}, {0x26a1, 0x26a1}, {0x26aa, 0x26ab}, {0x26bd, 0x26be},
+	{0x26c4, 0x26c5}, {0x26ce, 0x26ce}, {0x26d4, 0x26d4}, {0x26ea, 0x26ea},
+	{0x26f2, 0x26f3}, {0x26f5, 0x26f5}, {0x26fa, 0x26fa}, {0x26fd, 0x26fd},
+	{0x2705, 0x2705}, {0x270a, 0x270b}, {0x2728, 0x2728}, {0x274c, 0x274c},
+	{0x274e, 0x274e}, {0x2753, 0x2755}, {0x2757, 0x2757}, {0x2795, 0x2797},
+	{0x27b0, 0x27b0}, {0x27bf, 0x27bf}, {0x2b1b, 0x2b1c}, {0x2b50, 0x2b50},
+	{0x2b55, 0x2b55}, {0x3297, 0x3297}, {0x3299, 0x3299}, {0x1f004, 0x1f004},
+	{0x1f0cf, 0x1f0cf}, {0x1f18e, 0x1f18e}, {0x1f191, 0x1f19a}, {0x1f1e6, 0x1f1ff},
+	{0x1f201, 0x1f201}, {0x1f21a, 0x1f21a}, {0x1f22f, 0x1f22f}, {0x1f232, 0x1f236},
+	{0x1f238, 0x1f23a}, {0x1f250, 0x1f251}, {0x1f300, 0x1f320}, {0x1f32d, 0x1f335},
+	{0x1f337, 0x1f37c}, {0x1f37e, 0x1f393}, {0x1f3a0, 0x1f3ca}, {0x1f3cf, 0x1f3d3},
+	{0x1f3e0, 0x1f3f0}, {0x1f3f4, 0x1f3f4}, {0x1f3f8, 0x1f43e}, {0x1f440, 0x1f440},
+	{0x1f442, 0x1f4fc}, {0x1f4ff, 0x1f53d}, {0x1f54b, 0x1f54e}, {0x1f550, 0x1f567},
+	{0x1f57a, 0x1f57a}, {0x1f595, 0x1f596}, {0x1f5a4, 0x1f5a4}, {0x1f5fb, 0x1f64f},
+	{0x1f680, 0x1f6c5}, {0x1f6cc, 0x1f6cc}, {0x1f6d0, 0x1f6d2}, {0x1f6d5, 0x1f6d8},
+	{0x1f6dc, 0x1f6df}, {0x1f6eb, 0x1f6ec}, {0x1f6f4, 0x1f6fc}, {0x1f7e0, 0x1f7eb},
+	{0x1f7f0, 0x1f7f0}, {0x1f90c, 0x1f93a}, {0x1f93c, 0x1f945}, {0x1f947, 0x1f9ff},
+	{0x1fa70, 0x1fa7c}, {0x1fa80, 0x1fa8a}, {0x1fa8e, 0x1fac6}, {0x1fac8, 0x1fac8},
+	{0x1facd, 0x1fadc}, {0x1fadf, 0x1faea}, {0x1faef, 0x1faf8},
+};
+
+static bool emoji_default(uint32_t c)
+{
+	int lo = 0, hi = (int) (sizeof emoji_pres / sizeof *emoji_pres) - 1;
+	if (c < 0x231a)
+		return false;
+	while (lo <= hi) {
+		int mid = (lo + hi) / 2;
+		if (c < emoji_pres[mid].first)
+			hi = mid - 1;
+		else if (c > emoji_pres[mid].last)
+			lo = mid + 1;
+		else
+			return true;
+	}
+	return false;
+}
+
+/* The emoji font's face for a character it has, or NULL (no emoji font, or it
+ * lacks the character). The fonts are looked for when this is first asked, so
+ * a page with no emoji looks for nothing. */
+static FTC_FaceID emoji_face_for(uint32_t c)
+{
+	if (!scanned)
+		scan_fonts();
+	for (int k = 0; k < ncands; k++)
+		if (cands[k]->emoji && covers(cands[k], c) && cand_open(cands[k]) &&
+				has_glyph(cands[k]->id, c))
+			return cands[k]->id;
+	return NULL;
+}
+
+/* Whether the character at the start of an emoji: one with emoji presentation,
+ * or any followed by U+FE0F, or a digit, # or * followed by a keycap. (t, at):
+ * the string and the offset after the character. */
+static bool emoji_start(const char *t, size_t len, size_t at, uint32_t c)
+{
+	const unsigned char *p = (const unsigned char *) t + at;
+	if (c < 0xa9) {
+		if (!((c >= '0' && c <= '9') || c == '#' || c == '*'))
+			return false;
+	} else if (emoji_default(c)) {
+		return true;
+	}
+	return (at + 3 <= len && p[0] == 0xef && p[1] == 0xb8 && p[2] == 0x8f) ||
+		(c < 0xa9 && at + 6 <= len && p[0] == 0xef && p[1] == 0xb8 && p[2] == 0x8f &&
+			p[3] == 0xe2 && p[4] == 0x83 && p[5] == 0xa3) ||
+		(c < 0xa9 && at + 3 <= len && p[0] == 0xe2 && p[1] == 0x83 && p[2] == 0xa3);
+}
+
+/* Whether a character continues the emoji before it: the joiner, the variation
+ * selector, a skin tone, the tags of a flag, the keycap, and what follows a
+ * joiner. */
+static bool emoji_joins(uint32_t c, uint32_t prev)
+{
+	return c == 0x200d || c == 0xfe0f || c == 0x20e3 ||
+		(c >= 0x1f3fb && c <= 0x1f3ff) || (c >= 0xe0020 && c <= 0xe007f) ||
+		prev == 0x200d;
 }
 
 /* The face a character comes from when the face chosen lacks it, found once
@@ -322,17 +596,22 @@ static FTC_FaceID fallback_find(const struct wdt_font *f, uint32_t c)
 			scan_fonts();
 		}
 		for (k = 0; from == NULL && k < ncands; k++) {
-			/* (a face of the same boldness first) */
+			/* (a face of the same boldness first; the emoji face
+			 * is for emoji) */
+			if (cands[k]->emoji)
+				continue;
 			if (pass < 2 && cands[k]->bold != (pass == 0 ? (f->flags & WDT_BOLD) != 0 :
 					!(f->flags & WDT_BOLD)))
 				continue;
-			if (pass == 2 && k < ncands && cands[k]->covered)
+			if (pass == 2 && k < ncands && cands[k]->covered && !cands[k]->indexed)
 				continue;
-			if (cands[k]->id != f->face && covers(cands[k], c) && has_glyph(cands[k]->id, c))
+			if (cands[k]->id != f->face && covers(cands[k], c) &&
+					cand_open(cands[k]) && has_glyph(cands[k]->id, c))
 				from = cands[k]->id;
 		}
 	}
-	if (from == NULL)
+	/* (a character that is only in the emoji font: that, in colour, over a box) */
+	if (from == NULL && (from = emoji_face_for(c)) == NULL)
 		from = f->face;
 	if ((nfallbacks + 1) * 2 > capfallbacks) {
 		unsigned cap = capfallbacks ? capfallbacks * 2 : 1024, j;
@@ -716,6 +995,7 @@ struct word {
 #define WORD_BUCKETS 8192
 #define WORD_MAX 32768
 #define PIECE_MAX 255
+#define RUNS_MAX 128
 static struct word *words[WORD_BUCKETS];
 static unsigned nwords;
 
@@ -732,10 +1012,125 @@ static void words_flush(void)
 	nwords = 0;
 }
 
+/* ---- colour bitmaps ----------------------------------------------------------- */
+
+/* A colour face (CBDT, sbix) has bitmaps at one size, which are scaled to
+ * the text's: each glyph at each size once, by averaging the pixels of the
+ * strike that fall in each of the new ones (premultiplied, as FreeType gives
+ * them). What is returned is a bitmap glyph, its pixel mode BGRA. */
+struct cglyph {
+	struct cglyph *next;
+	FTC_FaceID face;
+	FT_UInt gid;
+	unsigned px;      /* the size, 26.6 pixels */
+	FT_BitmapGlyphRec g;
+	uint8_t pix[];
+};
+#define CGLYPH_BUCKETS 128
+#define CGLYPH_MAX 1024
+static struct cglyph *cglyphs[CGLYPH_BUCKETS];
+static unsigned ncglyphs;
+
+static void cglyphs_flush(void)
+{
+	for (unsigned i = 0; i < CGLYPH_BUCKETS; i++) {
+		struct cglyph *c = cglyphs[i], *nx;
+		for (; c != NULL; c = nx) {
+			nx = c->next;
+			free(c);
+		}
+		cglyphs[i] = NULL;
+	}
+	ncglyphs = 0;
+}
+
+static FT_Glyph color_glyph(const struct wdt_font *f, struct face *fc, FT_UInt gid)
+{
+	unsigned px = (unsigned) (((uint64_t) f->size * f->dpi + 36) / 72);
+	unsigned b = (((uintptr_t) fc->id >> 4) * 31u + gid * 2654435761u + px) % CGLYPH_BUCKETS;
+	struct cglyph *c;
+	FTC_ScalerRec sc;
+	FT_Glyph g;
+	FT_BitmapGlyph bg;
+	uint64_t s16;
+	int dw, dh, x, y;
+
+	for (c = cglyphs[b]; c != NULL; c = c->next)
+		if (c->face == fc->id && c->gid == gid && c->px == px)
+			return (FT_Glyph) &c->g;
+	sc.face_id = fc->id;
+	sc.width = sc.height = (FT_UInt) fc->strike;
+	sc.pixel = 1;
+	sc.x_res = sc.y_res = 0;
+	if (FTC_ImageCache_LookupScaler(images, &sc, FT_LOAD_RENDER | FT_LOAD_COLOR,
+			gid, &g, NULL) != 0 || g->format != FT_GLYPH_FORMAT_BITMAP)
+		return NULL;
+	bg = (FT_BitmapGlyph) g;
+	if (bg->bitmap.pixel_mode != FT_PIXEL_MODE_BGRA || bg->bitmap.width == 0 ||
+			bg->bitmap.rows == 0 || fc->strike <= 0)
+		return NULL;
+	/* (16.16: pixels per strike pixel) */
+	s16 = ((uint64_t) px * 1024) / (unsigned) fc->strike;
+	dw = (int) ((bg->bitmap.width * s16 + 32768) >> 16);
+	dh = (int) ((bg->bitmap.rows * s16 + 32768) >> 16);
+	if (dw < 1) dw = 1;
+	if (dh < 1) dh = 1;
+	if (dw > 1024 || dh > 1024)
+		return NULL;
+	if (ncglyphs >= CGLYPH_MAX) {
+		cglyphs_flush();
+		b = (((uintptr_t) fc->id >> 4) * 31u + gid * 2654435761u + px) % CGLYPH_BUCKETS;
+	}
+	c = calloc(1, sizeof *c + (size_t) dw * dh * 4);
+	if (c == NULL)
+		return NULL;
+	for (y = 0; y < dh; y++) {
+		int y0 = (int) ((int64_t) y * bg->bitmap.rows / dh);
+		int y1 = (int) (((int64_t) (y + 1) * bg->bitmap.rows + dh - 1) / dh);
+		if (y1 <= y0) y1 = y0 + 1;
+		if (y1 > (int) bg->bitmap.rows) y1 = bg->bitmap.rows;
+		for (x = 0; x < dw; x++) {
+			int x0 = (int) ((int64_t) x * bg->bitmap.width / dw);
+			int x1 = (int) (((int64_t) (x + 1) * bg->bitmap.width + dw - 1) / dw);
+			unsigned sum[4] = {0, 0, 0, 0}, n = 0;
+			int xx, yy, k;
+			if (x1 <= x0) x1 = x0 + 1;
+			if (x1 > (int) bg->bitmap.width) x1 = bg->bitmap.width;
+			for (yy = y0; yy < y1; yy++) {
+				const uint8_t *row = bg->bitmap.buffer + (size_t) yy * bg->bitmap.pitch;
+				for (xx = x0; xx < x1; xx++, n++)
+					for (k = 0; k < 4; k++)
+						sum[k] += row[xx * 4 + k];
+			}
+			for (k = 0; k < 4; k++)
+				c->pix[((size_t) y * dw + x) * 4 + k] = n ? (uint8_t) ((sum[k] + n / 2) / n) : 0;
+		}
+	}
+	c->face = fc->id;
+	c->gid = gid;
+	c->px = px;
+	c->g.root.format = FT_GLYPH_FORMAT_BITMAP;
+	c->g.left = (int) (((int64_t) bg->left * (int64_t) s16 + (bg->left < 0 ? -32768 : 32768)) >> 16);
+	c->g.top = (int) (((int64_t) bg->top * (int64_t) s16 + 32768) >> 16);
+	c->g.bitmap.rows = (unsigned) dh;
+	c->g.bitmap.width = (unsigned) dw;
+	c->g.bitmap.pitch = dw * 4;
+	c->g.bitmap.buffer = c->pix;
+	c->g.bitmap.num_grays = 256;
+	c->g.bitmap.pixel_mode = FT_PIXEL_MODE_BGRA;
+	c->next = cglyphs[b];
+	cglyphs[b] = c;
+	ncglyphs++;
+	return (FT_Glyph) &c->g;
+}
+
 static FT_Glyph glyph_image(const struct wdt_font *f, FTC_FaceID face, FT_UInt gid)
 {
 	FTC_ScalerRec sc;
 	FT_Glyph g;
+	struct face *fc = face_of(face);
+	if (fc != NULL && fc->color)
+		return color_glyph(f, fc, gid);
 	sc.face_id = face;
 	sc.width = sc.height = f->size;
 	sc.pixel = 0;
@@ -819,7 +1214,8 @@ static unsigned shape_run(const struct wdt_font *f, const char *t, size_t len,
 			FT_UInt gid = info[i].codepoint;
 			int32_t adv = 0;
 			if (pos[i].x_advance != 0) {
-				FT_Glyph g = glyph_image(f, face, gid);
+				/* (a colour face's glyphs are as wide as the font says) */
+				FT_Glyph g = fc->color ? NULL : glyph_image(f, face, gid);
 				hb_position_t nominal = hb_font_get_glyph_h_advance(font, gid);
 				adv = (g ? (int32_t) (g->advance.x >> 16) * 64 : nominal) +
 						(pos[i].x_advance - nominal);
@@ -840,7 +1236,12 @@ static hb_script_t script_of(uint32_t c)
 {
 	if (c < 0x80)
 		return ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') ? HB_SCRIPT_LATIN : HB_SCRIPT_COMMON;
-	return hb_unicode_script(ufuncs, c);
+	{
+		hb_script_t sc = hb_unicode_script(ufuncs, c);
+		/* (Han, kana and bopomofo are written together: one run) */
+		return sc == HB_SCRIPT_HIRAGANA || sc == HB_SCRIPT_KATAKANA ||
+				sc == HB_SCRIPT_BOPOMOFO ? HB_SCRIPT_HAN : sc;
+	}
 }
 
 static bool real_script(hb_script_t s)
@@ -874,18 +1275,32 @@ static struct word *word_get(const struct wdt_font *f, const char *t, size_t len
 	/* the characters' faces, and runs of one face and one script */
 	{
 		size_t at = 0, start = 0;
-		FTC_FaceID cur = NULL, prev = NULL;
+		FTC_FaceID cur = NULL, prev = NULL, emo = NULL;
+		uint32_t prevc = 0;
 		hb_script_t sc = HB_SCRIPT_COMMON;
-		struct { size_t from, to; FTC_FaceID face; } runs[64];
+		struct { size_t from, to; FTC_FaceID face; } runs[RUNS_MAX];
 		int nr = 0, r;
 		while (at < len) {
 			size_t here = at;
 			uint32_t c = next_char(t, len, &at);
-			FTC_FaceID fc = face_for(f, c, prev);
-			hb_script_t s = c < 0x80 && !(((c | 0x20) >= 'a' && (c | 0x20) <= 'z')) ?
+			FTC_FaceID fc = NULL;
+			hb_script_t s;
+			/* (an emoji, and what joins it, from the emoji font, whole) */
+			if (emo != NULL && emoji_joins(c, prevc)) {
+				fc = emoji_face_for(c);
+				if (fc == NULL && c == 0xfe0f)
+					fc = emo;
+			} else if (c >= '#' && emoji_start(t, len, at, c)) {
+				fc = emoji_face_for(c);
+			}
+			emo = fc;
+			if (fc == NULL)
+				fc = face_for(f, c, prev);
+			prevc = c;
+			s = c < 0x80 && !(((c | 0x20) >= 'a' && (c | 0x20) <= 'z')) ?
 					HB_SCRIPT_COMMON : script_of(c);
 			if (here > start && (fc != cur || (real_script(s) && real_script(sc) && s != sc))
-					&& nr < 63) {
+					&& nr < RUNS_MAX - 1) {
 				runs[nr].from = start;
 				runs[nr].to = here;
 				runs[nr].face = cur;
@@ -938,19 +1353,143 @@ static struct word *word_get(const struct wdt_font *f, const char *t, size_t len
 
 /* ---- pieces of a string ------------------------------------------------- */
 
-/* The next piece from at: a space, or what is up to the next space or level
- * change (at most PIECE_MAX bytes, cut at a character). */
+/* ---- where text may break between characters --------------------------------- */
+
+/* Between ideographs, kana, hangul and emoji a line may break (the Unicode line
+ * breaking algorithm's ID class, UAX #14), though no space is there; not
+ * before a character that cannot start a line (closing punctuation, the
+ * prolonged sound mark, small kana), after one that cannot end it (opening
+ * punctuation, currency signs), around quotation marks, or inside an emoji
+ * sequence. Latin and the rest break at spaces only, as before. */
+static bool lb_id(uint32_t c)
+{
+	return (c >= 0x2300 && c <= 0x2bff && emoji_default(c)) ||
+		(c >= 0x2e80 && c <= 0x2fdf) || (c >= 0x3000 && c <= 0x4dbf) ||
+		(c >= 0x4e00 && c <= 0xa4cf) || (c >= 0xac00 && c <= 0xd7af) ||
+		(c >= 0xf900 && c <= 0xfaff) || (c >= 0xfe30 && c <= 0xfe4f) ||
+		(c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) ||
+		(c >= 0x1b000 && c <= 0x1b16f) || (c >= 0x1f200 && c <= 0x1f2ff) ||
+		(c >= 0x1f300 && c <= 0x1f64f) || (c >= 0x1f680 && c <= 0x1f6ff) ||
+		(c >= 0x1f900 && c <= 0x1faff) || (c >= 0x20000 && c <= 0x3fffd);
+}
+
+/* (opening punctuation, and what a line cannot end with) */
+static bool lb_no_end(uint32_t c)
+{
+	switch (c) {
+	case '(': case '[': case '{': case '$': case '"': case '\'': case 0xa3: case 0xa5:
+	case 0x20ac: case 0x2018: case 0x201c: case 0xab:
+	case 0x3008: case 0x300a: case 0x300c: case 0x300e: case 0x3010: case 0x3014:
+	case 0x3016: case 0x3018: case 0x301a: case 0x301d: case 0xff04: case 0xff08:
+	case 0xff3b: case 0xff5b: case 0xff5f: case 0xff62: case 0xffe1: case 0xffe5:
+		return true;
+	}
+	return false;
+}
+
+/* (closing punctuation, marks, small kana, and what a line cannot start with) */
+static bool lb_no_start(uint32_t c)
+{
+	switch (c) {
+	case ')': case ']': case '}': case '!': case '?': case ',': case '.': case ':':
+	case ';': case '%': case '"': case '\'': case 0xbb: case 0x2019: case 0x201d:
+	case 0x2026: case 0x2030: case 0x2032: case 0x2033:
+	case 0x3001: case 0x3002: case 0x3005: case 0x3009: case 0x300b: case 0x300d:
+	case 0x300f: case 0x3011: case 0x3015: case 0x3017: case 0x3019: case 0x301b:
+	case 0x301c: case 0x301e: case 0x301f: case 0x303b: case 0x30a0: case 0x30fb:
+	case 0x30fc: case 0x30fd: case 0x30fe: case 0x309b: case 0x309c: case 0x309d:
+	case 0x309e: case 0xff01: case 0xff05: case 0xff09: case 0xff0c: case 0xff0e:
+	case 0xff1a: case 0xff1b: case 0xff1f: case 0xff3d: case 0xff5d: case 0xff60:
+	case 0xff61: case 0xff63: case 0xff64: case 0xff70: case 0xff9e: case 0xff9f:
+	case 0x3041: case 0x3043: case 0x3045: case 0x3047: case 0x3049: case 0x3063:
+	case 0x3083: case 0x3085: case 0x3087: case 0x308e: case 0x3095: case 0x3096:
+	case 0x30a1: case 0x30a3: case 0x30a5: case 0x30a7: case 0x30a9: case 0x30c3:
+	case 0x30e3: case 0x30e5: case 0x30e7: case 0x30ee: case 0x30f5: case 0x30f6:
+	case 0x31f0: case 0x31f1: case 0x31f2: case 0x31f3: case 0x31f4: case 0x31f5:
+	case 0x31f6: case 0x31f7: case 0x31f8: case 0x31f9: case 0x31fa: case 0x31fb:
+	case 0x31fc: case 0x31fd: case 0x31fe: case 0x31ff:
+		return true;
+	}
+	return false;
+}
+
+/* Whether a line may break between two characters that follow each other. */
+static bool cjk_break(uint32_t a, uint32_t b)
+{
+	if ((a < 0x2300 && b < 0x2300) || a == ' ' || b == ' ')
+		return false;
+	if (!lb_id(a) && !lb_id(b))
+		return false;
+	if (lb_no_end(a) || lb_no_start(b) || is_mark(b))
+		return false;
+	if (a == 0x200d || (b >= 0x1f3fb && b <= 0x1f3ff) || (b >= 0xe0020 && b <= 0xe007f) ||
+			b == 0x20e3 || (a >= 0x1f1e6 && a <= 0x1f1ff) || (b >= 0x1f1e6 && b <= 0x1f1ff))
+		return false;
+	return true;
+}
+
+/* The character that ends before offset i (i > 0). */
+static uint32_t char_before(const char *s, size_t i)
+{
+	size_t j = i - 1, k;
+	while (j > 0 && i - j < 4 && ((unsigned char) s[j] & 0xc0) == 0x80)
+		j--;
+	k = j;
+	return next_char(s, i, &k);
+}
+
+/* The next piece from at: a space, or what is up to the next space, level
+ * change or place a line may break between characters (at most PIECE_MAX
+ * bytes, cut at a character). */
 static size_t piece_end(const char *s, size_t n, size_t at, const uint8_t *lev)
 {
 	size_t i = at + 1;
+	uint32_t prev = 0;
+	bool wide = false;
 	if (s[at] == ' ')
 		return i;
+	prev = (unsigned char) s[at];
+	if (prev >= 0x80) {
+		size_t k = at;
+		prev = next_char(s, n, &k);
+		i = k;
+		wide = true;
+	}
 	while (i < n && s[i] != ' ' && (lev == NULL || lev[i] == lev[at])) {
 		if (i - at >= PIECE_MAX && ((unsigned char) s[i] & 0xc0) != 0x80)
 			break;
+		if (((unsigned char) s[i] & 0xc0) != 0x80) {
+			if (wide || (unsigned char) s[i] >= 0x80) {
+				size_t k = i;
+				uint32_t c = next_char(s, n, &k);
+				if (wide && cjk_break(prev, c))
+					break;
+				if (!wide && cjk_break(prev, c))
+					break;
+				prev = c;
+				wide = c >= 0x80;
+				i = k;
+				continue;
+			}
+			prev = (unsigned char) s[i];
+		}
 		i++;
 	}
 	return i;
+}
+
+/* Where the word (or the character, among ideographs) that starts at at ends
+ * for the most a line can shrink to: the next space or place a line may
+ * break; at itself if it is a space. */
+size_t wdt_word_end(const char *s, size_t n, size_t at)
+{
+	size_t e;
+	if (at >= n)
+		return n;
+	if (s[at] == ' ')
+		return at;
+	e = piece_end(s, n, at, NULL);
+	return e;
 }
 
 /* A string's pieces with their levels (when they are to be reordered). */
@@ -1083,6 +1622,15 @@ void wdt_split(const struct wdt_font *f, const char *s, size_t n, int x,
 		if (s[i] == ' ') {
 			last_space = i;
 			last_space_x = width;
+		} else if (i > 0 && s[i - 1] != ' ' && ((unsigned char) s[i] >= 0x80 ||
+				(unsigned char) s[i - 1] >= 0x80)) {
+			/* (a piece that starts where a line may break between characters) */
+			size_t at = i;
+			uint32_t c = next_char(s, n, &at);
+			if (cjk_break(char_before(s, i), c)) {
+				last_space = i;
+				last_space_x = width;
+			}
 		}
 		w = word_get(f, s + i, e - i, rtl);
 		if (w != NULL)

@@ -60,6 +60,7 @@ void fbz_arc(int x, int y, int radius, int angle1, int angle2, colour c);
 void fbz_bitmap(nsfb_t *bm, const nsfb_bbox_t *loc, bool repeat_x, bool repeat_y);
 void fbz_glyph(const nsfb_bbox_t *loc, const uint8_t *pixels, int pitch,
 		bool mono, colour c);
+void fbz_glyph_bgra(const nsfb_bbox_t *loc, const uint8_t *pixels, int pitch);
 
 /** A path (an SVG's, or any), onto the framebuffer or the group. */
 void fbz_path(nsfb_t *fb, const plot_style_t *style, const float *p,

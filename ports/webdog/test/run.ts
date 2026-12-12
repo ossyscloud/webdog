@@ -109,6 +109,13 @@ for (const dir of ["Resources", "Fonts"]) {
   for (const f of readdirSync(new URL(`${dir}/`, app))) await install(s, `apps/Internet/!WebDog/${dir}/${f}`, readFileSync(new URL(`${dir}/${f}`, app)), 0o644);
 }
 for (const f of readdirSync(fonts)) await install(s, `usr/share/fonts/dejavu/${f}`, readFileSync(new URL(f, fonts)), 0o644);
+// (The CJK and colour emoji fonts, 27 MB, only for the page that wants them: fonts.html. They come with their
+// coverage index; no other page may read them.)
+const noto = new URL(".cache/ports/out/usr/share/fonts/noto/", root);
+if (existsSync(noto) && (opt("--pages") === undefined || opt("--pages")!.split(",").includes("fonts.html"))) {
+  await mkdirs("usr/share/fonts/noto");
+  for (const f of readdirSync(noto)) await install(s, `usr/share/fonts/noto/${f}`, readFileSync(new URL(f, noto)), 0o644);
+}
 await install(s, "data/t.html", new TextEncoder().encode(`<!DOCTYPE html>
 <html><head><title>Test</title></head>
 <body style="margin: 0; background: #ffffff">
@@ -357,7 +364,7 @@ const results: Results = {};
 const framesSeen: { a?: Map<number, number>; b?: Map<number, number> } = {};
 const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["layers.html", []] /* (layers) */] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -368,6 +375,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       "css.gradient-hard-stop", "css.gradient-down", "css.gradient-angle", "css.gradient-radial", "css.gradient-repeating", "css.gradient-var", "css.selector-has-shown"]
     : page === "sticky.html" ? ["sticky.held", "sticky.gone", "sticky.no-trails"]
     : page === "canvas.html" ? ["canvas.drawn-on-page", "canvas.redrawn-after-change"] // (canvas)
+    : page === "fonts.html" ? ["fonts.cjk-drawn", "fonts.emoji-colour"] // (fonts)
     : page === "calc.html" ? ["calc.painted"]
     : page === "rebuild.html" ? ["rebuild.drawn"]
     : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-drawn"]
@@ -650,6 +658,20 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       await sleep(1000);
       const pink = colours(id).get(0xd02090) ?? 0;
       results["calc.painted"] = { ok: Math.abs(pink - 16000) <= 80, info: `${pink} pink pixels` };
+    } else if (page === "fonts.html") { // (fonts)
+      // (The window's page area starts 30 pixels down. The first line, 40 high, in black, has ink where the CJK font
+      // drew; the second, the emoji, has pixels that are not grey, where the text is black on white and anything of
+      // colour is the emoji's own.)
+      await sleep(1500);
+      const sf = surface(id);
+      let ink = 0, coloured = 0;
+      if (sf) for (let y = 0; y < Math.min(sf.height, 130); y++) for (let x = 0; x < Math.min(sf.width, 700); x++) {
+        const i = (y * sf.width + x) * 4, r = sf.pixels[i]!, g = sf.pixels[i + 1]!, b = sf.pixels[i + 2]!;
+        if (y >= 30 && y < 78 && r < 90 && g < 90 && b < 90) ink++;
+        if (y >= 78 && Math.max(r, g, b) - Math.min(r, g, b) >= 60) coloured++;
+      }
+      results["fonts.cjk-drawn"] = { ok: ink > 1400, info: `${ink} dark pixels in the first line` };
+      results["fonts.emoji-colour"] = { ok: coloured > 400, info: `${coloured} coloured pixels in the emoji line` };
     } else if (page === "css.html") {
       // (Custom properties: each box in the colour its var() gave it; the cycle's grey not shown.)
       await sleep(1500);

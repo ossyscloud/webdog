@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Fonts</title><script src="check.js"></script>
+<style>
+body { margin: 8px; font: 20px sans-serif; background: #ffffff; color: #000000; }
+.line { margin: 0; padding: 0; white-space: nowrap; }
+#l1 { font-size: 28px; line-height: 40px; height: 40px; }
+#l2 { font-size: 40px; line-height: 56px; height: 56px; }
+#l3 { height: 30px; }
+.narrow { width: 200px; margin: 4px 0; }
+table { border-collapse: collapse; }
+td { padding: 0; }
+</style></head>
+<body>
+<!-- The image's CJK font and colour emoji font, found through the fonts' coverage index and opened when a character of
+     theirs is first wanted: widths by script (a missing glyph is a box of half an em), line breaking between ideographs,
+     and, in the runner, that the first line has ink and the emoji are drawn in colour. -->
+<div class="line" id="l1"><span id="zh">你好世界</span> <span id="ja">ひらがなカタカナ</span> <span id="ko">한국어</span></div>
+<div class="line" id="l2"><span id="em">😀</span> <span id="flag">🇯🇵</span> <span id="fam">👨‍👩‍👧</span> <span id="two">😀😀</span></div>
+<div class="line" id="l3"><span id="lat">Hello, world</span></div>
+<p class="narrow" id="para" style="font-size: 16px"><span id="paraspan">吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。</span></p>
+<p class="narrow" id="punct" style="font-size: 16px; width: 80px">你好，世界。你好，世界。你好，世界。</p>
+<p class="narrow" id="latin" style="width: 80px">aaaa bbbb cccc dddd eeee</p>
+<table style="width: 100px"><tr><td id="cell">这是一个很长的中文句子，在一个很窄的表格单元格里应该会折行。</td></tr></table>
+<canvas id="cv" width="120" height="50" style="display: block"></canvas>
+<script>
+function w(id) { return document.getElementById(id).getBoundingClientRect().width; }
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+function laidOut(fn, tries) {
+  if (document.body.getBoundingClientRect().width > 0 || tries > 50) fn(); else setTimeout(function () { laidOut(fn, tries + 1); }, 100);
+}
+window.addEventListener("load", function () { laidOut(function () {
+T("fonts.cjk-width", function () {
+  var zh = w("zh"), ja = w("ja"), ko = w("ko");
+  /* (an ideograph is an em, 28 pixels: four, eight kana and three hangul, from the CJK font, not boxes) */
+  return zh > 100 && zh < 124 && ja > 200 && ja < 250 && ko > 70 && ko < 94 ? true : "zh " + zh + ", ja " + ja + ", ko " + ko;
+});
+T("fonts.emoji-width", function () {
+  var e = w("em"), f = w("flag"), m = w("fam"), t = w("two");
+  /* (an emoji is about 1.25 em of 40 pixels; a flag and a family are one glyph each, not their parts) */
+  return e > 40 && e < 60 && f > 40 && f < 60 && m > 40 && m < 60 && t > 80 && t < 120 ? true :
+    "emoji " + e + ", flag " + f + ", family " + m + ", two " + t;
+});
+T("fonts.latin-unchanged", function () {
+  var l = w("lat");
+  return l > 90 && l < 140 ? true : "Hello, world is " + l;
+});
+T("fonts.cjk-wraps", function () {
+  var h = r("para").height;
+  /* (16 pixel text of 120 characters in 200 pixels: ten lines or so, not one) */
+  return h > 100 ? true : "paragraph " + h + " high";
+});
+T("fonts.cjk-punctuation", function () {
+  var h = r("punct").height;
+  /* (80 pixels hold five ideographs of 16 pixels: 18 characters make three lines or more) */
+  return h > 55 ? true : "paragraph " + h + " high";
+});
+T("fonts.latin-breaks-at-spaces", function () {
+  var h = r("latin").height;
+  /* (five words of four letters in 80 pixels: five lines of the line height, as ever) */
+  return h > 90 && h < 150 ? true : "paragraph " + h + " high";
+});
+T("fonts.cjk-cell-shrinks", function () {
+  var c = r("cell");
+  return c.width < 130 && c.height > 60 ? true : "cell " + c.width + " by " + c.height;
+});
+T("fonts.canvas-text", function () {
+  var c = document.getElementById("cv").getContext("2d");
+  c.fillStyle = "#000000"; c.font = "36px sans-serif";
+  c.fillText("你😀", 4, 38);
+  var d = c.getImageData(0, 0, 120, 50).data, left = 0, right = 0;
+  for (var y = 0; y < 50; y++) for (var x = 0; x < 120; x++) if (d[(y * 120 + x) * 4 + 3] > 64) { if (x < 40) left++; else right++; }
+  /* (the ideograph and the emoji's silhouette both have ink, where a box would hold a few dozen pixels) */
+  return left > 250 && right > 300 ? true : "ink " + left + " and " + right;
+});
+}, 0); });
+</script>
+</body></html>
