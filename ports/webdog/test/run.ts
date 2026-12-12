@@ -354,13 +354,14 @@ function resultsIn(out: string): Results {
 }
 
 const results: Results = {};
+const framesSeen: { a?: Map<number, number>; b?: Map<number, number> } = {};
 const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
 for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["layers.html", []] /* (layers) */] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
-    : page === "frames.html" ? ["frames.restyled", "frames.added", "frames.kept-resized", "frames.removed", "frames.added-shown"]
+    : page === "frames.html" ? ["frames.restyled", "frames.added", "frames.kept-resized", "frames.removed", "frames.added-shown", "frames.srcdoc-drawn", "frames.srcdoc-rewritten-drawn", "frames.written-drawn", "frames.dom-drawn", "frames.srcdoc-changed-drawn"]
     : page === "frameset.html" ? ["frameset.src-shown", "frameset.cols", "frameset.added-shown", "frameset.removed", "frameset.nested"]
     : page === "geometry.html" ? ["geometry.scrolled-shown"]
     : page === "css.html" ? ["css.var-root-shown", "css.var-inherit-shown", "css.var-fallback-shown", "css.var-cycle-shown", "css.var-short-shown", "css.var-script-shown",
@@ -394,6 +395,11 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     while (performance.now() - t1 < 20_000) {
       const got = resultsIn(out());
       // (webfonts.html: while its block font is coming, its red text is not drawn)
+      // (frames.html: its frames of no address, seen as each stage of them is drawn)
+      if (page === "frames.html") {
+        if (!framesSeen.a && "frames.load-events" in got) { await sleep(500); framesSeen.a = colours(id); }
+        if (!framesSeen.b && "frames.srcdoc-rewritten" in got) { await sleep(700); framesSeen.b = colours(id); }
+      }
       if (page === "webfonts.html" && early < 0 && "webfonts.block-early" in got) early = colours(id).get(0xd02020) ?? 0;
       if (want.every((w) => w in got)) break;
       await sleep(200);
@@ -403,12 +409,20 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       const seen = colours(id);
       const at = (c: number) => seen.get(c) ?? 0;
       const box = 200 * 60 * 0.8;
+      const has = (m: Map<number, number> | undefined, c: number) => m?.get(c) ?? 0;
       results["frames.restyled"] = { ok: at(0xf08000) > box && at(0x808080) < box, info: `${at(0xf08000)} orange, ${at(0x808080)} grey pixels` };
       results["frames.added"] = { ok: at(0x00c0c0) > box, info: `${at(0x00c0c0)} cyan pixels` };
       // (The kept frame, 200 by 60 at first, is 300 by 100 now.)
       results["frames.kept-resized"] = { ok: at(0x2050e0) > 300 * 100 * 0.8, info: `${at(0x2050e0)} blue pixels` };
       results["frames.removed"] = { ok: at(0xe02050) === 0, info: `${at(0xe02050)} red pixels` };
       results["frames.added-shown"] = { ok: at(0x20c040) > box, info: `${at(0x20c040)} green pixels` };
+      // (The frames of no address, each 100 by 40: the srcdoc one's markup, the document written into it, and its attribute changed; the
+      // one script wrote into, and the one it filled through the DOM.)
+      results["frames.srcdoc-drawn"] = { ok: has(framesSeen.a, 0xc04080) > 3000, info: `${has(framesSeen.a, 0xc04080)} pixels` };
+      results["frames.srcdoc-rewritten-drawn"] = { ok: has(framesSeen.b, 0x8040c0) > 3000 && has(framesSeen.b, 0xc04080) === 0, info: `${has(framesSeen.b, 0x8040c0)} pixels` };
+      results["frames.srcdoc-changed-drawn"] = { ok: at(0x40c040) > 3000 && at(0x8040c0) === 0, info: `${at(0x40c040)} new, ${at(0x8040c0)} old pixels` };
+      results["frames.written-drawn"] = { ok: has(framesSeen.a, 0x40c0c0) > 3000 && at(0x40c0c0) > 3000, info: `${has(framesSeen.a, 0x40c0c0)} pixels` };
+      results["frames.dom-drawn"] = { ok: has(framesSeen.a, 0xc0c040) > 3000 && at(0xc0c040) > 3000, info: `${has(framesSeen.a, 0xc0c040)} pixels` };
     } else if (page === "frameset.html") {
       await sleep(1000);
       const seen = colours(id);

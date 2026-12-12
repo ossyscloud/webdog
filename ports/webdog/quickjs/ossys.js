@@ -199,7 +199,7 @@ const selfReported = new WeakSet(); /* promises made only to put an error on the
 function reportError(err) { const p = Promise.reject(err); selfReported.add(p); }
 /* (Called by NetSurf for the window's load event, before the onload handler.) */
 def(N, "fireWindowEvent", function (type) {
-	if (type === "load") setReady("complete");
+	if (type === "load") { setReady("complete"); N.frameLoaded(); }
 	dispatch(G, new Event(type));
 });
 
@@ -1073,8 +1073,8 @@ getter(DocumentP, "hidden", () => false);
 getter(DocumentP, "compatMode", () => "CSS1Compat");
 getter(DocumentP, "characterSet", () => "UTF-8");
 getter(DocumentP, "charset", () => "UTF-8");
-getter(DocumentP, "URL", function () { return G.location.href; });
-getter(DocumentP, "documentURI", function () { return G.location.href; });
+getter(DocumentP, "URL", function () { return G.location.href.replace(/^(about:srcdoc)\/\d+$/, "$1"); });
+getter(DocumentP, "documentURI", function () { return G.location.href.replace(/^(about:srcdoc)\/\d+$/, "$1"); });
 getter(DocumentP, "baseURI", function () { const b = this.querySelector("base[href]"); return b ? new URL(b.getAttribute("href"), G.location.href).href : G.location.href; });
 getter(DocumentP, "referrer", () => "");
 getter(DocumentP, "domain", function () { return G.location.hostname; }, function () { });
@@ -1413,11 +1413,12 @@ def(N, "receiveMessage", function (json, origin, from) {
  * the layout comes: the window it has in a browser as it goes into the tree, the initial about:blank,
  * of this origin. See frameRealm below.) */
 for (const P of [protoOf("HTMLIFrameElement"), protoOf("HTMLFrameElement")]) if (P) {
-	Object.defineProperty(P, "contentWindow", { get() { return windowOf(N.frameWindow(this)) || initialWindow(this); }, configurable: true, enumerable: true });
-	Object.defineProperty(P, "contentDocument", { get() { const w = N.frameWindow(this); return w === null ? (initialWindow(this) || {}).document || null : typeof w === "object" ? w.document : null; }, configurable: true, enumerable: true });
+	Object.defineProperty(P, "contentWindow", { get() { return contentWindowOf(this); }, configurable: true, enumerable: true });
+	Object.defineProperty(P, "contentDocument", { get() { const w = contentWindowOf(this); return w === null ? null : typeof w === "object" && w !== null && !isRemote(w) ? w.document : null; }, configurable: true, enumerable: true });
 }
 def(G, "isSecureContext", /^(https:|file:|https?:\/\/(localhost|127\.0\.0\.1)[:/])/.test(G.location.href));
-def(G, "origin", G.location.origin);
+/* (A document of no address, about:blank or about:srcdoc, has its parent's origin.) */
+def(G, "origin", (() => { if (!/^about:/.test(G.location.href)) return G.location.origin; try { return G.parent !== G ? G.parent.origin : "null"; } catch (e) { return "null"; } })());
 def(G, "structuredClone", (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v))));
 def(G, "reportError", reportError);
 const nav = G.navigator;
@@ -3380,20 +3381,118 @@ if (HCP && N.canvas) {
  * only when the layout comes (and none for one with no src). Until it has one (and for good where it never will),
  * that is the initial about:blank document of the frame: a realm of its own, a new QuickJS context in this runtime with
  * its own Object, Function, Array, eval... over this window's DOM (the constructors and functions of this page's
- * window, found through its prototype), and a document of its own, of this page's origin. It is not drawn. */
+ * window, found through its prototype), and a document of its own, of this page's origin. It is not drawn.
+ *
+ * Three kinds of frame have no address of their own: one with a srcdoc attribute (NetSurf is given its markup as
+ * about:srcdoc/<n>, a document of this page's origin whose base is this page's address; srcdoc wins over src, and a
+ * changed attribute is a new document), and one with no src or src="about:blank", which keeps the realm and nothing
+ * more (no window of NetSurf's, which costs a page's worth of memory) until a script has put something into its
+ * document. Then, once that script's turn is over, the realm document's markup is kept as about:srcdoc/<n> too
+ * and named by the frame's wd-doc attribute, and the frame is drawn from it: contentWindow and contentDocument
+ * answer the realm until that window has its page, and after that the page's own (a script that kept the realm's
+ * document and writes into it later writes where nothing shows; one that asks again writes where it is drawn). */
 const initialOf = new WeakMap();
+function frameKind(el) {
+	if (el.hasAttribute("srcdoc")) return "srcdoc";
+	const src = (el.getAttribute("src") || "").trim();
+	return src === "" || /^about:blank(?:[?#]|$)/i.test(src) ? "empty" : "src";
+}
+function isRemote(w) { for (const r of remotes.values()) if (r === w) return true; return false; }
+function contentWindowOf(el) {
+	const w = N.frameWindow(el);
+	if (w !== null && !(typeof w === "number" && frameKind(el) !== "src")) return windowOf(w);
+	return initialWindow(el);
+}
 function initialWindow(el) {
 	if (!el.isConnected) return null;
 	let w = initialOf.get(el);
 	if (!w) {
 		initialOf.set(el, w = frameRealm(el));
 		/* (A frame with no src is complete at once, as a browser's is.) */
-		if (!el.getAttribute("src")) setTimeout(() => { try { el.dispatchEvent(new Event("load")); } catch (e) { reportError(e); } }, 0);
+		if (frameKind(el) === "empty") setTimeout(() => { try { el.dispatchEvent(new Event("load")); } catch (e) { reportError(e); } }, 0);
 	}
+	if (frameKind(el) === "empty") keepRealm(el, w);
 	return w;
 }
+/* What the realm document holds, as a document's markup. */
+const realmDocs = new WeakSet(), realmChecks = new WeakSet(), realmKept = new WeakMap();
+const blankMarkup = serialise(G.document.implementation.createHTMLDocument().documentElement);
+function keepRealm(el, w) {
+	if (realmChecks.has(el)) return;
+	realmChecks.add(el);
+	setTimeout(() => {
+		realmChecks.delete(el);
+		const fw = N.frameWindow(el);
+		if (!el.isConnected || frameKind(el) !== "empty" || (fw !== null && typeof fw === "object")) return;
+		const doc = w.document;
+		flushWrites(doc);
+		const markup = serialise(doc.documentElement);
+		if (markup === blankMarkup || markup === realmKept.get(el)) return;
+		realmKept.set(el, markup);
+		el.setAttribute("wd-doc", String(N.srcdoc("<!DOCTYPE html>" + markup, G.document.baseURI)));
+	}, 0);
+}
+/* The load event of a frame's element, from the frame's page (NetSurf's own, for those with an address). */
+def(N, "frameLoad", function (el) {
+	if (frameKind(el) === "empty") return;
+	try { el.dispatchEvent(new Event("load")); } catch (e) { reportError(e); }
+});
+for (const P of [protoOf("HTMLIFrameElement")]) if (P) getter(P, "srcdoc", function () { return this.getAttribute("srcdoc") || ""; }, function (v) { this.setAttribute("srcdoc", String(v)); });
+
+/* document.open, write, writeln and close. While a page is being parsed its own write goes to the parser (the
+ * bindings'); otherwise (a frame's document, or one a script has opened) the text is kept until the document is
+ * closed (or the script's turn is over) and then replaces what the document held, its scripts run (not in a realm). */
+const writes = new WeakMap(), nativeWrite = Object.getOwnPropertyDescriptor(DocumentP, "write") || { value() { } }, nativeWriteln = Object.getOwnPropertyDescriptor(DocumentP, "writeln") || { value() { } };
+function fillDocument(doc, text) {
+	filled.set(doc, text);
+	/* (Written as a whole document, its head's elements go to the head and its body's attributes to the body.) */
+	text = String(text).replace(/^\s*<!doctype[^>]*>/i, "");
+	let head = "", attrs = null;
+	const h = /<head(?:\s[^>]*)?>([\s\S]*?)<\/head\s*>/i.exec(text);
+	if (h) { head = h[1]; text = text.replace(h[0], ""); }
+	const b = /<body((?:\s[^>]*)?)>/i.exec(text);
+	if (b) { attrs = b[1]; text = text.replace(b[0], ""); }
+	text = text.replace(/<\/?(?:html|body)(?:\s[^>]*)?>/gi, "");
+	if (!doc.head && doc.documentElement) doc.documentElement.insertBefore(doc.createElement("head"), doc.documentElement.firstChild);
+	if (doc.head) doc.head.innerHTML = head;
+	let body = doc.body;
+	if (!body) { body = doc.createElement("body"); doc.documentElement.appendChild(body); }
+	for (const a of Array.from(body.attributes)) body.removeAttribute(a.name);
+	if (attrs) for (const m of attrs.matchAll(/([^\s=\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) body.setAttribute(m[1], m[2] ?? m[3] ?? m[4] ?? "");
+	body.innerHTML = text;
+	if (realmDocs.has(doc)) return;
+	for (const old of Array.from(doc.querySelectorAll("script"))) {
+		const sc = doc.createElement("script");
+		for (const a of Array.from(old.attributes)) sc.setAttribute(a.name, a.value);
+		sc.text = old.text;
+		old.parentNode.replaceChild(sc, old);
+	}
+}
+const filled = new WeakMap();
+function flushWrites(doc) { if (writes.has(doc) && filled.get(doc) !== writes.get(doc)) fillDocument(doc, writes.get(doc)); }
+function writeInto(doc, args, nl) {
+	if (doc === document && (readyState === "loading" || G.top === G)) return (nl ? nativeWriteln : nativeWrite).value.apply(doc, args);
+	if (!writes.has(doc)) { writes.set(doc, ""); fillDocument(doc, ""); }
+	writes.set(doc, writes.get(doc) + args.map(String).join("") + (nl ? "\n" : ""));
+	setTimeout(() => flushWrites(doc), 0);
+}
+def(DocumentP, "write", function write(...args) { writeInto(this, args, false); });
+def(DocumentP, "writeln", function writeln(...args) { writeInto(this, args, true); });
+def(DocumentP, "open", function open() {
+	if (arguments.length > 1) return G.open(...arguments);
+	if (this === document && readyState === "loading") return this;
+	writes.set(this, "");
+	fillDocument(this, "");
+	return this;
+});
+def(DocumentP, "close", function close() {
+	if (!writes.has(this)) return;
+	flushWrites(this);
+	writes.delete(this);
+});
 function frameRealm(el) {
 	const w = N.realm(), doc = G.document.implementation.createHTMLDocument();
+	realmDocs.add(doc);
 	const through = new Proxy(G, {
 		get(t, k) {
 			const v = Reflect.get(G, k);

@@ -123,6 +123,13 @@ module.inline
 frames.script-ran
 frames.not-reloaded
 frames.added-loaded
+frames.srcdoc-script
+frames.srcdoc-relative-script
+frames.written-text
+frames.dom-filled
+frames.load-events
+frames.srcdoc-rewritten
+frames.srcdoc-changed-loads
 frames.removed-closed
 frames.restyled
 frames.added

@@ -7,6 +7,7 @@ iframe.big { width: 300px; height: 100px; }
 .box { width: 200px; height: 60px; }
 #later { background: #808080; }
 #later.done { background: #f08000; }
+iframe.side { position: absolute; left: 340px; width: 100px; height: 40px; }
 </style></head>
 <body>
 <iframe id="keep" src="frame.html?keep" frameborder="0"></iframe>
@@ -42,5 +43,48 @@ var waited = setInterval(function () {
     setTimeout(function () { R("frames.removed-closed", true); }, 4000);
   } catch (e) { R("frames.script-ran", false, "threw " + e); }
 }, 50);
+</script>
+<iframe id="sd" class="side" style="top: 0" srcdoc="<body style='margin:0;background:#c04080'><script>parent.srcdocFacts = [parent !== window, parent.document.getElementById('sd') === frameElement, location.href, document.URL, document.baseURI === parent.document.baseURI, window.origin === parent.origin];</script><script src='check.js'></script>"></iframe>
+<script>
+// Frames of no address (kept apart from the changes above): a srcdoc frame whose script reaches the page, is of its
+// origin, and resolves a relative script against the page's address; an empty iframe made by script and written
+// into by the parent (open, write, close), one filled through the DOM, and a later write into the srcdoc frame . Each is drawn (the runner looks for the colours) and each element hears load once.
+var loads = { sd: 0, wr: 0, dom: 0 };
+function counted(f, k) { f.addEventListener("load", function () { loads[k]++; }); }
+counted(document.getElementById("sd"), "sd");
+var wr = document.createElement("iframe");
+wr.className = "side"; wr.style.top = "50px"; counted(wr, "wr");
+document.body.appendChild(wr);
+var wd = wr.contentWindow.document;
+wd.open(); wd.write("<body style='margin:0;background:#40c0c0'>"); wd.write("written"); wd.close();
+var dm = document.createElement("iframe");
+dm.className = "side"; dm.style.top = "100px"; counted(dm, "dom");
+document.body.appendChild(dm);
+var dd = dm.contentDocument, dbox = dd.createElement("div");
+dd.body.style.margin = "0";
+dbox.style.cssText = "background: #c0c040; width: 100px; height: 40px";
+dd.body.appendChild(dbox);
+var same = dm.contentWindow === dm.contentWindow && dm.contentDocument.defaultView === dm.contentWindow;
+setTimeout(function () {
+  var sd = document.getElementById("sd");
+  T("frames.srcdoc-script", function () {
+    var f = window.srcdocFacts;
+    return (f && f[0] && f[1] && /^about:srcdoc/.test(f[2]) && f[3] === "about:srcdoc" && f[4] && f[5]) || String(f);
+  });
+  T("frames.srcdoc-relative-script", function () { return typeof sd.contentWindow.R === "function" || "check.js did not load"; });
+  T("frames.written-text", function () { return (wr.contentDocument.body.textContent === "written" && wr.contentWindow.parent === window && same) || wr.contentDocument.body.textContent; });
+  T("frames.dom-filled", function () { return dm.contentDocument.body.firstChild.style.height === "40px" || "lost"; });
+  T("frames.load-events", function () { return (loads.sd === 1 && loads.wr === 1 && loads.dom === 1) || JSON.stringify(loads); });
+  // The srcdoc frame, now loaded, written into after its load (document.open semantics): it shows the new document.
+  setTimeout(function () {
+    var d = sd.contentDocument;
+    d.open(); d.write("<body style='margin:0;background:#8040c0'>again"); d.close();
+    T("frames.srcdoc-rewritten", function () { return sd.contentDocument.body.textContent === "again" || sd.contentDocument.body.textContent; });
+    setTimeout(function () {
+      sd.srcdoc = "<body style='margin:0;background:#40c040'>";
+      setTimeout(function () { T("frames.srcdoc-changed-loads", function () { return loads.sd === 2 || loads.sd; }); }, 1500);
+    }, 1200);
+  }, 1200);
+}, 1500);
 </script>
 </body></html>

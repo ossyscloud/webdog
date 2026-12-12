@@ -1,0 +1,171 @@
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -26,6 +26,7 @@
+  * Implementation of special element handling conversion.
+  */
+ 
++#include <stdio.h>
+ #include <string.h>
+ #include <strings.h>
+ #include <stdbool.h>
+@@ -1027,6 +1028,36 @@
+ 
+ 
+ /**
++ * OSSys: the value of an attribute, by name.
++ */
++static bool iframe_attribute(dom_node *n, const char *name, dom_string **out)
++{
++	dom_string *k;
++	dom_exception err;
++	if (dom_string_create((const uint8_t *)name, strlen(name), &k) != DOM_NO_ERR)
++		return false;
++	err = dom_element_get_attribute(n, k, out);
++	dom_string_unref(k);
++	return err == DOM_NO_ERR && *out != NULL;
++}
++
++/** The markup table of ossys_native.c: a document kept for about:srcdoc/<n>. */
++extern unsigned ossys_srcdoc_intern(const char *markup, const char *base);
++
++/**
++ * OSSys: the address of a document of script's or an attribute's making.
++ */
++static nsurl *iframe_document_url(unsigned id)
++{
++	char text[40];
++	nsurl *url = NULL;
++	snprintf(text, sizeof(text), "about:srcdoc/%u", id);
++	if (nsurl_create(text, &url) != NSERROR_OK)
++		return NULL;
++	return url;
++}
++
++/**
+  * Inline subwindow [16.5].
+  */
+ static bool
+@@ -1053,15 +1084,37 @@
+ 		return true;
+ 	}
+ 
+-	/* get frame URL */
+-	err = dom_element_get_attribute(n, corestring_dom_src, &s);
+-	if (err != DOM_NO_ERR || s == NULL)
+-		return true;
+-	if (box_extract_link(content, s, content->base_url, &url) == false) {
++	/* get frame URL (OSSys: a srcdoc attribute wins over src, and its markup is
++	 * fetched as about:srcdoc/<n>; a frame with no src, or about:blank, has a
++	 * window only when script gave it a document, as its wd-doc attribute says) */
++	url = NULL;
++	if (iframe_attribute(n, "srcdoc", &s)) {
++		url = iframe_document_url(
++				ossys_srcdoc_intern(dom_string_data(s),
++					nsurl_access(content->base_url)));
+ 		dom_string_unref(s);
+-		return false;
++		if (url == NULL)
++			return false;
++	} else {
++		err = dom_element_get_attribute(n, corestring_dom_src, &s);
++		if (err == DOM_NO_ERR && s != NULL) {
++			if (box_extract_link(content, s, content->base_url,
++					&url) == false) {
++				dom_string_unref(s);
++				return false;
++			}
++			dom_string_unref(s);
++		}
++		if (url != NULL && nsurl_compare(url,
++				corestring_nsurl_about_blank, NSURL_COMPLETE)) {
++			nsurl_unref(url);
++			url = NULL;
++		}
++		if (url == NULL && iframe_attribute(n, "wd-doc", &s)) {
++			url = iframe_document_url((unsigned)atoi(dom_string_data(s)));
++			dom_string_unref(s);
++		}
+ 	}
+-	dom_string_unref(s);
+ 	if (url == NULL)
+ 		return true;
+ 
+--- a/content/fetchers/about/about.c
++++ b/content/fetchers/about/about.c
+@@ -31,6 +31,7 @@
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <string.h>
++#include <strings.h>
+ #include <stdlib.h>
+ 
+ #include "netsurf/inttypes.h"
+@@ -601,6 +602,57 @@
+ }
+ 
+ 
++/**
++ * OSSys: a document kept by ossys_native.c for an iframe's srcdoc (or the
++ * document script wrote into an empty iframe), about:srcdoc/<n>: its markup,
++ * after a doctype if there is one a base element naming the page it is in,
++ * so that what it refers to is found as that page's.
++ */
++extern const char *ossys_srcdoc_get(unsigned id, const char **base);
++
++static bool fetch_about_srcdoc_handler(struct fetch_about_context *ctx)
++{
++	const char *url = nsurl_access(ctx->url);
++	const char *base = NULL, *markup, *at;
++	unsigned id = (unsigned)strtoul(url + SLEN("about:srcdoc/"), NULL, 10);
++	size_t head = 0;
++	nserror res;
++
++	markup = ossys_srcdoc_get(id, &base);
++	if (markup == NULL)
++		markup = "";
++
++	fetch_about_set_http_code(ctx, 200);
++	if (fetch_about_send_header(ctx, "Content-Type: text/html; charset=utf-8"))
++		return false;
++
++	/* (a doctype stays first: a base before it would put the page in quirks mode) */
++	at = markup;
++	while (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\r')
++		at++;
++	if (strncasecmp(at, "<!doctype", 9) == 0) {
++		const char *end = strchr(at, '>');
++		if (end != NULL)
++			head = (size_t)(end + 1 - markup);
++	}
++	if (head > 0 && fetch_about_senddata(ctx, (const uint8_t *)markup, head) != NSERROR_OK)
++		return false;
++	if (base != NULL) {
++		res = fetch_about_ssenddataf(ctx, "<base href=\"%s\">", base);
++		if (res != NSERROR_OK)
++			return false;
++	}
++	if (markup[head] != '\0' &&
++	    fetch_about_senddata(ctx, (const uint8_t *)markup + head, strlen(markup + head)) != NSERROR_OK)
++		return false;
++	if (base == NULL && markup[0] == '\0' &&
++	    fetch_about_senddata(ctx, (const uint8_t *)" ", 1) != NSERROR_OK)
++		return false;
++
++	fetch_about_send_finished(ctx);
++	return true;
++}
++
+ static bool fetch_about_can_fetch(const nsurl *url)
+ {
+ 	return true;
+@@ -646,6 +698,10 @@
+ 		}
+ 	}
+ 
++	if (ctx->handler == NULL && path != NULL &&
++	    strncmp(nsurl_access(url), "about:srcdoc/", SLEN("about:srcdoc/")) == 0)
++		ctx->handler = fetch_about_srcdoc_handler;
++
+ 	if (path != NULL)
+ 		lwc_string_unref(path);
+ 

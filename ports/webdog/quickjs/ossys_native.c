@@ -47,6 +47,8 @@
  *   realm(), frameWindow(el), relative(kind, w?), frameList(w?), frameElement(), windowFor(w), windowAlive(w),
  *   navigateWindow(w, url), postMessage(w, json, targetOrigin): the windows of frames and iframes (see
  *   "the windows of frames" below).
+ *   srcdoc(markup, base), frameLoaded(): the documents of iframes with no address (about:srcdoc/<n>), and the
+ *   load event of a frame's element.
  *   reducedMotion(): whether the page's (prefers-reduced-motion) reads "reduce" (NetSurf calls
  *   __ossys.mediaChanged when that changes: ossys_native_media_changed).
  *
@@ -3009,6 +3011,100 @@ static duk_ret_t n_post_message(duk_context *ctx)
 	return 0;
 }
 
+
+/* ---- documents of no address: srcdoc, and what script writes into an empty iframe ---- */
+
+/* The markup of such a document is kept here, with the base URL it resolves against (the page it is in), and
+ * fetched by about:srcdoc/<n> (the about fetcher's handler, in about.c). The same markup of the same page has
+ * the same number, so that a frame whose attribute is read again again finds its document where it was. */
+struct srcdoc { char *markup, *base; };
+static struct srcdoc *srcdocs;
+static unsigned nsrcdocs, capsrcdocs;
+
+unsigned ossys_srcdoc_intern(const char *markup, const char *base)
+{
+	if (markup == NULL) markup = "";
+	if (base == NULL) base = "";
+	for (unsigned i = 0; i < nsrcdocs; i++)
+		if (strcmp(srcdocs[i].markup, markup) == 0 && strcmp(srcdocs[i].base, base) == 0) return i + 1;
+	if (nsrcdocs == capsrcdocs) {
+		struct srcdoc *g = realloc(srcdocs, (capsrcdocs ? capsrcdocs * 2 : 16) * sizeof *g);
+		if (g == NULL) return 0;
+		srcdocs = g;
+		capsrcdocs = capsrcdocs ? capsrcdocs * 2 : 16;
+	}
+	srcdocs[nsrcdocs].markup = strdup(markup);
+	srcdocs[nsrcdocs].base = strdup(base);
+	return ++nsrcdocs;
+}
+
+const char *ossys_srcdoc_get(unsigned id, const char **base)
+{
+	if (id == 0 || id > nsrcdocs) return NULL;
+	if (base != NULL) *base = srcdocs[id - 1].base[0] ? srcdocs[id - 1].base : NULL;
+	return srcdocs[id - 1].markup;
+}
+
+/* srcdoc(markup, base) -> the number a document of script's making is fetched as, about:srcdoc/<number>. */
+static duk_ret_t n_srcdoc(duk_context *ctx)
+{
+	duk_push_uint(ctx, ossys_srcdoc_intern(duk_safe_to_string(ctx, 0), duk_safe_to_string(ctx, 1)));
+	return 1;
+}
+
+/* A frame's page has loaded: its element (in the page above) hears of it as a task, as a browser's does. */
+struct framed {
+	struct browser_window *to;
+	struct html_content *page;
+	struct dom_node *node;
+	struct framed *next;
+};
+static struct framed *framed, **framed_end = &framed;
+
+static void framed_deliver(void *pw)
+{
+	(void)pw;
+	struct framed *f = framed;
+	framed = NULL;
+	framed_end = &framed;
+	while (f != NULL) {
+		struct framed *next = f->next;
+		struct page *p = page_of_bw(f->to);
+		if (p != NULL && p->htmlc == f->page) {
+			duk_context *ctx = p->ctx;
+			duk_quickjs_prepare(ctx);
+			duk_get_global_string(ctx, "__ossys");
+			duk_get_prop_string(ctx, -1, "frameLoad");
+			if (dukky_push_node(ctx, f->node)) {
+				(void)dukky_pcall(ctx, 1, true);
+			}
+			duk_pop_2(ctx);
+		}
+		dom_node_unref(f->node);
+		free(f);
+		f = next;
+	}
+}
+
+/* frameLoaded(): this page, a frame's or an iframe's, has loaded: the element in the page above hears (frameLoad). */
+static duk_ret_t n_frame_loaded(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	struct browser_window *bw = p != NULL ? p->win : NULL;
+	struct page *up = bw != NULL ? page_of_bw(bw->parent) : NULL;
+	if (up == NULL || bw->iframe_node == NULL) return 0;
+	struct framed *f = calloc(1, sizeof *f);
+	if (f == NULL) return 0;
+	f->to = bw->parent;
+	f->page = up->htmlc;
+	f->node = dom_node_ref(bw->iframe_node);
+	if (framed == NULL) guit->misc->schedule(0, framed_deliver, NULL);
+	*framed_end = f;
+	framed_end = &f->next;
+	return 0;
+}
+
+
 /* ---- the user's input --------------------------------------------------------- */
 
 /* inputDetails(type) -> what the input event of that type NetSurf is dispatching carries (html/webinput.c),
@@ -3165,7 +3261,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "ceActive", n_ce_active, 1 }, { "ceDefined", n_ce_defined, 1 }, { "shadowAttach", n_shadow_attach, 2 },
 		{ "shadowAdopted", n_shadow_adopted, 2 }, { "inputDetails", n_input_details, 1 }, { "focused", n_focused, 0 },
 		{ "realm", n_realm, 0 }, { "frameWindow", n_frame_window, 1 }, { "relative", n_relative, 2 }, { "frameList", n_frame_list, 1 },
-		{ "frameElement", n_frame_element, 0 }, { "windowFor", n_window_for, 1 }, { "windowAlive", n_window_alive, 1 },
+		{ "frameElement", n_frame_element, 0 }, { "srcdoc", n_srcdoc, 2 }, { "frameLoaded", n_frame_loaded, 0 }, { "windowFor", n_window_for, 1 }, { "windowAlive", n_window_alive, 1 },
 		{ "navigateWindow", n_navigate_window, 2 }, { "postMessage", n_post_message, 3 },
 		{ "reducedMotion", n_reduced_motion, 0 },
 		{ "state", n_state, 3 },	/* (OSSys element state) */
