@@ -81,6 +81,7 @@ events.input
 events.keydown
 events.CustomEvent
 events.window-listener
+events.kept-target
 events.img-load-once
 events.img-complete-natural
 timers.setTimeout

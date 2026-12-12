@@ -111,6 +111,6 @@ ns_libs() {
     quietly "$src/$lib/ossys-build.log" nice make -C "$src/$lib" install -j"$(nproc)" \
       HOST=wasm32-unknown-linux-musl BUILD="$(gcc -dumpmachine)" BUILD_CC=gcc CC="$wrap" AR="$AR" \
       PREFIX="$prefix" DESTDIR= NSSHARED="$src/buildsystem" Q= VARIANT=release COMPONENT_TYPE=lib-static \
-      WARNFLAGS="-w" PKGCONFIG=/usr/bin/pkg-config OPTCFLAGS="-O2 -DNDEBUG"
+      WARNFLAGS="-w" PKGCONFIG=/usr/bin/pkg-config OPTCFLAGS="-O2 -DNDEBUG ${WEBDOG_VALIDATE:+-DWEBDOG_VALIDATE=1}"
   done
 }

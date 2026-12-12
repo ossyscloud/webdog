@@ -83,3 +83,20 @@ static void wz_init(JSRuntime *rt)
 	const char *e = getenv("WEBDOG_MISSING");
 	if (e != NULL && e[0] != '\0' && e[0] != '0') JS_SetMissingCallback(rt, wz_missing);
 }
+
+#ifdef WEBDOG_VALIDATE
+/* Debug: libdom's checks of its events (patches/libdom-zzzvalidate.patch) call this when one fails: what was
+ * wrong and the stack of the script that was running, then the program stops. */
+void webdog_validate_fail(const char *what, const void *p)
+{
+	fprintf(stderr, "validate: %s (%p)\n", what, p);
+	if (running_thread != NULL && !running_thread->ended) {
+		JSContext *c = running_thread->qc;
+		JSValue r = JS_Eval(c, "new Error().stack", 17, "<validate>", 0);
+		const char *s = JS_ToCString(c, r);
+		fprintf(stderr, "validate: script stack:\n%s\n", s != NULL ? s : "(none)");
+	}
+	fflush(stderr);
+	abort();
+}
+#endif

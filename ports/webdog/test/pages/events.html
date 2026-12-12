@@ -79,6 +79,17 @@ T("events.window-listener", function () { var n = 0; window.addEventListener("wt
 // (images: load once for an image in the page, told to the attribute and to a listener made after the parse)
 var picListener = 0;
 document.getElementById("pic").addEventListener("load", function () { picListener++; });
+// (An event a script keeps while its target is taken out of the page and let go: the event holds its target.)
+var keptEvent = null;
+(function () {
+  var d = document.createElement("div"); d.id = "kept-target";
+  d.addEventListener("click", function (e) { keptEvent = e; });
+  document.body.appendChild(d); d.click(); document.body.removeChild(d); d = null;
+  var junk = []; for (var i = 0; i < 300; i++) junk.push(document.createElement("p"));
+})();
+setTimeout(function () {
+  T("events.kept-target", function () { return keptEvent.target.id === "kept-target" || keptEvent.target.id; });
+}, 300);
 setTimeout(function () {
   var p = document.getElementById("pic");
   T("events.img-load-once", function () { return (window.picAttr === 1 && picListener === 1 && !window.picErr) || window.picAttr + " " + picListener; });

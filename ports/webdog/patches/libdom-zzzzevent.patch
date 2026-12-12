@@ -1,0 +1,53 @@
+--- a/src/core/node.c	2026-12-12 17:35:30.737368282 +0000
++++ b/src/core/node.c	2026-12-12 17:35:35.773597292 +0000
+@@ -2495,8 +2495,10 @@
+ 		targets[ntargets++] = (dom_event_target *)dom_node_ref(target);
+ 	}
+ 
+-	/* Fill the target of the event */
+-	evt->target = et;
++	/* Fill the target of the event (held by it: see _dom_event_finalise) */
++	if (evt->target != NULL)
++		dom_node_unref(evt->target);
++	evt->target = (dom_event_target *) dom_node_ref(et);
+ 	evt->phase = DOM_CAPTURING_PHASE;
+ 
+ 	/* The started callback of default action */
+@@ -2591,6 +2593,9 @@
+ 		}
+ 	}
+ 
++	/* (OSSys: no listener is running: the node it was at may go) */
++	evt->current = NULL;
++
+ 	return ret;
+ }
+ 
+--- a/src/events/event.c	2026-12-12 17:35:30.757349003 +0000
++++ b/src/events/event.c	2026-12-12 17:35:30.785322012 +0000
+@@ -71,6 +71,10 @@
+ 
+ 	evt->namespace = NULL;
+ 
++	/* (OSSys: not read from what malloc gave: an event no one has dispatched has no target.) */
++	evt->target = NULL;
++	evt->current = NULL;
++
+ 	evt->refcnt = 1;
+ 	evt->in_dispatch = false;
+ 	evt->is_initialised = false;
+@@ -96,6 +100,14 @@
+ 
+ 	evt->namespace = NULL;
+ 
++	/* (OSSys: the target is held by the event, as a script may keep the event and ask for it after the node
++	 * has been taken out of the tree and let go; the current target is only of a dispatch.) */
++	if (evt->target != NULL) {
++		dom_node_unref(evt->target);
++		evt->target = NULL;
++	}
++	evt->current = NULL;
++
+ 	evt->in_dispatch = false;
+ }
+ 
