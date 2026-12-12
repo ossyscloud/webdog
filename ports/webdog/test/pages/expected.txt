@@ -379,6 +379,22 @@ aspect.replaced
 aspect.auto
 aspect.number
 aspect.invalid-dropped
+# Responsive images (objects.html; 12 Dec 2026): srcset with w and x descriptors, sizes, picture, currentSrc, a script's change.
+srcset.w-chosen
+srcset.w-slot-width
+srcset.w-natural
+srcset.x-chosen
+srcset.x-density-size
+srcset.x-natural
+picture.skips-type-and-media
+picture.size
+srcset.sizes-calc
+picture.webp
+srcset.none-currentsrc
+srcset.script-changed
+srcset.script-size
+srcset.lazy-loaded
+picture.source-changed
 objects.fit-box-unchanged
 objects.fit-computed
 aspect.computed

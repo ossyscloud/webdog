@@ -282,11 +282,15 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
     return;
   }
   // (/img/rrggbb.png: a picture of one colour, 80 by 40, for objects.html)
+  // (a 1 by 1 lossless WebP, for objects.html)
+  if (url.pathname === "/img/tiny.webp") { res.writeHead(200, { "content-type": "image/webp" }); res.end(Buffer.from("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==", "base64")); return; }
+  // (?w=160&h=80 makes it that size: objects.html's responsive images)
   const img = /^\/img\/([0-9a-f]{6})\.png$/.exec(url.pathname);
   if (img) {
-    const c = parseInt(img[1]!, 16), pixels = new Uint8Array(80 * 40 * 4);
+    const c = parseInt(img[1]!, 16), iw = Number(url.searchParams.get("w") ?? 80), ih = Number(url.searchParams.get("h") ?? 40);
+    const pixels = new Uint8Array(iw * ih * 4);
     for (let i = 0; i < pixels.length; i += 4) { pixels[i] = c >> 16; pixels[i + 1] = (c >> 8) & 0xff; pixels[i + 2] = c & 0xff; pixels[i + 3] = 255; }
-    res.writeHead(200, { "content-type": "image/png" }); res.end(png({ pixels, width: 80, height: 40 }));
+    res.writeHead(200, { "content-type": "image/png" }); res.end(png({ pixels, width: iw, height: ih }));
     return;
   }
   if (url.pathname.startsWith("/font/")) {

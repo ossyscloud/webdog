@@ -3727,14 +3727,19 @@ function cloneIn(data) { try { return data === undefined ? undefined : JSON.pars
 {
 const HIP = protoOf("HTMLImageElement"), IM = N.image;
 if (HIP && IM) {
-	const INFO = 0, LOAD = 1, RESET = 2;
-	const absolute = (s) => { try { return new URL(s, document.baseURI).href; } catch (e) { return s; } };
-	/* [state, width, height]: -1 no source, 0 not loading (so it starts), 1 loading, 2 loaded, 3 broken */
+	const INFO = 0, LOAD = 1, RESET = 2, CHOOSE = 3;
+	/* [address, density] of what the element shows (its src, or the candidate its srcset and picture choose), or null:
+	 * the page's own choice (html/img_choose.c), so that a script's questions and the page's boxes agree */
+	const pick = (img) => IM(CHOOSE, img);
+	/* [state, width, height]: -1 no source, 0 not loading (so it starts), 1 loading, 2 loaded, 3 broken; the size
+	 * is the picture's own divided by its density */
 	const state = (img) => {
-		const s = img.getAttribute("src");
-		if (!s) return [-1, 0, 0];
+		const c = pick(img);
+		if (!c) return [-1, 0, 0];
+		const s = c[0];
 		let i = IM(INFO, img, s);
-		if (i[0] === 0) { IM(LOAD, img, s, absolute(s)); i = IM(INFO, img, s); }
+		if (i[0] === 0) { IM(LOAD, img, s, s); i = IM(INFO, img, s); }
+		if (i[0] === 2 && c[1] !== 1) i = [2, Math.round(i[1] / c[1]), Math.round(i[2] / c[1])];
 		return i;
 	};
 	N.imageDrawable = (img) => {
@@ -3745,18 +3750,31 @@ if (HIP && IM) {
 	const reflect = (name, attr, dflt) => { if (!Object.getOwnPropertyDescriptor(HIP, name)) getter(HIP, name, function () { const v = this.getAttribute(attr || name); return v === null ? dflt : v; }, function (v) { this.setAttribute(attr || name, String(v)); }); };
 	/* (a new source: what was known is forgotten, and an image that is not in the page, or has no box yet, starts its own fetch) */
 	const sourceSet = (img) => {
-		const s = img.getAttribute("src");
-		IM(RESET, img, s);
-		if (s === "") setTimeout(() => { if (img.getAttribute("src") === "") img.dispatchEvent(new Event("error")); }, 0);
-		else if (!img.isConnected) IM(LOAD, img, s, absolute(s));
-		else setTimeout(() => { if (img.getAttribute("src") === s && IM(INFO, img, s)[0] === 0) IM(LOAD, img, s, absolute(s)); }, 0);
+		const c = pick(img), s = c ? c[0] : null;
+		IM(RESET, img, s || "");
+		if (!c) { if (img.getAttribute("src") === "" && !img.hasAttribute("srcset")) setTimeout(() => { if (img.getAttribute("src") === "") img.dispatchEvent(new Event("error")); }, 0); }
+		else if (!img.isConnected) IM(LOAD, img, s, s);
+		else setTimeout(() => { const d = pick(img); if (d && d[0] === s && IM(INFO, img, s)[0] === 0) IM(LOAD, img, s, s); }, 0);
 	};
 	const setAttr = Object.getPrototypeOf(HIP).setAttribute;
-	def(HIP, "setAttribute", function setAttribute(n, v) { setAttr.call(this, n, v); if (String(n).toLowerCase() === "src") sourceSet(this); });
+	def(HIP, "setAttribute", function setAttribute(n, v) { setAttr.call(this, n, v); n = String(n).toLowerCase(); if (n === "src" || n === "srcset" || n === "sizes") sourceSet(this); });
+	/* (a source of a picture changed: the page builds the part with its img again, and that chooses; an image not in the
+	 * page chooses here) */
+	const HSP = protoOf("HTMLSourceElement");
+	if (HSP) {
+		const setSrcAttr = Object.getPrototypeOf(HSP).setAttribute;
+		def(HSP, "setAttribute", function setAttribute(n, v) {
+			setSrcAttr.call(this, n, v);
+			const p = this.parentNode;
+			if (p && p.localName === "picture" && !this.isConnected) for (const i of p.children) if (i.localName === "img") sourceSet(i);
+		});
+		for (const n of ["srcset", "sizes", "media", "type"]) if (n === "srcset" || n === "sizes" || !Object.getOwnPropertyDescriptor(HSP, n)) getter(HSP, n, function () { const v = this.getAttribute(n); return v === null ? "" : v; }, function (v) { this.setAttribute(n, String(v)); });
+	}
 	getter(HIP, "complete", function () { const i = state(this); return i[0] === -1 || i[0] >= 2; });
 	getter(HIP, "naturalWidth", function () { const i = state(this); return i[0] === 2 ? i[1] : 0; });
 	getter(HIP, "naturalHeight", function () { const i = state(this); return i[0] === 2 ? i[2] : 0; });
-	getter(HIP, "currentSrc", function () { return this.getAttribute("src") ? this.src : ""; });
+	getter(HIP, "currentSrc", function () { const c = pick(this); return c ? c[0] : ""; });
+	for (const n of ["srcset", "sizes"]) getter(HIP, n, function () { const v = this.getAttribute(n); return v === null ? "" : v; }, function (v) { this.setAttribute(n, String(v)); });
 	for (const [n, k] of [["width", "offsetWidth"], ["height", "offsetHeight"]]) {
 		const d = Object.getOwnPropertyDescriptor(HIP, n);
 		if (d && d.get) getter(HIP, n, function () {

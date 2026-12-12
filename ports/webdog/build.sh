@@ -113,7 +113,7 @@
 # pointer, mouse, keyboard, input, change and focus events with what browsers give them, a default prevented
 # honoured; a text field keeps the keyboard when the box tree is built again; and a text field's value
 # attribute, which NetSurf sets as it makes the field, no longer has the tree built again and again. Images:
-# PNG, JPEG (IJG libjpeg 10, threaded, built here), GIF, BMP/ICO, SVG (libsvgtiny), RISC OS sprites. SVG is drawn
+# PNG, JPEG (IJG libjpeg 10, threaded, built here), GIF, WebP (libwebp 1.6.0), BMP/ICO, SVG (libsvgtiny), RISC OS sprites. SVG is drawn
 # (patches/webdrawing.patch: the framebuffer front end drew no paths at all, so no SVG ever showed): each path's
 # curves flattened, filled by the nonzero or even-odd rule and stroked with smoothed edges, from <img>, CSS
 # backgrounds and data: URLs alike; colours with an alpha between none and all (rgba(0,0,0,.06)) are mixed with
@@ -199,7 +199,7 @@ dev="$ports/dev-threads" sjlj_dev="$ports/dev-threads-sjlj"
 # wait-path list webdog.freeze beside this file (ossys-cc gives no list to a program with threads or -ossys-sjlj). The
 # list is recorded again with packages/cli/src/freeze-list.ts on the linked program, as its header says; no rebuild.
 finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build$tree/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
-[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/text/* "$here"/resources/* "$sjlj_c" \
+[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/resources/* "$sjlj_c" \
   "$repo/.cache/sysroot-threads/.built-from" "$dev/lib/libSDL2.a" "$sjlj_dev/lib/libpng16.a" "$sjlj_dev/lib/libfreetype.a" \
   "$ports/.openssl-threads.built" "$here"/intl/* "$dev/lib/libicuuc.a" "$dev/lib/libicui18n.a" "$repo/packages/desktop/src/zones.ts" \
   && [ -x "$app/!RunImage" ] && [ -f "$app/Resources/icudt79l.dat" ] && [ -f "$ports/webdog-build$tree/webdog" ] && { finish; exit 0; }
@@ -261,6 +261,14 @@ bs="$(ns_unpack https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz
    "$CC" -O2 -pthread -ossys-sjlj -Iinclude -c "$f" -o "obj/$(basename "$(dirname "$f")")_$(basename "$f" .c).o" || exit 1
  done && "$AR" rcs "$deps/lib/libbrotlicommon.a" obj/common_*.o && "$AR" rcs "$deps/lib/libbrotlidec.a" obj/dec_*.o \
  && mkdir -p "$deps/include/brotli" && install -m 644 include/brotli/*.h "$deps/include/brotli/") || exit 1
+# libwebp 1.6.0's decoder (BSD-3-Clause), for WebP pictures: the decoder's sources (src/dec, the decoding half of
+# src/dsp and of src/utils) as libwebp.a; no encoder, no demuxer, no SIMD (wasm has none here), threads as pthreads.
+lw="$(ns_unpack https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564 libwebp)"
+(cd "$lw" && mkdir -p obj && for f in src/dec/*.c src/dsp/{alpha_processing,cpu,dec,dec_clip_tables,filters,lossless,rescaler,upsampling,yuv}.c \
+     src/utils/{bit_reader_utils,color_cache_utils,filters_utils,huffman_utils,palette,quant_levels_dec_utils,random_utils,rescaler_utils,thread_utils,utils}.c; do
+   "$CC" -O2 -pthread -ossys-sjlj -I. -Isrc -c "$f" -o "obj/$(basename "$(dirname "$f")")_$(basename "$f" .c).o" || exit 1
+ done && "$AR" rcs "$deps/lib/libwebp.a" obj/*.o \
+ && mkdir -p "$deps/include/webp" && install -m 644 src/webp/decode.h src/webp/types.h src/webp/format_constants.h "$deps/include/webp/") || exit 1
 fts="$(ns_unpack https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.gz 9186627467a616d9a9e3e574748ac0c45fa77398e6364edef3041a8ba8d92f64 freetype-brotli)"
 (cd "$fts" && CC_BUILD=gcc quietly configure.log ./configure "${host_args[@]}" --prefix="$deps" --enable-static --disable-shared \
     --with-zlib=yes --with-png=yes --without-bzip2 --with-brotli=yes --without-harfbuzz --without-librsvg \
@@ -304,6 +312,7 @@ pc zlib "$dev" 1.4 "-L$dev/lib -lz" "-I$dev/include"
 pc openssl "$dev" 3.5.9 "-L$dev/lib -lssl -lcrypto" "-I$dev/include"
 pc libpng "$sjlj_dev" 1.6.59 "-L$sjlj_dev/lib -lpng16 -L$dev/lib -lz" "-I$sjlj_dev/include"
 pc freetype2 "$deps" 26.4.20 "-L$deps/lib -lfreetype -lbrotlidec -lbrotlicommon -L$sjlj_dev/lib -lpng16 -L$dev/lib -lz" "-I$deps/include/freetype2"
+pc libwebp "$deps" 1.6.0 "-L$deps/lib -lwebp -pthread" "-I$deps/include"
 cat > "$work/pkg-config" <<EOT
 #!/bin/sh
 PKG_CONFIG_LIBDIR='$deps/lib/pkgconfig:$work/pc' PKG_CONFIG_PATH= exec /usr/bin/pkg-config "\$@"
@@ -317,6 +326,7 @@ cp "$work/pc/sdl.pc" "$deps/lib/pkgconfig/sdl.pc"
 (cd "$src/libdom" && for f in "$here"/patches/libdom-*.patch; do patch -p1 -s < "$f" || exit 1; done) || exit 1
 (cd "$src/libcss" && for f in "$here"/patches/libcss-*.patch; do patch -p1 -s < "$f" || exit 1; done) || exit 1
 (cd "$src/libsvgtiny" && for f in "$here"/patches/libsvgtiny-*.patch; do patch -p1 -s < "$f" || exit 1; done) || exit 1
+(cd "$src/libhubbub" && for f in "$here"/patches/libhubbub-*.patch; do patch -p1 -s < "$f" || exit 1; done) || exit 1
 ns_libs "$src" "$deps" "-pthread" libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif \
   libnsutils libutf8proc libnspsl libsvgtiny librosprite libnsfb
 grep -q 'SDL_GetWindowSurface' "$src/libnsfb/src/surface/sdl.c" && "$WASI_SDK_PATH/bin/llvm-nm" "$deps/lib/libnsfb.a" | grep sdl_register_surface >/dev/null \
@@ -367,7 +377,7 @@ console.log(`static const struct { const char *rule; const char *name; } intl_zo
 # NetSurf itself.
 cd "$src/netsurf"
 for f in "$here"/patches/*.patch; do
-  case "$f" in */libdom-*|*/libcss-*|*/libsvgtiny-*|*/qjs-*) continue ;; esac
+  case "$f" in */libdom-*|*/libcss-*|*/libsvgtiny-*|*/libhubbub-*|*/qjs-*) continue ;; esac
   patch -p1 -s < "$f" || exit 1
 done
 cp "$here"/quickjs/* content/handlers/javascript/duktape/
@@ -383,6 +393,8 @@ cp "$here"/paint/plot_paint.h "$here"/paint/paint_svg.h include/netsurf/
 # (canvas: the 2D context, patches/webzzcanvas.patch)
 cp "$here"/paint/canvas2d.c "$here"/paint/canvas_text.c "$here"/paint/image_load.c content/handlers/javascript/duktape/
 cp "$here"/paint/canvas2d.h "$here"/paint/image_load.h include/netsurf/
+# (responsive images: which picture an img shows, patches/webzzzzsrcset.patch)
+cp "$here"/img/* content/handlers/html/
 cp "$here"/text/wd_text.h "$here"/text/wd_line.h frontends/framebuffer/
 cp "$here"/text/wd_line.h content/handlers/html/
 # A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts
@@ -411,7 +423,7 @@ override NETSURF_USE_JPEG := YES
 override NETSURF_USE_PNG := YES
 override NETSURF_USE_NSSVG := YES
 override NETSURF_USE_ROSPRITE := YES
-override NETSURF_USE_WEBP := NO
+override NETSURF_USE_WEBP := YES
 override NETSURF_USE_JPEGXL := NO
 override NETSURF_USE_VIDEO := NO
 override NETSURF_USE_HARU_PDF := NO
@@ -524,7 +536,7 @@ PY
 # The licences, and where the source is.
 rm -rf "$doc" && mkdir -p "$doc/ossys" "$doc/libraries"
 install -m 644 COPYING "$doc/COPYING"
-install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/text/* "$here"/intl/* "$sjlj_c"
+install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/intl/* "$sjlj_c"
 for l in libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif libnsutils libutf8proc libnspsl \
   libsvgtiny librosprite libnsfb; do
   [ -f "$src/$l/COPYING" ] && install -m 644 "$src/$l/COPYING" "$doc/libraries/$l.COPYING"
@@ -535,6 +547,7 @@ install -m 644 "$cs/COPYING" "$doc/libraries/curl.COPYING"
 install -m 644 "$js/README" "$doc/libraries/libjpeg.README"
 install -m 644 "$qsrc/LICENSE" "$doc/libraries/quickjs-ng.LICENSE"
 install -m 644 "$bs/LICENSE" "$doc/libraries/brotli.LICENSE"
+install -m 644 "$lw/COPYING" "$doc/libraries/libwebp.COPYING"
 install -m 644 "$fts/LICENSE.TXT" "$doc/libraries/freetype.LICENSE.TXT"
 install -m 644 "$fts/docs/FTL.TXT" "$doc/libraries/freetype.FTL.TXT"
 install -m 644 "$lsrc/LICENSE" "$doc/libraries/lunasvg.LICENSE"
@@ -722,7 +735,7 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
                       libraries/plutovg.FTL.TXT; https://github.com/sammycage/lunasvg/
                       archive/refs/tags/v3.5.0.tar.gz), HarfBuzz 15.2.0 (the "Old MIT"
                       licence, libraries/harfbuzz.COPYING; https://github.com/harfbuzz/harfbuzz/
-                      releases/download/15.2.0/harfbuzz-15.2.0.tar.xz), Brotli 1.1.0's decoder (MIT,
+                      releases/download/15.2.0/harfbuzz-15.2.0.tar.xz), libwebp 1.6.0's decoder (BSD-3-Clause, libraries/libwebp.COPYING; https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz), Brotli 1.1.0's decoder (MIT,
                       https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz),
                       ICU 79.1 (Unicode licence, libraries/icu.LICENSE; its code, and its data
                       as Resources/icudt79l.dat: https://github.com/unicode-org/icu/releases/
@@ -740,7 +753,7 @@ EOT
   echo "(the latest on 5 December 2026), and none is the NetSurf developers'. Each patch in ossys/ is against"
   echo "the release tarball named in SOURCE, applied with patch -p1 in the directory named; it changes:"
   for f in "$here"/patches/*.patch; do
-    case "$(basename "$f")" in libdom-*) d=libdom ;; libcss-*) d=libcss ;; libsvgtiny-*) d=libsvgtiny ;; *) d=netsurf ;; esac
+    case "$(basename "$f")" in libdom-*) d=libdom ;; libcss-*) d=libcss ;; libsvgtiny-*) d=libsvgtiny ;; libhubbub-*) d=libhubbub ;; *) d=netsurf ;; esac
     echo
     echo "  ossys/$(basename "$f") (in $d/):"
     grep '^+++ ' "$f" | awk '{print $2}' | sed 's|^b/||' | sort -u | sed 's|^|    |'
@@ -759,7 +772,7 @@ EOT
   echo "New files, OSSys's own, copied into the tree: ossys/duk_quickjs.c and .h, ossys/ossys.js,"
   echo "ossys/ossys_native.c and .h, ossys/ossys_scripts.h, ossys/worker.c and ossys/worker.js (content/handlers/javascript/duktape/),"
   echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
-  echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h and ossys/restyle.c and .h"
+  echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h, ossys/restyle.c and .h and ossys/img_choose.c and .h"
   echo "(content/handlers/html/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
   echo "content/handlers/html/); ossys/wd_text.c (text, compiled and linked in); ossys/intl.c,"
   echo "ossys/intl_zone.cc and ossys/intl.js (Intl, compiled by the recipe and linked in); and the application's"

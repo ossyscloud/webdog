@@ -1,0 +1,29 @@
+--- a/src/treebuilder/in_body.c
++++ b/src/treebuilder/in_body.c
+@@ -7,6 +7,7 @@
+ 
+ #include <assert.h>
+ #include <string.h>
++#include <strings.h>
+ 
+ #include "treebuilder/modes.h"
+ #include "treebuilder/internal.h"
+@@ -400,6 +401,18 @@
+ 			type == TD || type == TFOOT || type == TH ||
+ 			type == THEAD || type == TR) {
+ 		/** \todo parse error */
++	} else if (type == UNKNOWN && ((token->data.tag.name.len == 6 &&
++			strncasecmp((const char *) token->data.tag.name.ptr,
++				"source", 6) == 0) ||
++			(token->data.tag.name.len == 5 &&
++			strncasecmp((const char *) token->data.tag.name.ptr,
++				"track", 5) == 0))) {
++		/* (OSSys: source and track are void elements) */
++		err = reconstruct_active_formatting_list(treebuilder);
++		if (err != HUBBUB_OK)
++			return err;
++
++		err = insert_element(treebuilder, &token->data.tag, false);
+ 	} else {
+ 		err = process_phrasing_in_body(treebuilder, token);
+ 	}

@@ -48,12 +48,13 @@
 #include "duktape.h"
 #include "html/box.h"
 #include "html/private.h"
+#include "html/img_choose.h"
 #include "netsurf/image_load.h"
 
 /* (ossys_native.c) the element a script's object stands for, or NULL */
 struct dom_node *ossys_native_node_arg(duk_context *ctx, duk_idx_t idx);
 
-enum { OP_INFO, OP_LOAD, OP_RESET };
+enum { OP_INFO, OP_LOAD, OP_RESET, OP_CHOOSE };
 enum { ST_NONE, ST_LOADING, ST_DONE, ST_BROKEN };
 enum { EV_NONE, EV_LOAD, EV_ERROR };
 
@@ -225,21 +226,26 @@ void ossys_image_settled(struct html_content *c, struct box *box,
 {
 	struct dom_node *node = box != NULL ? box->node : NULL;
 	dom_html_element_type tag;
-	dom_string *s = NULL;
 	struct imgrec *r;
+	struct nsurl *nu;
 	const char *src;
+	float density;
+	bool responsive;
 	if (node == NULL || c->jsthread == NULL ||
 			dom_html_element_get_tag_type((dom_html_element *) node, &tag) != DOM_NO_ERR ||
-			tag != DOM_HTML_ELEMENT_TYPE_IMG ||
-			dom_element_get_attribute(node, corestring_dom_src, &s) != DOM_NO_ERR ||
-			s == NULL)
+			tag != DOM_HTML_ELEMENT_TYPE_IMG)
 		return;
-	src = dom_string_data(s);
+	/* (the element's source as the page chose it: its own fetch is keyed
+	 * the same way, by the address) */
+	nu = ossys_img_url(c, node, &density, &responsive);
+	if (nu == NULL)
+		return;
+	src = nsurl_access(nu);
 	r = of_node(node);
 	if (r != NULL && r->src != NULL && strcmp(r->src, src) == 0 &&
 			r->state >= ST_DONE) {
 		/* (told already: the element's own load came first) */
-		dom_string_unref(s);
+		nsurl_unref(nu);
 		return;
 	}
 	if (r == NULL)
@@ -252,7 +258,7 @@ void ossys_image_settled(struct html_content *c, struct box *box,
 		settle(r, ok, ok ? content_get_width(object) : 0,
 				ok ? content_get_height(object) : 0);
 	}
-	dom_string_unref(s);
+	nsurl_unref(nu);
 }
 
 struct hlcache_handle *ossys_image_content(struct dom_node *node)
@@ -368,6 +374,25 @@ duk_ret_t image_native(duk_context *ctx)
 			start(r, src, duk_is_string(ctx, 3) ? duk_get_string(ctx, 3) : "");
 		duk_push_int(ctx, r != NULL ? r->state : ST_NONE);
 		return 1;
+	case OP_CHOOSE: {
+		/* (the address the element shows now, and the density of the
+		 * candidate chosen; nothing if it shows none) */
+		struct html_content *c = page_of(node);
+		struct nsurl *nu = NULL;
+		float density = 1;
+		bool responsive;
+		if (c != NULL)
+			nu = ossys_img_url(c, node, &density, &responsive);
+		if (nu == NULL) {
+			duk_push_null(ctx);
+			return 1;
+		}
+		duk_push_array(ctx);
+		duk_push_string(ctx, nsurl_access(nu)); duk_put_prop_index(ctx, -2, 0);
+		duk_push_number(ctx, density); duk_put_prop_index(ctx, -2, 1);
+		nsurl_unref(nu);
+		return 1;
+	}
 	case OP_RESET:
 		if (r == NULL)
 			r = make(node);

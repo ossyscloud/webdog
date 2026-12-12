@@ -38,10 +38,27 @@ body { margin: 0; background: #ffffff; }
 <div id="ar-number"></div>
 <div id="ar-bad"></div>
 </div>
+<div id="resp">
+<img id="rs-w" srcset="/img/ff0000.png?w=40&h=20 40w, /img/00ff00.png?w=160&h=80 160w, /img/0000ff.png?w=320&h=160 320w" sizes="(max-width: 100px) 50px, 150px">
+<img id="rs-x" src="/img/808080.png" srcset="/img/ff00ff.png?w=80&h=40 1x, /img/00ffff.png?w=160&h=80 2x">
+<img id="rs-x2" srcset="/img/00ffff.png?w=160&h=80 2x">
+<picture id="pic"><source type="image/avif" srcset="/img/ff0000.png?w=10&h=10"><source media="(min-width: 99999px)" srcset="/img/ff0000.png?w=20&h=20"><source type="image/png" media="(min-width: 10px) and (max-width: 99999px)" srcset="/img/20c060.png?w=60&h=30"><img id="rs-pic" src="/img/808080.png"></picture>
+<img id="rs-calc" srcset="/img/ff0000.png?w=100&h=50 100w, /img/00ff00.png?w=2000&h=1000 2000w" sizes="calc(50vw - 10px)">
+<img id="rs-script" srcset="/img/ff0000.png?w=40&h=20 1x">
+<img id="rs-lazy" data-srcset="/img/0000ff.png?w=60&h=30 1x">
+<picture><source type="image/webp" srcset="/img/tiny.webp"><img id="rs-webp" src="/img/808080.png"></picture>
+<img id="rs-none" srcset="" alt="x">
+</div>
 <script>
 function r(id) { return document.getElementById(id).getBoundingClientRect(); }
 function want(id, w, h) { var b = r(id); return (Math.abs(b.width - w) <= 1 && Math.abs(b.height - h) <= 1) || b.width + " by " + b.height; }
 window.addEventListener("load", function () {
+  var waits = 0;
+  (function ready() {
+    if ((want("rs-w", 150, 75) !== true || want("ar-img", 60, 60) !== true || want("rs-pic", 60, 30) !== true) && ++waits < 60) { setTimeout(ready, 100); return; }
+    run();
+  })();
+  function run() {
   setTimeout(function () {
     T("aspect.block-width", function () { return want("ar-auto", 300, 150); });
     T("aspect.width-given", function () { return want("ar-width", 200, 150); });
@@ -51,10 +68,39 @@ window.addEventListener("load", function () {
     T("aspect.auto", function () { return want("ar-content", 300, 30); });
     T("aspect.number", function () { return want("ar-number", 100, 200); });
     T("aspect.invalid-dropped", function () { return want("ar-bad", 100, 20); });
+    var ia = function (id) { return document.getElementById(id); };
+    var cs = function (id) { return ia(id).currentSrc.replace(/^.*\/img\//, ""); };
+    T("srcset.w-chosen", function () { return cs("rs-w") === "00ff00.png?w=160&h=80" || cs("rs-w"); });
+    T("srcset.w-slot-width", function () { return want("rs-w", 150, 75); });
+    T("srcset.w-natural", function () { return ia("rs-w").naturalWidth === 150 || ia("rs-w").naturalWidth; });
+    T("srcset.x-chosen", function () { return cs("rs-x") === "ff00ff.png?w=80&h=40" || cs("rs-x"); });
+    T("srcset.x-density-size", function () { return want("rs-x2", 80, 40); });
+    T("srcset.x-natural", function () { return (ia("rs-x2").naturalWidth === 80 && ia("rs-x2").naturalHeight === 40) || ia("rs-x2").naturalWidth; });
+    T("picture.skips-type-and-media", function () { return cs("rs-pic") === "20c060.png?w=60&h=30" || cs("rs-pic"); });
+    T("picture.size", function () { return want("rs-pic", 60, 30); });
+    T("srcset.sizes-calc", function () {
+      var slot = innerWidth / 2 - 10, want2 = (100 / slot >= 1 ? "ff0000" : "00ff00");
+      return cs("rs-calc").indexOf(want2) === 0 || (slot + " " + cs("rs-calc"));
+    });
+    T("picture.webp", function () { return (cs("rs-webp") === "tiny.webp" && ia("rs-webp").naturalWidth === 1) || (cs("rs-webp") + " " + ia("rs-webp").naturalWidth); });
+    T("srcset.none-currentsrc", function () { return ia("rs-none").currentSrc === "" || ia("rs-none").currentSrc; });
+    ia("rs-script").setAttribute("srcset", "/img/00ff00.png?w=120&h=60 1x");
+    var lz = ia("rs-lazy"); lz.srcset = lz.getAttribute("data-srcset");
+    var ps = ia("pic").getElementsByTagName("source")[2]; ps.setAttribute("srcset", "/img/0000ff.png?w=90&h=45");
+    var tries = 0;
+    (function again() {
+      var ok = ia("rs-script").naturalWidth === 120 && ia("rs-lazy").naturalWidth === 60 && ia("rs-pic").naturalWidth === 90;
+      if (!ok && ++tries < 30) { setTimeout(again, 100); return; }
+      T("srcset.script-changed", function () { return cs("rs-script") === "00ff00.png?w=120&h=60" || cs("rs-script"); });
+      T("srcset.script-size", function () { return (ia("rs-script").naturalWidth === 120 && ia("rs-script").naturalHeight === 60) || ia("rs-script").naturalWidth; });
+      T("srcset.lazy-loaded", function () { return (ia("rs-lazy").naturalWidth === 60 && ia("rs-lazy").complete) || ia("rs-lazy").naturalWidth; });
+      T("picture.source-changed", function () { return (cs("rs-pic") === "0000ff.png?w=90&h=45" && ia("rs-pic").naturalWidth === 90) || cs("rs-pic") + " " + ia("rs-pic").naturalWidth; });
+    })();
     T("objects.fit-box-unchanged", function () { return want("contain", 100, 100); });
     T("objects.fit-computed", function () { var v = getComputedStyle(document.getElementById("cover")).objectFit; return v === "cover" || v; });
     T("aspect.computed", function () { var v = getComputedStyle(document.getElementById("ar-auto")).aspectRatio; return v === "2 / 1" || v; });
-  }, 300);
+  }, 50);
+  }
 });
 </script>
 </body></html>
