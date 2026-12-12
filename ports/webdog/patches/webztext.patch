@@ -1,0 +1,597 @@
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 145cf81..58ed678 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -1623,6 +1623,49 @@ static void css_hint_list(
+ 	}
+ }
+ 
++/* (OSSys) dir="rtl" and dir="ltr", on any element: direction; on bdo, with
++ * unicode-bidi: bidi-override. */
++static void css_hint_dir(
++		nscss_select_ctx *ctx,
++		dom_node *node,
++		bool bdo)
++{
++	static dom_string *name;
++	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
++	dom_string *attr = NULL;
++	const char *d;
++	uint8_t dir;
++
++	if (name == NULL && dom_string_create((const uint8_t *) "dir", 3,
++			&name) != DOM_NO_ERR) {
++		name = NULL;
++		return;
++	}
++	if (dom_element_get_attribute(node, name, &attr) != DOM_NO_ERR ||
++			attr == NULL)
++		return;
++	d = dom_string_data(attr);
++	if (dom_string_byte_length(attr) == 3 && (d[0] | 0x20) == 'r' &&
++			(d[1] | 0x20) == 't' && (d[2] | 0x20) == 'l')
++		dir = CSS_DIRECTION_RTL;
++	else if (dom_string_byte_length(attr) == 3 && (d[0] | 0x20) == 'l' &&
++			(d[1] | 0x20) == 't' && (d[2] | 0x20) == 'r')
++		dir = CSS_DIRECTION_LTR;
++	else
++		dir = 0;
++	if (dir != 0) {
++		hint->prop = CSS_PROP_DIRECTION;
++		hint->status = dir;
++		css_hint_advance(&hint);
++		if (bdo) {
++			hint->prop = CSS_PROP_UNICODE_BIDI;
++			hint->status = CSS_UNICODE_BIDI_BIDI_OVERRIDE;
++			css_hint_advance(&hint);
++		}
++	}
++	dom_string_unref(attr);
++}
++
+ 
+ /* Exported function, documented in css/hints.h */
+ css_error node_presentational_hint(void *pw, void *node,
+@@ -1733,6 +1776,8 @@ css_error node_presentational_hint(void *pw, void *node,
+ 		css_hint_bg_color(pw, node);
+ 		css_hint_bg_image(pw, node);
+ 	}
++	/* (OSSys) */
++	css_hint_dir(pw, node, tag_type == DOM_HTML_ELEMENT_TYPE_BDO);
+ 
+ #ifdef LOG_STATS
+ 	NSLOG(netsurf, INFO, "Properties with hints: %i", hint_ctx.len);
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index c2a9670..b6a1bc9 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -159,6 +159,11 @@ void font_plot_style_from_css(
+ 	fstyle->weight = plot_font_weight(css_computed_font_weight(css));
+ 	fstyle->flags = plot_font_flags(css_computed_font_style(css),
+ 			css_computed_font_variant(css));
++	/* (OSSys) the text's direction, for the bidirectional algorithm */
++	if (css_computed_direction(css) == CSS_DIRECTION_RTL)
++		fstyle->flags |= FONTF_RTL;
++	if (css_computed_unicode_bidi(css) == CSS_UNICODE_BIDI_BIDI_OVERRIDE)
++		fstyle->flags |= FONTF_BIDI_OVERRIDE;
+ 
+ 	css_computed_color(css, &col);
+ 	fstyle->foreground = nscss_color_to_ns(col);
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index c858f76..b93b6de 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -70,6 +70,7 @@
+ #include "html/transform.h"
+ #include "html/layout_internal.h"
+ #include "html/layout_grid.h"
++#include "html/wd_line.h"
+ #include "html/table.h"
+ 
+ /** Array of per-side access functions for computed style margins. */
+@@ -2752,6 +2753,98 @@ static int line_height(
+ }
+ 
+ 
++/**
++ * (OSSys) Place a line's boxes again in the order the bidirectional algorithm
++ * gives (wd_text.c), as pass 2 of layout_line placed them in their own, when
++ * the line has anything written right to left or is in a right-to-left block.
++ *
++ * \param first  the line's first box
++ * \param end    the box after the line's last
++ * \param width  the line's width as placed
++ * \param rtl    whether the block is right to left
++ * \return the line's width as placed now
++ */
++static int layout_line_bidi(struct box *first, struct box *end, int width,
++		bool rtl)
++{
++	struct wdt_item item[64];
++	struct box *box[64];
++	int order[64], n = 0, i, k, x = 0;
++	struct box *d;
++
++	for (d = first; d != end; d = d->next) {
++		if (!lh__box_is_inline_flow(d) ||
++				(d->type == BOX_INLINE_BLOCK &&
++				(css_computed_position(d->style) ==
++						CSS_POSITION_ABSOLUTE ||
++				css_computed_position(d->style) ==
++						CSS_POSITION_FIXED)))
++			continue;
++		if (n == 64)
++			return width; /* (a line of more is left as it is) */
++		box[n] = d;
++		item[n].partner = -1;
++		item[n].text = NULL;
++		item[n].len = 0;
++		if (d->type == BOX_INLINE && d->inline_end != NULL) {
++			item[n].kind = WDT_OPEN;
++		} else if (d->type == BOX_INLINE_END) {
++			item[n].kind = WDT_CLOSE;
++		} else if (d->text != NULL && d->object == NULL &&
++				d->gadget == NULL) {
++			item[n].kind = WDT_TEXT;
++			item[n].text = d->text;
++			item[n].len = d->length;
++		} else {
++			item[n].kind = WDT_OBJECT;
++		}
++		n++;
++	}
++	for (i = 0; i < n; i++)
++		if (item[i].kind == WDT_OPEN)
++			for (k = i + 1; k < n; k++)
++				if (box[k] == box[i]->inline_end) {
++					item[i].partner = k;
++					item[k].partner = i;
++				}
++	if (!wdt_line_order(item, n, rtl, order))
++		return width;
++
++	for (k = 0; k < n; k++) {
++		d = box[order[k]];
++		if (k > 0) {
++			/* the space after whichever of the two comes first */
++			struct box *e = box[order[k] < order[k - 1] ?
++					order[k] : order[k - 1]];
++			if (!(e->object || e->flags & REPLACE_DIM ||
++					e->flags & IFRAME) &&
++					(e->text || e->type == BOX_INLINE_END) &&
++					e->space != UNKNOWN_WIDTH)
++				x += e->space;
++		}
++		d->x = x;
++		if ((d->type == BOX_INLINE && !d->inline_end) ||
++				d->type == BOX_INLINE_BLOCK ||
++				d->type == BOX_INLINE_FLEX) {
++			d->x += d->margin[LEFT] + d->border[LEFT].width;
++			x = d->x + d->padding[LEFT] + d->width +
++					d->padding[RIGHT] +
++					d->border[RIGHT].width +
++					d->margin[RIGHT];
++		} else if (d->type == BOX_INLINE) {
++			d->x += d->margin[LEFT] + d->border[LEFT].width;
++			x = d->x + d->padding[LEFT] + d->width;
++		} else if (d->type == BOX_INLINE_END) {
++			x += d->padding[RIGHT] + d->border[RIGHT].width +
++					d->margin[RIGHT];
++		} else {
++			x += d->width;
++		}
++	}
++	return x;
++}
++
++
+ /**
+  * Position a line of boxes in inline formatting context.
+  *
+@@ -3375,6 +3468,11 @@ layout_line(struct box *first,
+ 		move_y = true;
+ 	}
+ 
++	/* (OSSys) in the order of the bidirectional algorithm */
++	x = layout_line_bidi(first, b, x,
++			css_computed_direction(first->parent->parent->style) ==
++					CSS_DIRECTION_RTL);
++
+ 	/* set positions */
+ 	switch (css_computed_text_align(first->parent->parent->style)) {
+ 	case CSS_TEXT_ALIGN_RIGHT:
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 157c193..d68bd22 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -35,6 +35,7 @@
+ #include "framebuffer/gui.h"
+ #include "framebuffer/font.h"
+ #include "framebuffer/findfile.h"
++#include "framebuffer/wd_text.h"
+ 
+ /* glyph cache minimum size */
+ #define CACHE_MIN_SIZE (100 * 1024)
+@@ -143,6 +144,8 @@ fb_new_face(const char *option, const char *resname, const char *fontname)
+         return newf;
+ }
+ 
++static FTC_FaceID fb_face_for_file(const char *path);
++
+ /* exported interface documented in framebuffer/font.h */
+ bool fb_font_init(void)
+ {
+@@ -308,7 +311,29 @@ bool fb_font_init(void)
+                 ft_load_type = FT_LOAD_MONOCHROME; /* faster but less pretty */
+         else
+                 ft_load_type = 0;
+-        
++
++	/* (OSSys) text shaped, ordered and drawn from any face that has
++	 * a character (wd_text.c): these faces first, then the fonts
++	 * installed */
++	{
++		static const bool bold[FB_FACE_COUNT] = {
++			[FB_FACE_SANS_SERIF_BOLD] = true,
++			[FB_FACE_SANS_SERIF_ITALIC_BOLD] = true,
++			[FB_FACE_SERIF_BOLD] = true,
++			[FB_FACE_MONOSPACE_BOLD] = true,
++		};
++		struct wdt_face_info info[FB_FACE_COUNT];
++		int i;
++		for (i = 0; i < FB_FACE_COUNT; i++) {
++			info[i].id = (FTC_FaceID)fb_faces[i];
++			info[i].path = fb_faces[i]->fontfile;
++			info[i].bold = bold[i];
++		}
++		wdt_init(ft_cmanager, ft_cmap_cache, ft_image_cache, info,
++				FB_FACE_COUNT, "/usr/share/fonts:" NETSURF_FB_FONTPATH,
++				fb_face_for_file);
++	}
++
+         return true;
+ }
+ 
+@@ -384,6 +409,12 @@ static fb_faceid_t *fb_webface(const char *path)
+ 	return w->face;
+ }
+ 
++/* (OSSys) a face for a font file, for wd_text.c */
++static FTC_FaceID fb_face_for_file(const char *path)
++{
++	return (FTC_FaceID)fb_webface(path);
++}
++
+ /**
+  * fill freetype scalar
+  */
+@@ -498,27 +529,41 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
+ }
+ 
+ 
++/* (OSSys) A style's face and size, for wd_text.c. */
++static void fb_text_font(const plot_font_style_t *fstyle, struct wdt_font *f)
++{
++	FTC_ScalerRec srec;
++
++	fb_fill_scalar(fstyle, &srec);
++	f->face = srec.face_id;
++	f->plain = NULL;
++	if (fstyle->families != NULL &&
++			html_webfont_file(fstyle->families) != NULL) {
++		plot_font_style_t plain = *fstyle;
++		FTC_ScalerRec p;
++		plain.families = NULL;
++		fb_fill_scalar(&plain, &p);
++		if (p.face_id != srec.face_id)
++			f->plain = p.face_id;
++	}
++	f->size = srec.width;
++	f->dpi = srec.x_res;
++	f->load = FT_LOAD_RENDER | FT_LOAD_FORCE_AUTOHINT | ft_load_type;
++	f->flags = ((fstyle->flags & FONTF_RTL) ? WDT_RTL : 0) |
++		((fstyle->flags & FONTF_BIDI_OVERRIDE) ? WDT_OVERRIDE : 0) |
++		(fstyle->weight >= BOLD_WEIGHT ? WDT_BOLD : 0);
++}
++
+ /* exported interface documented in framebuffer/freetype_font.h */
+ nserror
+ fb_font_width(const plot_font_style_t *fstyle,
+                          const char *string, size_t length,
+                          int *width)
+ {
+-        uint32_t ucs4;
+-        size_t nxtchr = 0;
+-        FT_Glyph glyph;
+-
+-        *width = 0;
+-        while (nxtchr < length) {
+-                ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
+-                nxtchr = utf8_next(string, length, nxtchr);
+-
+-                glyph = fb_getglyph(fstyle, ucs4);
+-                if (glyph == NULL)
+-                        continue;
++	struct wdt_font f;
+ 
+-                *width += glyph->advance.x >> 16;
+-        }
++	fb_text_font(fstyle, &f);
++	*width = wdt_width(&f, string, length);
+ 	return NSERROR_OK;
+ }
+ 
+@@ -529,32 +574,10 @@ fb_font_position(const plot_font_style_t *fstyle,
+ 		const char *string, size_t length,
+ 		int x, size_t *char_offset, int *actual_x)
+ {
+-        uint32_t ucs4;
+-        size_t nxtchr = 0;
+-        FT_Glyph glyph;
+-        int prev_x = 0;
++	struct wdt_font f;
+ 
+-        *actual_x = 0;
+-        while (nxtchr < length) {
+-                ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
+-
+-                glyph = fb_getglyph(fstyle, ucs4);
+-                if (glyph == NULL)
+-                        continue;
+-
+-                *actual_x += glyph->advance.x >> 16;
+-                if (*actual_x > x)
+-                        break;
+-
+-                prev_x = *actual_x;
+-                nxtchr = utf8_next(string, length, nxtchr);
+-        }
+-
+-        /* choose nearest of previous and last x */
+-        if (abs(*actual_x - x) > abs(prev_x - x))
+-                *actual_x = prev_x;
+-
+-        *char_offset = nxtchr;
++	fb_text_font(fstyle, &f);
++	wdt_position(&f, string, length, x, char_offset, actual_x);
+ 	return NSERROR_OK;
+ }
+ 
+@@ -586,40 +609,23 @@ fb_font_split(const plot_font_style_t *fstyle,
+ 		const char *string, size_t length,
+ 		int x, size_t *char_offset, int *actual_x)
+ {
+-        uint32_t ucs4;
+-        size_t nxtchr = 0;
+-        int last_space_x = 0;
+-        int last_space_idx = 0;
+-        FT_Glyph glyph;
+-
+-        *actual_x = 0;
+-        while (nxtchr < length) {
+-                ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
+-
+-                glyph = fb_getglyph(fstyle, ucs4);
+-                if (glyph == NULL)
+-                        continue;
+-
+-                if (ucs4 == 0x20) {
+-                        last_space_x = *actual_x;
+-                        last_space_idx = nxtchr;
+-                }
+-
+-                *actual_x += glyph->advance.x >> 16;
+-                if (*actual_x > x && last_space_idx != 0) {
+-                        /* string has exceeded available width and we've
+-                         * found a space; return previous space */
+-                        *actual_x = last_space_x;
+-                        *char_offset = last_space_idx;
+-                        return NSERROR_OK;
+-                }
++	struct wdt_font f;
+ 
+-                nxtchr = utf8_next(string, length, nxtchr);
+-        }
++	fb_text_font(fstyle, &f);
++	wdt_split(&f, string, length, x, char_offset, actual_x);
++	return NSERROR_OK;
++}
+ 
+-        *char_offset = nxtchr;
++/* exported interface documented in framebuffer/freetype_font.h */
++void fb_font_glyphs(const plot_font_style_t *fstyle, int x, int y,
++		const char *string, size_t length,
++		void (*fn)(void *pw, FT_BitmapGlyph glyph, int x, int y),
++		void *pw)
++{
++	struct wdt_font f;
+ 
+-	return NSERROR_OK;
++	fb_text_font(fstyle, &f);
++	wdt_draw(&f, string, length, x, y, fn, pw);
+ }
+ 
+ static struct gui_layout_table layout_table = {
+diff --git a/frontends/framebuffer/font_freetype.h b/frontends/framebuffer/font_freetype.h
+index cbc6d82..ef94d54 100644
+--- a/frontends/framebuffer/font_freetype.h
++++ b/frontends/framebuffer/font_freetype.h
+@@ -27,4 +27,16 @@ extern int ft_load_type;
+ 
+ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4);
+ 
++/**
++ * (OSSys) Draw a UTF-8 string: its glyphs, shaped and in the order they are
++ * drawn, each given to fn with the point (x, y) its bitmap's left and top are
++ * measured from (the string's baseline starts at x, y). The one way text is
++ * drawn: the plotters' text, and anything else that draws text into a surface
++ * of its own (wd_text.c).
++ */
++void fb_font_glyphs(const plot_font_style_t *fstyle, int x, int y,
++		const char *string, size_t length,
++		void (*fn)(void *pw, FT_BitmapGlyph glyph, int x, int y),
++		void *pw);
++
+ #endif /* NETSURF_FB_FONT_FREETYPE_H */
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index af2efb6..9fc64ac 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -483,6 +483,60 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
+ /* (OSSys) content/handlers/html/webfont.c */
+ bool html_webfont_hidden(const void *families);
+ 
++/* (OSSys) A glyph of a string (fb_font_glyphs) drawn. */
++static void framebuffer_plot_glyph(void *pw, FT_BitmapGlyph bglyph, int x, int y)
++{
++	const struct plot_font_style *fstyle = pw;
++	nsfb_bbox_t loc;
++
++	loc.x0 = x + bglyph->left;
++	loc.y0 = y - bglyph->top;
++	loc.x1 = loc.x0 + bglyph->bitmap.width;
++	loc.y1 = loc.y0 + bglyph->bitmap.rows;
++
++	/* now, draw to our target surface */
++	if (fbz_active()) {
++		/* (OSSys) in a group */
++		fbz_glyph(&loc, bglyph->bitmap.buffer,
++				bglyph->bitmap.pitch,
++				bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO,
++				fstyle->foreground);
++	} else if (fb_alpha(fstyle->foreground) < 1 &&
++			bglyph->bitmap.width > 0 &&
++			bglyph->bitmap.rows > 0 &&
++			bglyph->bitmap.width * bglyph->bitmap.rows <= 65536) {
++		/* (OSSys) translucent text: the glyph's coverage
++		 * scaled by the colour's alpha */
++		static uint8_t cov[65536];
++		int gw = bglyph->bitmap.width, gh = bglyph->bitmap.rows;
++		int k = (int) (fb_alpha(fstyle->foreground) * 256);
++		bool mono = bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO;
++		for (int gy = 0; gy < gh; gy++) {
++			const uint8_t *row = bglyph->bitmap.buffer +
++					gy * bglyph->bitmap.pitch;
++			for (int gx = 0; gx < gw; gx++) {
++				int v = mono ? ((row[gx >> 3] >> (7 - (gx & 7))) & 1) * 255 :
++						row[gx];
++				cov[gy * gw + gx] = (uint8_t) ((v * k) >> 8);
++			}
++		}
++		nsfb_plot_glyph8(nsfb, &loc, cov, gw,
++				fstyle->foreground & 0xffffff);
++	} else if (bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
++		nsfb_plot_glyph1(nsfb,
++				&loc,
++				bglyph->bitmap.buffer,
++				bglyph->bitmap.pitch,
++				fstyle->foreground);
++	} else {
++		nsfb_plot_glyph8(nsfb,
++				&loc,
++				bglyph->bitmap.buffer,
++				bglyph->bitmap.pitch,
++				fstyle->foreground);
++	}
++}
++
+ static nserror
+ framebuffer_plot_text(const struct redraw_context *ctx,
+ 		const struct plot_font_style *fstyle,
+@@ -491,79 +545,15 @@ framebuffer_plot_text(const struct redraw_context *ctx,
+ 		const char *text,
+ 		size_t length)
+ {
+-	uint32_t ucs4;
+-	size_t nxtchr = 0;
+-	FT_Glyph glyph;
+-	FT_BitmapGlyph bglyph;
+-	nsfb_bbox_t loc;
+-
+ 	/* (OSSys) text whose web font is coming, in its block period */
+ 	if (html_webfont_hidden(fstyle->families))
+ 		return NSERROR_OK;
+ 
+-	while (nxtchr < length) {
+-		ucs4 = utf8_to_ucs4(text + nxtchr, length - nxtchr);
+-		nxtchr = utf8_next(text, length, nxtchr);
+-
+-		glyph = fb_getglyph(fstyle, ucs4);
+-		if (glyph == NULL)
+-			continue;
+-
+-		if (glyph->format == FT_GLYPH_FORMAT_BITMAP) {
+-			bglyph = (FT_BitmapGlyph)glyph;
+-
+-			loc.x0 = x + bglyph->left;
+-			loc.y0 = y - bglyph->top;
+-			loc.x1 = loc.x0 + bglyph->bitmap.width;
+-			loc.y1 = loc.y0 + bglyph->bitmap.rows;
+-
+-			/* now, draw to our target surface */
+-			if (fbz_active()) {
+-				/* (OSSys) in a group */
+-				fbz_glyph(&loc, bglyph->bitmap.buffer,
+-						bglyph->bitmap.pitch,
+-						bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO,
+-						fstyle->foreground);
+-			} else if (fb_alpha(fstyle->foreground) < 1 &&
+-					bglyph->bitmap.width > 0 &&
+-					bglyph->bitmap.rows > 0 &&
+-					bglyph->bitmap.width * bglyph->bitmap.rows <= 65536) {
+-				/* (OSSys) translucent text: the glyph's coverage
+-				 * scaled by the colour's alpha */
+-				static uint8_t cov[65536];
+-				int gw = bglyph->bitmap.width, gh = bglyph->bitmap.rows;
+-				int k = (int) (fb_alpha(fstyle->foreground) * 256);
+-				bool mono = bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO;
+-				for (int gy = 0; gy < gh; gy++) {
+-					const uint8_t *row = bglyph->bitmap.buffer +
+-							gy * bglyph->bitmap.pitch;
+-					for (int gx = 0; gx < gw; gx++) {
+-						int v = mono ? ((row[gx >> 3] >> (7 - (gx & 7))) & 1) * 255 :
+-								row[gx];
+-						cov[gy * gw + gx] = (uint8_t) ((v * k) >> 8);
+-					}
+-				}
+-				nsfb_plot_glyph8(nsfb, &loc, cov, gw,
+-						fstyle->foreground & 0xffffff);
+-			} else if (bglyph->bitmap.pixel_mode == FT_PIXEL_MODE_MONO) {
+-			    nsfb_plot_glyph1(nsfb,
+-					     &loc,
+-					     bglyph->bitmap.buffer,
+-					     bglyph->bitmap.pitch,
+-					     fstyle->foreground);
+-			} else {
+-			    nsfb_plot_glyph8(nsfb,
+-					     &loc,
+-					     bglyph->bitmap.buffer,
+-					     bglyph->bitmap.pitch,
+-					     fstyle->foreground);
+-			}
+-		}
+-		x += glyph->advance.x >> 16;
+-
+-	}
++	/* (OSSys) shaped, in the order the bidirectional algorithm gives,
++	 * from whichever face has each character (wd_text.c) */
++	fb_font_glyphs(fstyle, x, y, text, length, framebuffer_plot_glyph,
++			(void *)fstyle);
+ 	return NSERROR_OK;
+-
+ }
+ 
+ #else
+diff --git a/include/netsurf/plot_style.h b/include/netsurf/plot_style.h
+index 66dfb23..ed03fbc 100644
+--- a/include/netsurf/plot_style.h
++++ b/include/netsurf/plot_style.h
+@@ -108,6 +108,8 @@ typedef enum {
+ 	FONTF_ITALIC = 1,
+ 	FONTF_OBLIQUE = 2,
+ 	FONTF_SMALLCAPS = 4,
++	FONTF_RTL = 8, /**< (OSSys) direction: rtl */
++	FONTF_BIDI_OVERRIDE = 16, /**< (OSSys) unicode-bidi: bidi-override */
+ } plot_font_flags_t;
+ 
+ /**

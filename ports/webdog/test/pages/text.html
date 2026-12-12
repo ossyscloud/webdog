@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Text</title><script src="check.js"></script>
+<style>
+body { margin: 8px; font: 20px sans-serif; background: #ffffff; color: #000000; }
+p, div { margin: 4px 0; }
+.box { width: 400px; }
+</style></head>
+<body>
+<!-- Text shaped (kerning, Arabic joined), put in order by the bidirectional algorithm (dir and direction),
+     and a character the chosen face lacks drawn from one that has it: by the rectangles scripts see. -->
+<p><span id="av">AV</span> <span id="a">A</span><span id="v">V</span>
+ <span id="to">To</span> <span id="t">T</span><span id="o">o</span></p>
+<p><span id="byt">بيت</span> <span id="b">ب</span> <span id="y">ي</span> <span id="tt">ت</span></p>
+<p class="box" dir="rtl" id="rp"><span id="r1">אבג</span> <span id="r2">דהו</span></p>
+<p class="box" id="mp">abc <span id="h1">אבג</span> <span id="h2">דהו</span> def</p>
+<div class="box" style="direction: rtl" id="cd"><span id="c1">abc</span> <span id="c2">def</span></div>
+<p><span id="fs" style="font-family: serif">אבגד</span> <span id="fn">אבגד</span></p>
+<script>
+function w(id) { return document.getElementById(id).getBoundingClientRect().width; }
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+/* (once the page has been laid out: under load the first layout may come after the load event) */
+function laidOut(fn, tries) {
+  if (document.body.getBoundingClientRect().width > 0 || tries > 50) fn(); else setTimeout(function () { laidOut(fn, tries + 1); }, 100);
+}
+window.addEventListener("load", function () { laidOut(function () {
+T("text.kern", function () {
+  var av = w("av"), sum = w("a") + w("v"), to = w("to"), sum2 = w("t") + w("o");
+  return av > 0 && av < sum && to < sum2 ? true : "AV " + av + " of A+V " + sum + ", To " + to + " of T+o " + sum2;
+});
+T("text.arabic-joined", function () {
+  var word = w("byt"), sum = w("b") + w("y") + w("tt");
+  return word > 0 && word < sum ? true : "joined " + word + ", letters alone " + sum;
+});
+T("text.rtl-order", function () {
+  var a = r("r1"), b = r("r2");
+  return a.left > b.left ? true : "first at " + a.left + ", second at " + b.left;
+});
+T("text.rtl-align", function () {
+  var p = r("rp"), a = r("r1");
+  return Math.abs(a.right - p.right) <= 2 ? true : "first ends at " + a.right + " in " + p.left + ".." + p.right;
+});
+T("text.mixed-order", function () {
+  var h1 = r("h1"), h2 = r("h2"), p = r("mp");
+  return h1.left > h2.left && h2.left > p.left + 20 ? true : "first at " + h1.left + ", second at " + h2.left;
+});
+T("text.css-rtl", function () {
+  var d = r("cd"), c1 = r("c1"), c2 = r("c2");
+  return Math.abs(c2.right - d.right) <= 2 && c1.left < c2.left ? true :
+    "abc at " + c1.left + ".." + c1.right + ", def at " + c2.left + ".." + c2.right + " in " + d.left + ".." + d.right;
+});
+T("text.fallback", function () {
+  var s = w("fs"), n = w("fn");
+  return s > 0 && s === n ? true : "serif " + s + ", sans " + n;
+});
+}, 0); });
+</script>
+</body></html>

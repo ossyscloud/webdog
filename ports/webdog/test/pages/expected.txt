@@ -797,3 +797,12 @@ canvas.to-data-url
 canvas.resize-clears
 canvas.drawn-on-page
 canvas.redrawn-after-change
+# Text (text.html; 12 Dec 2026): shaped by HarfBuzz (kerning, Arabic joined), the bidirectional algorithm (dir="rtl",
+# direction: rtl, right-to-left runs in a left-to-right line), a character the face lacks from another face.
+text.kern
+text.arabic-joined
+text.rtl-order
+text.rtl-align
+text.mixed-order
+text.css-rtl
+text.fallback

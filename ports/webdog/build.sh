@@ -199,7 +199,7 @@ dev="$ports/dev-threads" sjlj_dev="$ports/dev-threads-sjlj"
 # wait-path list webdog.freeze beside this file (ossys-cc gives no list to a program with threads or -ossys-sjlj). The
 # list is recorded again with packages/cli/src/freeze-list.ts on the linked program, as its header says; no rebuild.
 finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build$tree/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
-[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/resources/* "$sjlj_c" \
+[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/text/* "$here"/resources/* "$sjlj_c" \
   "$repo/.cache/sysroot-threads/.built-from" "$dev/lib/libSDL2.a" "$sjlj_dev/lib/libpng16.a" "$sjlj_dev/lib/libfreetype.a" \
   "$ports/.openssl-threads.built" "$here"/intl/* "$dev/lib/libicuuc.a" "$dev/lib/libicui18n.a" "$repo/packages/desktop/src/zones.ts" \
   && [ -x "$app/!RunImage" ] && [ -f "$app/Resources/icudt79l.dat" ] && [ -f "$ports/webdog-build$tree/webdog" ] && { finish; exit 0; }
@@ -287,6 +287,15 @@ lsrc="$(ns_unpack "$lsv" 1abf1472ee6c4d19797916e8cc3c2e4b628e0d81178ffac60bdb0d4
  && install -m 644 plutovg/include/plutovg.h include/lunasvg.h "$deps/include/") || exit 1
 "$repo/toolchains/musl/ossys-c++" -O2 -pthread -std=c++17 -Wall -Werror -DPLUTOVG_BUILD_STATIC -DLUNASVG_BUILD_STATIC -I"$deps/include" \
   -c "$here/paint/paint_svg.cpp" -o "$work/paint_svg.o" || exit 1
+# Text (text/: wd_text.c, OSSys's own) is shaped by HarfBuzz 15.2.0 (the "Old MIT" licence), built here as one unit,
+# as small as it goes: its own Unicode functions and OpenType font functions over the tables FreeType reads, no
+# ICU, GLib, Graphite or FreeType of its own, no AAT, legacy 'kern' tables, fallback shaping, variations,
+# vertical text, colour, drawing or subsetting (HB_LEAN, HB_MINI), and no threads of its own (WebDog shapes on
+# one). wd_text.c also has the bidirectional algorithm and the faces characters a face lacks are drawn from.
+hbs="$(ns_unpack https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb harfbuzz)"
+"$repo/toolchains/musl/ossys-c++" -O2 -pthread -fno-exceptions -fno-rtti -fno-threadsafe-statics -DHB_LEAN -DHB_MINI -DHB_NO_MT \
+  -c "$hbs/src/harfbuzz.cc" -o "$work/harfbuzz.o" || exit 1
+"$CC" -O2 -pthread -ossys-sjlj -Wall -Werror -I"$deps/include/freetype2" -I"$hbs/src" -c "$here/text/wd_text.c" -o "$work/wd_text.o" || exit 1
 
 # What pkg-config finds for NetSurf: these, the libraries built here, and nothing of the build machine's.
 pc() { printf 'prefix=%s\nName: %s\nDescription: %s\nVersion: %s\nLibs: %s\nCflags: %s\n' "$2" "$1" "$1" "$3" "$4" "$5" > "$work/pc/$1.pc"; }
@@ -366,6 +375,8 @@ cp "$here"/paint/plot_paint.h "$here"/paint/paint_svg.h include/netsurf/
 # (canvas: the 2D context, patches/webzzcanvas.patch)
 cp "$here"/paint/canvas2d.c "$here"/paint/canvas_text.c content/handlers/javascript/duktape/
 cp "$here"/paint/canvas2d.h include/netsurf/
+cp "$here"/text/wd_text.h "$here"/text/wd_line.h frontends/framebuffer/
+cp "$here"/text/wd_line.h content/handlers/html/
 # A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts
 # never finish holds the browser up for half as long.
 sed -i 's|^#define JS_EXEC_TIMEOUT_MS 10000 .*|#define JS_EXEC_TIMEOUT_MS 5000 /* 5 seconds (OSSys) */|' content/handlers/javascript/duktape/dukky.c
@@ -414,7 +425,7 @@ exec $CC -pthread -ossys-sjlj "\$@"
 EOT
 chmod +x "$work/cc"
 # (CFLAGS and LDFLAGS from the environment, which NetSurf's Makefile adds to its own.)
-CFLAGS="-I$deps/include -I$repo/packages/c/include" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o $work/paint_svg.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lSDL2 -llunasvg -lplutovg -licui18n -licuuc -lc++ -lc++abi" \
+CFLAGS="-I$deps/include -I$repo/packages/c/include" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o $work/paint_svg.o $work/wd_text.o $work/harfbuzz.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lSDL2 -llunasvg -lplutovg -licui18n -licuuc -lc++ -lc++abi" \
 quietly "$work/netsurf.log" nice make -j"$(nproc)" TARGET=framebuffer CC="$work/cc" BUILD_CC=gcc \
   BUILD_CFLAGS="-O2 -w -I$ns_host/include" BUILD_LDFLAGS="-L$ns_host/lib" BUILD_LIBPNG_LDFLAGS="-lpng16 -lz -lm" \
   PKG_CONFIG="$work/pkg-config" QJSC="$qjsc" Q= V=1
@@ -505,7 +516,7 @@ PY
 # The licences, and where the source is.
 rm -rf "$doc" && mkdir -p "$doc/ossys" "$doc/libraries"
 install -m 644 COPYING "$doc/COPYING"
-install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/intl/* "$sjlj_c"
+install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/text/* "$here"/intl/* "$sjlj_c"
 for l in libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif libnsutils libutf8proc libnspsl \
   libsvgtiny librosprite libnsfb; do
   [ -f "$src/$l/COPYING" ] && install -m 644 "$src/$l/COPYING" "$doc/libraries/$l.COPYING"
@@ -519,6 +530,7 @@ install -m 644 "$bs/LICENSE" "$doc/libraries/brotli.LICENSE"
 install -m 644 "$fts/LICENSE.TXT" "$doc/libraries/freetype.LICENSE.TXT"
 install -m 644 "$fts/docs/FTL.TXT" "$doc/libraries/freetype.FTL.TXT"
 install -m 644 "$lsrc/LICENSE" "$doc/libraries/lunasvg.LICENSE"
+install -m 644 "$hbs/COPYING" "$doc/libraries/harfbuzz.COPYING"
 install -m 644 "$lsrc/plutovg/LICENSE" "$doc/libraries/plutovg.LICENSE"
 install -m 644 "$lsrc/plutovg/source/FTL.TXT" "$doc/libraries/plutovg.FTL.TXT"
 install -m 644 "$dev/share/doc/icu/LICENSE" "$doc/libraries/icu.LICENSE"
@@ -670,6 +682,12 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
                       longhands, box-shadow, text-shadow, filter, mask-image, mask-size,
                       mask-position, mask-repeat and mask (and their -webkit- forms),
                       clip-path and object-position;
+                      ossys/webztext.patch (in netsurf/): text shaped by HarfBuzz, put in
+                      order by the bidirectional algorithm (a line's boxes too), and
+                      characters a face lacks drawn from another installed face (the new
+                      file ossys/wd_text.c, compiled and linked in, with ossys/wd_text.h and
+                      wd_line.h, copied into frontends/framebuffer/ and content/handlers/html/),
+                      the direction of dir="rtl" and dir="ltr";
                       ossys/intl.c, ossys/intl_zone.cc and ossys/intl.js, ECMAScript's Intl on
                       ICU (new files, compiled and linked into it, intl.js as bytecode;
                       ossys_native.c installs it), with ossys/icu-filter.json, the filter
@@ -686,7 +704,9 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
                       (MIT, libraries/lunasvg.LICENSE and plutovg.LICENSE; PlutoVG's
                       rasteriser and stroker are FreeType's, under the FTL,
                       libraries/plutovg.FTL.TXT; https://github.com/sammycage/lunasvg/
-                      archive/refs/tags/v3.5.0.tar.gz), Brotli 1.1.0's decoder (MIT,
+                      archive/refs/tags/v3.5.0.tar.gz), HarfBuzz 15.2.0 (the "Old MIT"
+                      licence, libraries/harfbuzz.COPYING; https://github.com/harfbuzz/harfbuzz/
+                      releases/download/15.2.0/harfbuzz-15.2.0.tar.xz), Brotli 1.1.0's decoder (MIT,
                       https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz),
                       ICU 79.1 (Unicode licence, libraries/icu.LICENSE; its code, and its data
                       as Resources/icudt79l.dat: https://github.com/unicode-org/icu/releases/
@@ -724,7 +744,8 @@ EOT
   echo "ossys/ossys_native.c and .h and ossys/ossys_scripts.h (content/handlers/javascript/duktape/),"
   echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
   echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h and ossys/restyle.c and .h"
-  echo "(content/handlers/html/); ossys/intl.c,"
+  echo "(content/handlers/html/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
+  echo "content/handlers/html/); ossys/wd_text.c (text, compiled and linked in); ossys/intl.c,"
   echo "ossys/intl_zone.cc and ossys/intl.js (Intl, compiled by the recipe and linked in); and the application's"
   echo "Resources/home.html, Resources/Choices and Resources/icudt79l.dat (ICU's data, made with ossys/icu-filter.json)."
 } > "$doc/CHANGES"
