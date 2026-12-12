@@ -377,8 +377,8 @@ cp "$here"/paint/fb_paint.c "$here"/paint/fb_paint.h frontends/framebuffer/
 cp "$here"/paint/html_paint.c "$here"/paint/html_paint.h "$here"/paint/html_layer.c "$here"/paint/html_layer.h content/handlers/html/
 cp "$here"/paint/plot_paint.h "$here"/paint/paint_svg.h include/netsurf/
 # (canvas: the 2D context, patches/webzzcanvas.patch)
-cp "$here"/paint/canvas2d.c "$here"/paint/canvas_text.c content/handlers/javascript/duktape/
-cp "$here"/paint/canvas2d.h include/netsurf/
+cp "$here"/paint/canvas2d.c "$here"/paint/canvas_text.c "$here"/paint/image_load.c content/handlers/javascript/duktape/
+cp "$here"/paint/canvas2d.h "$here"/paint/image_load.h include/netsurf/
 cp "$here"/text/wd_text.h "$here"/text/wd_line.h frontends/framebuffer/
 cp "$here"/text/wd_line.h content/handlers/html/
 # A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts

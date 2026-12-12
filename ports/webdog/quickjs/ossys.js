@@ -3039,7 +3039,7 @@ if (HCP && N.canvas) {
 			rep = rep === null || rep === undefined || rep === "" ? "repeat" : String(rep);
 			if (!["repeat", "repeat-x", "repeat-y", "no-repeat"].includes(rep)) throw dom("The provided type ('" + rep + "') is not a valid repetition.", "SyntaxError");
 			if (img instanceof HCE) return new CanvasPattern(secret, idOf(img), rep === "no-repeat" ? 0 : 1);
-			if (img && img.nodeType === 1 && img.localName === "img") return new CanvasPattern(secret, img, rep === "no-repeat" ? 0 : 1);
+			if (img && img.nodeType === 1 && img.localName === "img") return N.imageDrawable(img) ? new CanvasPattern(secret, img, rep === "no-repeat" ? 0 : 1) : null;
 			throw new TypeError("The provided value is not of type 'CanvasImageSource'.");
 		}
 		/* state */
@@ -3099,7 +3099,7 @@ if (HCP && N.canvas) {
 		drawImage(img, ...a) {
 			let src;
 			if (img instanceof HCE) src = idOf(img);
-			else if (img && img.nodeType === 1 && img.localName === "img") src = img;
+			else if (img && img.nodeType === 1 && img.localName === "img") { if (!N.imageDrawable(img)) return; src = img; }
 			else throw new TypeError("The provided value is not of type 'CanvasImageSource'.");
 			if (a.length !== 2 && a.length !== 4 && a.length !== 8) throw new TypeError("Failed to execute 'drawImage': " + (a.length + 1) + " arguments is not valid.");
 			CV(DRAWIMAGE, this._id, 0, src, a.length + 1, ...a.map(Number));
@@ -3417,4 +3417,98 @@ function frameRealm(el) {
 }
 function cloneIn(data) { try { return data === undefined ? undefined : JSON.parse(JSON.stringify(data)); } catch (e) { throw new DOMException("The message could not be cloned.", "DataCloneError"); } }
 
+/* ==== images: as scripts expect them (OSSys; native: paint/image_load.c, __ossys.image) ==== */
+/* An img element loads whether or not it is in the page: setting its src starts a fetch of the element's own
+ * (a record in the native side, freed with the node) unless the page has a box for it, and load and error come
+ * once for each source that settles, for the page's images too. complete, naturalWidth and the rest ask the
+ * native side, which knows the record's state or the box's object; a hidden or not yet laid out image that is
+ * asked about starts its own fetch. Nothing is made for an image no script touches. */
+{
+const HIP = protoOf("HTMLImageElement"), IM = N.image;
+if (HIP && IM) {
+	const INFO = 0, LOAD = 1, RESET = 2;
+	const absolute = (s) => { try { return new URL(s, document.baseURI).href; } catch (e) { return s; } };
+	/* [state, width, height]: -1 no source, 0 not loading (so it starts), 1 loading, 2 loaded, 3 broken */
+	const state = (img) => {
+		const s = img.getAttribute("src");
+		if (!s) return [-1, 0, 0];
+		let i = IM(INFO, img, s);
+		if (i[0] === 0) { IM(LOAD, img, s, absolute(s)); i = IM(INFO, img, s); }
+		return i;
+	};
+	N.imageDrawable = (img) => {
+		const i = state(img);
+		if (i[0] === 3) throw new DOMException("The HTMLImageElement provided is in the 'broken' state.", "InvalidStateError");
+		return i[0] === 2;
+	};
+	const reflect = (name, attr, dflt) => { if (!Object.getOwnPropertyDescriptor(HIP, name)) getter(HIP, name, function () { const v = this.getAttribute(attr || name); return v === null ? dflt : v; }, function (v) { this.setAttribute(attr || name, String(v)); }); };
+	/* (a new source: what was known is forgotten, and an image that is not in the page, or has no box yet, starts its own fetch) */
+	const sourceSet = (img) => {
+		const s = img.getAttribute("src");
+		IM(RESET, img, s);
+		if (s === "") setTimeout(() => { if (img.getAttribute("src") === "") img.dispatchEvent(new Event("error")); }, 0);
+		else if (!img.isConnected) IM(LOAD, img, s, absolute(s));
+		else setTimeout(() => { if (img.getAttribute("src") === s && IM(INFO, img, s)[0] === 0) IM(LOAD, img, s, absolute(s)); }, 0);
+	};
+	const setAttr = Object.getPrototypeOf(HIP).setAttribute;
+	def(HIP, "setAttribute", function setAttribute(n, v) { setAttr.call(this, n, v); if (String(n).toLowerCase() === "src") sourceSet(this); });
+	getter(HIP, "complete", function () { const i = state(this); return i[0] === -1 || i[0] >= 2; });
+	getter(HIP, "naturalWidth", function () { const i = state(this); return i[0] === 2 ? i[1] : 0; });
+	getter(HIP, "naturalHeight", function () { const i = state(this); return i[0] === 2 ? i[2] : 0; });
+	getter(HIP, "currentSrc", function () { return this.getAttribute("src") ? this.src : ""; });
+	for (const [n, k] of [["width", "offsetWidth"], ["height", "offsetHeight"]]) {
+		const d = Object.getOwnPropertyDescriptor(HIP, n);
+		if (d && d.get) getter(HIP, n, function () {
+			const a = d.get.call(this);
+			if (a > 0 && a < 0x7fffffff) return a;
+			const r = this.isConnected ? this[k] : 0;
+			if (r) return r;
+			const i = state(this);
+			return i[0] === 2 ? i[n === "width" ? 1 : 2] : 0;
+		}, d.set);
+	}
+	reflect("loading", "loading", "eager"); reflect("decoding", "decoding", "auto"); reflect("crossOrigin", "crossorigin", null); reflect("referrerPolicy", "referrerpolicy", "");
+	def(HIP, "decode", function decode() {
+		const img = this;
+		return new Promise((res, rej) => {
+			const fail = () => rej(new DOMException("The source image cannot be decoded.", "EncodingError"));
+			const i = state(img);
+			if (i[0] === 2) return res();
+			if (i[0] === -1 || i[0] === 3) return fail();
+			const off = () => { img.removeEventListener("load", ok); img.removeEventListener("error", bad); };
+			const ok = () => { off(); res(); }, bad = () => { off(); fail(); };
+			img.addEventListener("load", ok); img.addEventListener("error", bad);
+		});
+	});
+	if (G.Image) G.Image.prototype = HIP;
+	/* createImageBitmap: a canvas of its own holding a copy, which drawImage and createPattern take as they do a canvas. */
+	class ImageBitmap { static [Symbol.hasInstance](o) { return !!o && o._ib === true; } }
+	def(G, "ImageBitmap", ImageBitmap);
+	def(G, "createImageBitmap", function createImageBitmap(src, sx, sy, sw, sh) {
+		return new Promise((res, rej) => {
+			const bad = (m, n) => rej(new DOMException(m, n));
+			let w, h;
+			if (src instanceof G.HTMLImageElement) {
+				const i = state(src);
+				if (i[0] !== 2) return bad("The image source is not fully loaded.", "InvalidStateError");
+				w = i[1]; h = i[2];
+			} else if (src instanceof G.HTMLCanvasElement || (src && src._ib)) { w = src.width; h = src.height; }
+			else if (typeof G.ImageData === "function" && src instanceof G.ImageData) { w = src.width; h = src.height; }
+			else if (src instanceof G.Blob) return bad("Blobs are not decoded.", "InvalidStateError");
+			else return rej(new TypeError("The provided value is not of type 'ImageBitmapSource'."));
+			const crop = typeof sw === "number" && typeof sh === "number";
+			const cw = crop ? Math.abs(sw) : w, ch = crop ? Math.abs(sh) : h;
+			if (!(cw > 0 && ch > 0)) return bad("The crop rectangle has no area.", "IndexSizeError");
+			const c = document.createElement("canvas"), x = c.getContext("2d");
+			c.width = cw; c.height = ch;
+			if (src instanceof G.ImageData) x.putImageData(src, crop ? -sx : 0, crop ? -sy : 0);
+			else if (crop) x.drawImage(src, sx, sy, cw, ch, 0, 0, cw, ch);
+			else x.drawImage(src, 0, 0);
+			def(c, "_ib", true);
+			def(c, "close", function () { this.width = 0; this.height = 0; });
+			res(c);
+		});
+	});
+}
+}
 })();

@@ -6,6 +6,7 @@ document.addEventListener("DOMContentLoaded", function () { dclSeen = true; R("e
 window.addEventListener("load", function () { R("events.load", true); R("events.DOMContentLoaded-before-load", dclSeen); });
 </script></head>
 <body>
+<img id="pic" src="/img/00ff00.png" width="80" height="40" onload="window.picAttr = (window.picAttr || 0) + 1" onerror="window.picErr = 1">
 <div id="outer"><div id="inner"><button id="btn">Button</button><input id="field" value=""></div></div>
 <script>
 T("events.addEventListener", function () {
@@ -75,5 +76,13 @@ T("events.CustomEvent", function () {
   return d !== null && d.x === 1;
 });
 T("events.window-listener", function () { var n = 0; window.addEventListener("wtest", function () { n++; }); window.dispatchEvent(new Event("wtest")); return n === 1; });
+// (images: load once for an image in the page, told to the attribute and to a listener made after the parse)
+var picListener = 0;
+document.getElementById("pic").addEventListener("load", function () { picListener++; });
+setTimeout(function () {
+  var p = document.getElementById("pic");
+  T("events.img-load-once", function () { return (window.picAttr === 1 && picListener === 1 && !window.picErr) || window.picAttr + " " + picListener; });
+  T("events.img-complete-natural", function () { return (p.complete === true && p.naturalWidth === 80 && p.naturalHeight === 40 && p.currentSrc === p.src) || p.complete + " " + p.naturalWidth; });
+}, 2500);
 </script>
 </body></html>

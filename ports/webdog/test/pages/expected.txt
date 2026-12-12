@@ -81,6 +81,8 @@ events.input
 events.keydown
 events.CustomEvent
 events.window-listener
+events.img-load-once
+events.img-complete-natural
 timers.setTimeout
 timers.order
 timers.setTimeout-args
@@ -832,6 +834,18 @@ canvas.to-data-url
 canvas.resize-clears
 canvas.drawn-on-page
 canvas.redrawn-after-change
+canvas.image-detached-load
+canvas.image-detached-draw
+canvas.image-pattern
+canvas.image-bitmap
+canvas.image-incomplete
+canvas.image-error
+canvas.image-empty-src
+canvas.image-decode
+canvas.image-decode-fails
+canvas.image-svg
+canvas.image-hidden-starts
+canvas.image-hidden-load
 # Text (text.html; 12 Dec 2026): shaped by HarfBuzz (kerning, Arabic joined), the bidirectional algorithm (dir="rtl",
 # direction: rtl, right-to-left runs in a left-to-right line), a character the face lacks from another face.
 text.kern

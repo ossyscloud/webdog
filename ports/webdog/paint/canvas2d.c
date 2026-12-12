@@ -56,6 +56,9 @@
 #include "html/box.h"
 #include "html/private.h"
 #include "netsurf/canvas2d.h"
+#include "netsurf/types.h"
+#include "netsurf/image_load.h"
+#include "netsurf/paint_svg.h"
 
 /* (ossys_native.c) the element a script's object stands for, or NULL */
 struct dom_node *ossys_native_node_arg(duk_context *ctx, duk_idx_t idx);
@@ -634,12 +637,48 @@ static const plutovg_operator_t operators[] = {
 
 /* --- pictures ------------------------------------------------------------------ */
 
+/* An SVG content's picture: it is redrawn through a plotter that renders the
+ * document it is given into the surface in the context. */
+static nserror svg_to_surface(const struct redraw_context *ctx,
+		const struct plot_paint_op *op)
+{
+	plutovg_surface_t *s = ctx->priv;
+	if (op->kind == PLOT_PAINT_SVG)
+		paint_svg_render(op->u.svg.document, plutovg_surface_get_data(s),
+				plutovg_surface_get_width(s), plutovg_surface_get_height(s),
+				plutovg_surface_get_stride(s), op->u.svg.m);
+	return NSERROR_OK;
+}
+
+static plutovg_surface_t *content_svg(struct hlcache_handle *obj)
+{
+	static const struct plotter_table svg_plot = { .paint = svg_to_surface };
+	int w = content_get_width(obj), h = content_get_height(obj);
+	plutovg_surface_t *s;
+	struct redraw_context rc = { .plot = &svg_plot };
+	struct content_redraw_data data = { .width = 0, .scale = 1 };
+	struct rect clip;
+	if (w < 1 || h < 1 || w > 8192 || h > 8192 ||
+			(s = plutovg_surface_create(w, h)) == NULL)
+		return NULL;
+	memset(plutovg_surface_get_data(s), 0, (size_t) plutovg_surface_get_stride(s) * h);
+	rc.priv = s;
+	data.width = w; data.height = h;
+	clip.x0 = 0; clip.y0 = 0; clip.x1 = w; clip.y1 = h;
+	if (!content_redraw(obj, &data, &clip, &rc)) {
+		plutovg_surface_destroy(s);
+		return NULL;
+	}
+	return s;
+}
+
 /* A picture from an element: a canvas's surface (shared), or an image's
- * bitmap made into a surface. *own: the caller destroys it. */
+ * bitmap (or an SVG drawn) made into a surface, from the image's own content
+ * (an element a script loaded) or the page's. *own: the caller destroys it. */
 static plutovg_surface_t *picture(struct dom_node *node, bool *own)
 {
 	struct canvas2d *c = of_node(node);
-	struct box *box = NULL;
+	struct hlcache_handle *obj;
 	struct bitmap *bm;
 	plutovg_surface_t *s;
 	int w, h, stride;
@@ -647,12 +686,14 @@ static plutovg_surface_t *picture(struct dom_node *node, bool *own)
 	*own = false;
 	if (c != NULL)
 		return c->surface;
-	if (node == NULL || dom_node_get_user_data(node,
-			corestring_dom___ns_key_box_node_data, &box) != DOM_NO_ERR ||
-			box == NULL || box->object == NULL ||
-			content_get_type(box->object) != CONTENT_IMAGE ||
-			(bm = content_get_bitmap(box->object)) == NULL)
+	if (node == NULL || (obj = ossys_image_content(node)) == NULL ||
+			content_get_type(obj) != CONTENT_IMAGE)
 		return NULL;
+	if ((bm = content_get_bitmap(obj)) == NULL) {
+		if ((s = content_svg(obj)) != NULL)
+			*own = true;
+		return s;
+	}
 	w = guit->bitmap->get_width(bm);
 	h = guit->bitmap->get_height(bm);
 	stride = (int) guit->bitmap->get_rowstride(bm);

@@ -4,6 +4,7 @@
 <!-- The canvas element's 2D context: what a script draws is read back through getImageData (and the page's own
 pixels are judged by the runner for the box at 20, 20: 100 by 50 CSS pixels, a blue fill with a red square). -->
 <img id="im" src="/img/20c060.png" style="position:absolute; left:20px; top:200px">
+<img id="hid" src="/img/e04020.png" style="display:none">
 <canvas id="c" width="200" height="100" style="display:none"></canvas>
 <canvas id="vis" width="100" height="50" style="position:absolute; left:20px; top:20px"></canvas>
 <script>
@@ -87,6 +88,48 @@ T("canvas.text-ink", function () {
 T("canvas.measure-text", function () { var z = document.createElement("canvas").getContext("2d"); z.font = "20px sans-serif"; var a = z.measureText("iiii").width, b = z.measureText("WWWW").width; return (a > 0 && b > a * 1.5) || a + " " + b; });
 T("canvas.to-data-url", function () { var s = c.toDataURL(); return s.indexOf("data:image/png;base64,iVBOR") === 0 && c.toDataURL("image/jpeg").indexOf("data:image/jpeg;base64,") === 0 || s.slice(0, 40); });
 T("canvas.resize-clears", function () { var z = document.createElement("canvas"), k = z.getContext("2d"); k.fillRect(0, 0, 5, 5); z.width = 10; return k.getImageData(1, 1, 1, 1).data[3] === 0 && z.width === 10 && k.fillStyle === "#000000"; });
+// Images as scripts expect them: one that is not in the page loads, tells load or error, and is drawn.
+(function () {
+  var a = new Image();
+  a.onload = function () {
+    T("canvas.image-detached-load", function () { return (a.complete === true && a.naturalWidth === 80 && a.naturalHeight === 40 && a.width === 80 && a.currentSrc === a.src) || a.complete + " " + a.naturalWidth; });
+    var z = document.createElement("canvas").getContext("2d");
+    z.drawImage(a, 0, 0);
+    T("canvas.image-detached-draw", function () { return px(z, 10, 10) === "64,160,224,255" || px(z, 10, 10); });
+    T("canvas.image-pattern", function () { var p = z.createPattern(a, "repeat"), y = document.createElement("canvas").getContext("2d"); y.fillStyle = p; y.fillRect(0, 0, 100, 10); return px(y, 90, 5) === "64,160,224,255" || px(y, 90, 5); });
+    createImageBitmap(a).then(function (b) {
+      var y = document.createElement("canvas").getContext("2d"); y.drawImage(b, 5, 5);
+      R("canvas.image-bitmap", b.width === 80 && px(y, 10, 10) === "64,160,224,255", px(y, 10, 10));
+    }, function (e) { R("canvas.image-bitmap", false, "" + e); });
+  };
+  T("canvas.image-incomplete", function () { a.src = "/img/40a0e0.png"; return (a.complete === false && a.naturalWidth === 0) || a.complete + " " + a.naturalWidth; });
+  var m = new Image(), n = 0;
+  m.onerror = function () { n++; };
+  m.onload = function () { n += 10; };
+  m.src = "/img/missing.png";
+  setTimeout(function () { T("canvas.image-error", function () { return (n === 1 && m.complete === true && m.naturalWidth === 0) || n + " " + m.complete; }); }, 2000);
+  var e = new Image(), en = 0;
+  e.onerror = function () { en++; };
+  e.src = "";
+  setTimeout(function () { R("canvas.image-empty-src", en === 1, "" + en); }, 1000);
+  var d = new Image(); d.src = "/img/c04020.png";
+  d.decode().then(function () { R("canvas.image-decode", d.naturalWidth === 80 && d.complete, d.naturalWidth + ""); }, function (x) { R("canvas.image-decode", false, "" + x); });
+  var f = new Image(); f.src = "/img/missing2.png";
+  f.decode().then(function () { R("canvas.image-decode-fails", false, "resolved"); }, function (x) { R("canvas.image-decode-fails", x.name === "EncodingError", x.name); });
+  var s = new Image();
+  s.onload = function () {
+    var z = document.createElement("canvas").getContext("2d");
+    z.drawImage(s, 0, 0);
+    T("canvas.image-svg", function () { return (s.naturalWidth === 100 && px(z, 20, 20) === "48,128,224,255") || s.naturalWidth + " " + px(z, 20, 20); });
+  };
+  s.src = "/svgref.svg";
+  var h = document.getElementById("hid"), hn = 0;
+  h.onload = function () { hn++; };
+  window.addEventListener("load", function () { setTimeout(function () {
+    T("canvas.image-hidden-starts", function () { return h.complete === false || "complete too early"; });
+    setTimeout(function () { T("canvas.image-hidden-load", function () { return (hn === 1 && h.complete && h.naturalWidth === 80) || hn + " " + h.naturalWidth; }); }, 1500);
+  }, 100); });
+})();
 // (the canvas on the page, laid out at 20, 20: blue with a red square, judged by the runner)
 var v = document.getElementById("vis").getContext("2d");
 v.fillStyle = "#2040e0"; v.fillRect(0, 0, 100, 50); v.fillStyle = "#e02020"; v.fillRect(10, 10, 20, 20);

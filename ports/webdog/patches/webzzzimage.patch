@@ -1,0 +1,35 @@
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -46,6 +46,7 @@
+ #include "html/box.h"
+ #include "html/box_inspect.h"
+ #include "html/object.h"
++#include "netsurf/image_load.h"
+ 
+ /* break reference loop */
+ static void html_object_refresh(void *p);
+@@ -187,6 +188,12 @@
+ 
+ 	box = o->box;
+ 
++	/* (OSSys: an img element hears load or error once its object has
++	 * settled, whoever asks; image_load.c) */
++	if ((event->type == CONTENT_MSG_DONE || event->type == CONTENT_MSG_ERROR) &&
++			!o->background && !o->mask && box != NULL)
++		ossys_image_settled(c, box, object, event->type == CONTENT_MSG_DONE);
++
+ 	switch (event->type) {
+ 	case CONTENT_MSG_LOADING:
+ 		if (c->base.status != CONTENT_STATUS_LOADING && c->bw != NULL)
+--- a/content/handlers/javascript/duktape/Makefile
++++ b/content/handlers/javascript/duktape/Makefile
+@@ -73,6 +73,9 @@
+ 
+ # (OSSys: the canvas element's 2D context, paint/canvas2d.c and canvas_text.c)
+ S_JAVASCRIPT += duktape/canvas2d.c duktape/canvas_text.c
++
++# (OSSys: images as scripts expect them, paint/image_load.c)
++S_JAVASCRIPT += duktape/image_load.c
+ else
+ S_JAVASCRIPT += content.c duktape/dukky.c duktape/duktape.c
+ 
