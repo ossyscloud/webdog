@@ -148,6 +148,11 @@ static struct page *page_of(duk_context *ctx)
 	return NULL;
 }
 
+/* (curl.c: the length of the body of the fetch about to start, when it is bytes; -1 when it is a string.) */
+extern size_t ossys_post_len;
+
+#include "blobs.c"
+
 /* The document's URL. */
 static nsurl *doc_url(struct page *p)
 {
@@ -160,6 +165,13 @@ static char *origin_of(nsurl *u)
 {
 	char *s = NULL;
 	size_t l = 0;
+	/* (An object URL's origin is the one it names: blob:<origin>/<id>.) */
+	if (u != NULL && strncmp(nsurl_access(u), "blob:", 5) == 0) {
+		nsurl *inner = NULL;
+		char *o = NULL;
+		if (nsurl_create(nsurl_access(u) + 5, &inner) == NSERROR_OK) { o = origin_of(inner); nsurl_unref(inner); }
+		return o;
+	}
 	if (u == NULL || nsurl_get(u, NSURL_SCHEME | NSURL_HOST | NSURL_PORT, &s, &l) != NSERROR_OK) return NULL;
 	/* (nsurl_get leaves a "/" after the host: not part of an origin.) */
 	while (l > 0 && s[l - 1] == '/') s[--l] = 0;
@@ -275,6 +287,8 @@ struct request {
 	nsurl *url;
 	char *method;
 	char *body;
+	size_t blen; /* the body's length, when it is bytes (an ArrayBuffer) and not text */
+	bool binary;
 	char **headers;
 	char *origin; /* the document's, when the request is to another */
 	char *head; /* the headers received, a line each */
@@ -455,6 +469,7 @@ static void request_callback(const fetch_msg *msg, void *pw)
 		    ((code == 301 || code == 302) && strcmp(r->method, "POST") == 0)) {
 			free(r->body);
 			r->body = NULL;
+			r->binary = false;
 			free(r->method);
 			r->method = strdup("GET");
 		}
@@ -520,7 +535,10 @@ static nserror request_start(struct request *r)
 		h[k++] = method_line;
 	}
 	h[k] = NULL;
+	/* (A body of bytes: curl.c is told its length, since it may hold zeros.) */
+	ossys_post_len = r->binary && body == r->body ? r->blen : (size_t)-1;
 	nserror e = fetch_start(r->url, ref, request_callback, r, false, body, NULL, r->origin == NULL, false, h, &r->f);
+	ossys_post_len = (size_t)-1;
 	free(asked);
 	free(h);
 	return e;
@@ -691,7 +709,23 @@ static duk_ret_t n_fetch(duk_context *ctx)
 	r->id = ++p->next_id;
 	r->url = url;
 	r->method = strdup(method);
-	if (!duk_is_null(ctx, 3) && !duk_is_undefined(ctx, 3) && has_body(method)) r->body = strdup(duk_safe_to_string(ctx, 3));
+	if (!duk_is_null(ctx, 3) && !duk_is_undefined(ctx, 3) && has_body(method)) {
+		/* (An ArrayBuffer is bytes, kept with its length; anything else is text.) */
+		JSContext *qc = duk_quickjs_context(ctx);
+		JSValue bv = duk_quickjs_value(ctx, 3);
+		size_t bl = 0;
+		uint8_t *bp = JS_IsObject(bv) ? JS_GetArrayBuffer(qc, &bl, bv) : NULL;
+		if (bp != NULL) {
+			r->body = malloc(bl + 1);
+			memcpy(r->body, bp, bl);
+			r->body[bl] = 0;
+			r->blen = bl;
+			r->binary = true;
+		} else {
+			if (JS_IsObject(bv)) JS_FreeValue(qc, JS_GetException(qc));
+			r->body = strdup(duk_safe_to_string(ctx, 3));
+		}
+	}
 	duk_size_t nh = duk_get_length(ctx, 2);
 	r->headers = calloc(nh + 1, sizeof(char *));
 	bool simple = strcmp(method, "GET") == 0 || strcmp(method, "HEAD") == 0 || strcmp(method, "POST") == 0;
@@ -801,6 +835,21 @@ static duk_ret_t n_history_go(duk_context *ctx)
 	if (p == NULL || p->win == NULL) return 0;
 	if (n < 0 && browser_window_history_back_available(p->win)) browser_window_history_back(p->win, false);
 	else if (n > 0 && browser_window_history_forward_available(p->win)) browser_window_history_forward(p->win, false);
+	return 0;
+}
+
+/* download(url, name): a link with the download attribute is followed (script clicked it): the page's file is
+ * saved, not shown, under the name given if the address is of an object URL. */
+static duk_ret_t n_download(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	if (p == NULL || p->win == NULL) return 0;
+	nsurl *base = p->htmlc != NULL && p->htmlc->base_url != NULL ? p->htmlc->base_url : doc_url(p), *url = NULL;
+	if (base == NULL || nsurl_join(base, duk_safe_to_string(ctx, 0), &url) != NSERROR_OK) return 0;
+	const char *name = duk_safe_to_string(ctx, 1);
+	if (name[0] != 0) ossys_blob_download_name(nsurl_access(url), name);
+	browser_window_navigate(p->win, url, doc_url(p), BW_NAVIGATE_DOWNLOAD, NULL, NULL, NULL);
+	nsurl_unref(url);
 	return 0;
 }
 
@@ -3274,7 +3323,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 	static const struct { const char *name; duk_c_function fn; int nargs; } fns[] = {
 		{ "storageGet", n_storage_get, 2 }, { "storageSet", n_storage_set, 3 },
 		{ "storageRemove", n_storage_remove, 2 }, { "storageClear", n_storage_clear, 1 },
-		{ "storageKeys", n_storage_keys, 1 }, { "fetch", n_fetch, 5 }, { "abort", n_abort, 1 },
+		{ "storageKeys", n_storage_keys, 1 }, { "fetch", n_fetch, 5 }, { "blobs", n_blobs, 3 }, { "download", n_download, 2 }, { "abort", n_abort, 1 },
 		{ "setLocation", n_set_location, 1 }, { "historyGo", n_history_go, 1 },
 		{ "decode", n_decode, 1 }, { "encode", n_encode, 1 }, { "now", n_now, 0 },
 		{ "random", n_random, 1 }, { "currentScript", n_current_script, 0 },
@@ -3322,6 +3371,7 @@ void ossys_native_close(duk_context *ctx)
 		request_free(r);
 	}
 	modules_close(p);
+	blobs_close(p);
 	workers_close(p);	/* (OSSys workers) */
 	p->win = NULL;
 	p->htmlc = NULL;

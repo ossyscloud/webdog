@@ -1,0 +1,74 @@
+--- a/content/handlers/html/interaction.c	2026-12-12 16:49:36.898526395 +0000
++++ b/content/handlers/html/interaction.c	2026-12-12 16:49:36.899538140 +0000
+@@ -1091,6 +1091,46 @@
+ }
+ 
+ 
++/* (blobs.c, in ossys_native.c: what a blob: URL is saved as.) */
++void ossys_blob_download_name(const char *url, const char *name);
++
++/**
++ * OSSys: the file name an <a download> gives, malloc'd (an empty attribute: the empty string), or NULL
++ * when the link is not one; found from the box's element or the anchor above it.
++ */
++static char *link_download_name(const struct box *box)
++{
++	dom_node *n = box != NULL ? box->node : NULL;
++	char *name = NULL;
++	if (n == NULL) return NULL;
++	dom_node_ref(n);
++	for (int depth = 0; n != NULL && depth < 12; depth++) {
++		dom_node_type type;
++		dom_node *parent = NULL;
++		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR && type == DOM_ELEMENT_NODE) {
++			dom_string *tag = NULL, *a = NULL, *v = NULL;
++			bool is_a = false;
++			if (dom_node_get_node_name(n, &tag) == DOM_NO_ERR && tag != NULL) {
++				is_a = strcasecmp(dom_string_data(tag), "a") == 0;
++				dom_string_unref(tag);
++			}
++			if (is_a && dom_string_create((const uint8_t *)"download", 8, &a) == DOM_NO_ERR) {
++				if (dom_element_get_attribute(n, a, &v) == DOM_NO_ERR && v != NULL) {
++					name = strndup(dom_string_data(v), dom_string_byte_length(v));
++					dom_string_unref(v);
++				}
++				dom_string_unref(a);
++				break;
++			}
++		}
++		dom_node_get_parent_node(n, &parent);
++		dom_node_unref(n);
++		n = parent;
++	}
++	if (n != NULL) dom_node_unref(n);
++	return name;
++}
++
+ /**
+  * process mouse activity on a link
+  */
+@@ -1430,7 +1470,15 @@
+ 				  mas.gadget.control);
+ 		break;
+ 
+-	case ACTION_GO:
++	case ACTION_GO: {
++		/* (OSSys: a link with the download attribute is saved, not shown, under that name for a blob: URL.) */
++		char *dl = link_download_name(mas.link.box);
++		if (dl != NULL) {
++			if (dl[0] != 0) ossys_blob_download_name(nsurl_access(mas.link.url), dl);
++			free(dl);
++			res = browser_window_navigate(bw, mas.link.url, content_get_url(c), BW_NAVIGATE_DOWNLOAD, NULL, NULL, NULL);
++			break;
++		}
+ 		res = browser_window_navigate(
+ 				browser_window_find_target(bw,
+ 							   mas.link.target,
+@@ -1442,6 +1490,7 @@
+ 				NULL,
+ 				NULL);
+ 		break;
++	}
+ 
+ 	case ACTION_JS:
+ 		path = nsurl_get_component(mas.link.url, NSURL_PATH);

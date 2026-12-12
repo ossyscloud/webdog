@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html><head><title>Network</title><script src="check.js"></script></head>
-<body><h1>XMLHttpRequest and fetch</h1>
+<body><h1>XMLHttpRequest and fetch</h1><p id="bs">style target</p>
 <script>
 T("xhr.exists", function () { return typeof XMLHttpRequest === "function"; });
 try {
@@ -58,5 +58,98 @@ if (typeof ReadableStream === "function") {
     return new Response(r.body).json();
   }).then(function (v) { R("stream.response-body", v.n === 3, JSON.stringify(v)); }, function (e) { R("stream.response-body", false, "threw " + e); });
 } else R("stream.read-decode", false, "no ReadableStream");
+
+// Bytes: Blob and File on bytes, fetch and XMLHttpRequest of a picture and a POST of every byte value, FormData
+// with a file, FileReader, object URLs.
+(function () {
+  var all = new Uint8Array(512);
+  for (var i = 0; i < 512; i++) all[i] = i & 255;
+  var sum = function (u) { var s = 0; for (var i = 0; i < u.length; i++) s = (s * 31 + u[i]) % 1000003; return s + ":" + u.length; };
+  var want = sum(all);
+  T("blob.basic", function () {
+    var b = new Blob(["h\u00e9", all.subarray(0, 4), new Blob(["!"])], { type: "Text/X-Test" });
+    var s = b.slice(1, -1, "x/y");
+    return (b.size === 8 && b.type === "text/x-test" && s.size === 6 && s.type === "x/y" && new File([b], "f.txt").name === "f.txt" && b.stream instanceof Function) || b.size + " " + b.type + " " + s.size;
+  });
+  new Blob(["h\u00e9", all.subarray(0, 4), "!"]).arrayBuffer().then(function (a) {
+    var u = new Uint8Array(a);
+    R("blob.bytes", u.length === 8 && u[1] === 195 && u[2] === 169 && u[3] === 0 && u[6] === 3, Array.prototype.join.call(u));
+  });
+  new Blob(["a\u00e9\u20ac"]).text().then(function (t) { R("blob.text", t === "a\u00e9\u20ac", t); });
+  var fr = new FileReader(), log = [];
+  ["loadstart", "progress", "load", "loadend"].forEach(function (n) { fr.addEventListener(n, function () { log.push(n); }); });
+  fr.onload = function () {
+    var d = fr.result, at = d.indexOf(",");
+    var bin = atob(d.slice(at + 1));
+    R("blob.filereader", d.slice(0, at) === "data:application/octet-stream;base64" && bin.length === 512 && bin.charCodeAt(255) === 255 && bin.charCodeAt(256) === 0, d.slice(0, 40));
+    setTimeout(function () { R("blob.filereader-events", log.join() === "loadstart,progress,load,loadend", log.join()); }, 50);
+  };
+  fr.readAsDataURL(new Blob([all]));
+  var f2 = new FileReader();
+  f2.onload = function () { R("blob.filereader-binary", f2.result.length === 512 && f2.result.charCodeAt(200) === 200, f2.result.length + ""); };
+  f2.readAsBinaryString(new Blob([all]));
+  if (typeof fetch !== "function") return;
+  fetch("/img/2080f0.png").then(function (r) { return r.arrayBuffer(); }).then(function (a) {
+    var u = new Uint8Array(a), x = new XMLHttpRequest();
+    x.open("GET", "/img/2080f0.png"); x.responseType = "arraybuffer";
+    x.onload = function () {
+      var v = new Uint8Array(x.response);
+      R("blob.fetch-binary", u[0] === 137 && u[1] === 80 && u[u.length - 1] === 130 && u.length > 60 && sum(u) === sum(v), sum(u) + " " + sum(v));
+    };
+    x.send();
+  }, function (e) { R("blob.fetch-binary", false, "threw " + e); });
+  fetch("/img/2080f0.png").then(function (r) { return r.blob(); }).then(function (b) { R("blob.response-blob", b.type === "image/png" && b.size > 60, b.type + " " + b.size); });
+  var xb = new XMLHttpRequest();
+  xb.open("GET", "/img/2080f0.png"); xb.responseType = "blob";
+  xb.onload = function () { R("blob.xhr-blob", xb.response instanceof Blob && xb.response.type === "image/png" && xb.response.size > 60, String(xb.response && xb.response.size)); };
+  xb.send();
+  fetch("/echo", { method: "POST", body: all }).then(function (r) { return r.arrayBuffer(); }).then(function (a) {
+    R("blob.post-bytes", sum(new Uint8Array(a)) === want, sum(new Uint8Array(a)) + " " + want);
+  }, function (e) { R("blob.post-bytes", false, "threw " + e); });
+  fetch("/echo", { method: "POST", body: new Blob([all.buffer], { type: "application/x-test" }) }).then(function (r) { return r.bytes().then(function (u) {
+    R("blob.post-blob", sum(u) === want && r.headers.get("content-type") === "application/x-test", sum(u) + " " + r.headers.get("content-type"));
+  }); }, function (e) { R("blob.post-blob", false, "threw " + e); });
+  var xp = new XMLHttpRequest();
+  xp.open("POST", "/echo"); xp.responseType = "arraybuffer";
+  xp.onload = function () { R("blob.xhr-post-bytes", sum(new Uint8Array(xp.response)) === want, sum(new Uint8Array(xp.response))); };
+  xp.send(all.buffer);
+  var fd = new FormData();
+  fd.append("name", "caf\u00e9");
+  fd.append("file", new Blob([all], { type: "application/x-test" }), "a.bin");
+  fetch("/echo", { method: "POST", body: fd }).then(function (r) {
+    var type = r.headers.get("content-type");
+    return r.formData().then(function (g) {
+      var file = g.get("file");
+      return file.arrayBuffer().then(function (a) {
+        R("blob.formdata", /^multipart\/form-data; boundary=/.test(type) && g.get("name") === "caf\u00e9" && file instanceof File && file.name === "a.bin" &&
+          file.type === "application/x-test" && sum(new Uint8Array(a)) === want, type + " " + file.name + " " + sum(new Uint8Array(a)));
+      });
+    });
+  }).catch(function (e) { R("blob.formdata", false, "threw " + e); });
+  // An object URL for what NetSurf fetches: a picture in the page, a style sheet, a frame.
+  fetch("/img/2080f0.png").then(function (r) { return r.blob(); }).then(function (b) {
+    var im = document.createElement("img"), u = URL.createObjectURL(b);
+    im.onload = function () { R("blob.object-url-img", im.naturalWidth === 80, im.naturalWidth + ""); };
+    im.onerror = function () { R("blob.object-url-img", false, "error"); };
+    im.src = u; document.body.appendChild(im);
+  });
+  var cu = URL.createObjectURL(new Blob(["#bs { color: rgb(1, 2, 3); }"], { type: "text/css" })), lk = document.createElement("link");
+  lk.rel = "stylesheet"; lk.href = cu;
+  lk.onload = function () { setTimeout(function () { R("blob.object-url-css", getComputedStyle(document.getElementById("bs")).color === "rgb(1, 2, 3)", "[" + getComputedStyle(document.getElementById("bs")).color + "] " + document.styleSheets.length); }, 200); };
+  lk.onerror = function () { R("blob.object-url-css", false, "error"); };
+  document.head.appendChild(lk);
+  var fu = URL.createObjectURL(new Blob(["<p id=q>from a blob</p>"], { type: "text/html" })), fr2 = document.createElement("iframe");
+  fr2.onload = function () { setTimeout(function () { var d = fr2.contentDocument; R("blob.object-url-frame", !!d && !!d.getElementById("q") && d.getElementById("q").textContent === "from a blob", d && d.body && d.body.innerHTML + " " + (d && d.location && d.location.href)); }, 200); };
+  fr2.src = fu; document.body.appendChild(fr2);
+  var url = URL.createObjectURL(new Blob([all], { type: "application/x-test" }));
+  fetch(url).then(function (r) { return r.arrayBuffer().then(function (a) {
+    R("blob.object-url-fetch", /^blob:/.test(url) && r.headers.get("content-type") === "application/x-test" && sum(new Uint8Array(a)) === want, url);
+    URL.revokeObjectURL(url);
+    return fetch(url).then(function () { R("blob.object-url-revoked", false, "fetched"); }, function () { R("blob.object-url-revoked", true); });
+  }); }, function (e) { R("blob.object-url-fetch", false, "threw " + e); });
+  // A link with the download attribute, clicked by script, saves the Blob (run.ts looks for the file).
+  var da = document.createElement("a"); da.href = URL.createObjectURL(new Blob(["downloaded bytes\u0000\u0001"], { type: "application/x-test" })); da.download = "blobdl.bin"; document.body.appendChild(da);
+  setTimeout(function () { da.click(); }, 500);
+})();
 </script>
 </body></html>

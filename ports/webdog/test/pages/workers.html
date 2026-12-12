@@ -26,6 +26,7 @@ R("workers.transfer-detached", buf.byteLength === 0, String(buf.byteLength));
 w.postMessage({ cmd: "back" });
 w.postMessage({ cmd: "fetch" });
 w.postMessage({ cmd: "xhr" });
+w.postMessage({ cmd: "blob", blob: new Blob([new Uint8Array([0, 1, 2, 255, 254])], { type: "application/x-test" }) });
 w.onmessage = function (e) {
   var d = e.data;
   if (d.kind === "echo") {
@@ -42,6 +43,8 @@ w.onmessage = function (e) {
   else if (d.kind === "back") R("workers.transfer-back", d.buf instanceof ArrayBuffer && d.buf.byteLength === 8 && new Uint8Array(d.buf)[0] === 9);
   else if (d.kind === "back-detached") R("workers.transfer-back-detached", d.len === 0, String(d.len));
   else if (d.kind === "fetch") R("workers.fetch", d.ok, String(d.why));
+  else if (d.kind === "blob") d.blob.arrayBuffer().then(function (a) { R("workers.blob-bytes", d.blob instanceof Blob && d.blob.type === "application/x-test" && Array.prototype.join.call(new Uint8Array(a)) === "254,255,2,1,0" && d.size === 5, Array.prototype.join.call(new Uint8Array(a))); });
+  else if (d.kind === "blob-post") R("workers.blob-post", d.ok, String(d.why));
   else if (d.kind === "xhr") { R("workers.xhr-sync", d.ok, String(d.why)); w.postMessage({ cmd: "throw" }); }
 };
 w.onerror = function (e) {

@@ -2348,10 +2348,11 @@ function headersFrom(text) {
 class Body {
 	_take() { if (this.bodyUsed) return Promise.reject(new TypeError("body used already")); def(this, "bodyUsed", true); return Promise.resolve(this._body); }
 	arrayBuffer() { return this._take().then(bodyBytes); }
+	bytes() { return this.arrayBuffer().then((b) => new Uint8Array(b)); }
 	text() { return this._take().then((b) => (typeof b === "string" ? b : b === null || b === undefined ? "" : typeof b === "object" ? bodyBytes(b).then((x) => N.decode(x)) : String(b))); }
 	json() { return this.text().then((t) => JSON.parse(t)); }
-	blob() { return this.arrayBuffer().then((b) => new Blob([b], { type: this.headers.get("content-type") || "" })); }
-	formData() { return this.text().then((t) => { const f = new FormData(); new URLSearchParams(t).forEach((v, k) => f.append(k, v)); return f; }); }
+	blob() { return this.arrayBuffer().then((b) => blobOf(new Uint8Array(b), (this.headers.get("content-type") || "").toLowerCase(), Blob)); }
+	formData() { return this.arrayBuffer().then((b) => formFrom(b, this.headers.get("content-type"))); }
 	/* (A stream of the body's bytes, made when first asked for; reading it uses the body.) */
 	get body() {
 		if (this._body === null || this._body === undefined) return null;
@@ -2400,36 +2401,16 @@ class Request extends Body {
 	}
 	clone() { return new Request(this); }
 }
-class Blob {
-	constructor(parts, o) {
-		const strs = (parts || []).map((p) => (p instanceof ArrayBuffer ? N.decode(p) : ArrayBuffer.isView(p) ? N.decode(p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength)) : p instanceof Blob ? p._s : String(p)));
-		def(this, "_s", strs.join(""));
-		this.type = (o && o.type) || "";
+/* Blob, File, FileReader, FormData and bodies as bytes: binary.js, which build.sh puts here (worker.js has it too). */
+const ENC = (s) => N.encode(s), DEC = (b) => N.decode(b);
+const formFill = (fd, form) => {
+	if (!form.querySelectorAll) return;
+	for (const e of form.querySelectorAll("input[name], select[name], textarea[name]")) {
+		if ((e.type === "checkbox" || e.type === "radio") && !e.checked) continue;
+		fd._p.push([e.getAttribute("name"), e.value]);
 	}
-	get size() { return N.encode(this._s).byteLength; }
-	text() { return Promise.resolve(this._s); }
-	arrayBuffer() { return Promise.resolve(N.encode(this._s)); }
-	slice(a, b, t) { return new Blob([this._s.slice(a, b)], { type: t }); }
-	stream() { const s = this._s; return new ReadableStream({ start(c) { if (s) c.enqueue(new Uint8Array(N.encode(s))); c.close(); } }); }
-}
-class FormData {
-	constructor(form) {
-		def(this, "_p", []);
-		if (form && form.querySelectorAll) for (const e of form.querySelectorAll("input[name], select[name], textarea[name]")) {
-			if ((e.type === "checkbox" || e.type === "radio") && !e.checked) continue;
-			this._p.push([e.getAttribute("name"), e.value]);
-		}
-	}
-	append(k, v) { this._p.push([String(k), v instanceof Blob ? v : String(v)]); }
-	set(k, v) { this.delete(k); this.append(k, v); }
-	get(k) { const x = this._p.find((p) => p[0] === k); return x ? x[1] : null; }
-	getAll(k) { return this._p.filter((p) => p[0] === k).map((p) => p[1]); }
-	has(k) { return this._p.some((p) => p[0] === k); }
-	delete(k) { def(this, "_p", this._p.filter((p) => p[0] !== k)); }
-	forEach(fn, t) { for (const [k, v] of this._p) fn.call(t, v, k, this); }
-	entries() { return this._p[Symbol.iterator](); }
-	[Symbol.iterator]() { return this.entries(); }
-}
+};
+//@include binary.js
 /* Streams: ReadableStream (a default controller and reader; a byte source is read as one), WritableStream
  * and TransformStream, as pages built on them use them (React's server component payloads, a response's
  * body). Queues are in memory; backpressure is the readable side's desiredSize alone. */
@@ -2641,6 +2622,8 @@ function bodyBytes(b) {
 	if (b instanceof ArrayBuffer) return Promise.resolve(b);
 	if (ArrayBuffer.isView(b)) return Promise.resolve(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
 	if (b instanceof Blob) return b.arrayBuffer();
+	if (b instanceof FormData) return Promise.resolve(multipart(b)[0]);
+	if (b instanceof URLSearchParams) return Promise.resolve(N.encode(b.toString()));
 	if (b instanceof ReadableStream) {
 		const reader = b.getReader(), parts = [];
 		const step = () => reader.read().then(({ value, done }) => {
@@ -2660,30 +2643,19 @@ function bodyBytes(b) {
 def(G, "Headers", Headers);
 def(G, "Response", Response);
 def(G, "Request", Request);
-def(G, "Blob", Blob);
-def(G, "File", class File extends Blob { constructor(parts, name, o) { super(parts, o); this.name = name; this.lastModified = Date.now(); } });
-def(G, "FormData", FormData);
-def(G, "FileReader", class FileReader extends Target {
-	readAsText(b) { b.text().then((t) => { this.result = t; this.readyState = 2; this.dispatchEvent(simpleEvent("load")); this.dispatchEvent(simpleEvent("loadend")); }); }
-	readAsDataURL(b) { b.text().then((t) => { this.result = `data:${b.type || "application/octet-stream"};base64,${btoa(unescape(encodeURIComponent(t)))}`; this.readyState = 2; this.dispatchEvent(simpleEvent("load")); this.dispatchEvent(simpleEvent("loadend")); }); }
-	readAsArrayBuffer(b) { b.arrayBuffer().then((t) => { this.result = t; this.readyState = 2; this.dispatchEvent(simpleEvent("load")); this.dispatchEvent(simpleEvent("loadend")); }); }
-});
-
-/* A body as text for the native request (null: none), and its type if it implies one. */
-function bodyOf(b) {
-	if (b === undefined || b === null) return [null, null];
-	if (b instanceof URLSearchParams) return [b.toString(), "application/x-www-form-urlencoded;charset=UTF-8"];
-	if (b instanceof FormData) { const u = new URLSearchParams(); b.forEach((v, k) => u.append(k, String(v))); return [u.toString(), "application/x-www-form-urlencoded;charset=UTF-8"]; }
-	if (b instanceof Blob) return [b._s, b.type || null];
-	if (b instanceof ArrayBuffer) return [N.decode(b), null];
-	if (ArrayBuffer.isView(b)) return [N.decode(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)), null];
-	return [String(b), "text/plain;charset=UTF-8"];
-}
 function request(method, url, headers, body, done) {
+	if (/^blob:/i.test(url)) {
+		/* (An object URL of this page: answered from its registry, a turn later.) */
+		const b = blobURLs.get(url);
+		setTimeout(() => (b && method === "GET" ? done(200, `content-type: ${b.type || "application/octet-stream"}\ncontent-length: ${b.size}\n`, exact(b._b), url, null) : done(0, "", null, url, b ? "an object URL is read with GET" : "no such object URL")), 0);
+		return 0;
+	}
 	const lines = [];
 	headers.forEach((v, k) => lines.push(`${k}: ${v}`));
 	return N.fetch(method, url, lines, body, done);
 }
+/* (The page's object URLs and the Blobs they name: known until revoked or the page goes; see "(OSSys) workers".) */
+const blobURLs = new Map();
 
 def(G, "fetch", function fetch(input, init) {
 	return new Promise((resolve, reject) => {
@@ -2738,14 +2710,16 @@ class XMLHttpRequest extends Target {
 				r.head = head;
 				this.status = status; this.statusText = status === 200 ? "OK" : ""; this.responseURL = url;
 				this.readyState = 2; this._fire("readystatechange");
-				const text = N.decode(buf);
 				this.readyState = 3; this._fire("readystatechange");
-				if (this.responseType === "" || this.responseType === "text") { this.responseText = text; this.response = text; }
-				else if (this.responseType === "json") { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } }
-				else if (this.responseType === "arraybuffer") this.response = buf;
-				else if (this.responseType === "blob") this.response = new Blob([buf]);
-				else if (this.responseType === "document") { this.response = this.responseXML = new DOMParser().parseFromString(text, "text/html"); }
-				else this.response = text;
+				/* (The bytes are decoded as text only for a response that is read as text.) */
+				if (this.responseType === "arraybuffer") this.response = buf;
+				else if (this.responseType === "blob") this.response = blobOf(new Uint8Array(buf), (headersFrom(head).get("content-type") || "").toLowerCase(), Blob);
+				else {
+					const text = N.decode(buf);
+					if (this.responseType === "json") { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } }
+					else if (this.responseType === "document") { this.response = this.responseXML = new DOMParser().parseFromString(text, "text/html"); }
+					else { this.responseText = text; this.response = text; }
+				}
 				this.readyState = 4; this._fire("readystatechange");
 				this._fire("load", { loaded: buf.byteLength, total: buf.byteLength, lengthComputable: true });
 				this._fire("loadend");
@@ -2767,15 +2741,17 @@ def(G, "XMLHttpRequest", XMLHttpRequest);
 def(G, "WebSocket", class WebSocket extends Target { constructor(url) { super(); this.url = url; this.readyState = 3; setTimeout(() => { this.dispatchEvent(simpleEvent("error")); this.dispatchEvent(simpleEvent("close", { code: 1006, reason: "", wasClean: false })); }, 0); } send() { } close() { } });
 /* ---- (OSSys) workers: dedicated workers, each a runtime on a thread of its own (worker.c, worker.js) ---- */
 {
-/* Object URLs for Blobs (a worker's script among them), known until revoked or the page goes. */
-const blobURLs = new Map();
+/* Object URLs for Blobs, known until revoked or the page goes: the page's own requests read them from the registry
+ * (blobURLs, above), and NetSurf's fetchers (images, styles, scripts, frames, links) from a copy of the bytes
+ * the native side keeps (blobs.c). */
 URL.createObjectURL = function createObjectURL(b) {
-	if (!(b instanceof Blob)) throw new TypeError("createObjectURL: a Blob is required");
+	if (!(b instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
 	const u = `blob:${G.location.origin}/${G.crypto.randomUUID()}`;
 	blobURLs.set(u, b);
+	N.blobs(u, b._b, b._t || "application/octet-stream");
 	return u;
 };
-URL.revokeObjectURL = function revokeObjectURL(u) { blobURLs.delete(String(u)); };
+URL.revokeObjectURL = function revokeObjectURL(u) { u = String(u); if (blobURLs.delete(u)) N.blobs(u, null); };
 /* A data: URL's type and bytes, or null. */
 function dataOf(u) {
 	const i = u.indexOf(",");
@@ -2833,7 +2809,7 @@ function prep(v) {
 		const kind = specialKind(x);
 		if (kind) {
 			r = {}; memo.set(x, r);
-			specials.push([r, kind, kind === "Error" ? { name: String(x.name), message: String(x.message), stack: String(x.stack || "") } : { s: x._s, type: x.type, name: x.name, lastModified: x.lastModified }]);
+			specials.push([r, kind, kind === "Error" ? { name: String(x.name), message: String(x.message), stack: String(x.stack || "") } : { b: exact(x._b), type: x.type, name: x.name, lastModified: x.lastModified }]);
 			return r;
 		}
 		if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer || x instanceof SharedArrayBuffer || x instanceof Date || x instanceof RegExp) return x;
@@ -2856,9 +2832,9 @@ function unprep(v, env) {
 			def(o, "stack", d.stack);
 		} else {
 			Object.setPrototypeOf(o, (kind === "File" ? G.File : Blob).prototype);
-			def(o, "_s", d.s);
-			o.type = d.type;
-			if (kind === "File") { o.name = d.name; o.lastModified = d.lastModified; }
+			def(o, "_b", new Uint8Array(d.b));
+			def(o, "_t", d.type);
+			if (kind === "File") { def(o, "_n", d.name); def(o, "_m", d.lastModified); }
 		}
 	}
 	return v[0];
@@ -2890,7 +2866,7 @@ class Worker extends Target {
 		try { href = new URL(String(url), document.baseURI).href; } catch (e) { throw new DOMException(`Failed to construct 'Worker': the script URL '${url}' is invalid.`, "SyntaxError"); }
 		let src = null;
 		/* (An object URL is read now, as browsers do: it is often revoked as soon as the worker is made.) */
-		if (/^blob:/i.test(href)) { const b = blobURLs.get(href); if (b) src = b._s; }
+		if (/^blob:/i.test(href)) { const b = blobURLs.get(href); if (b) src = DEC(exact(b._b)); }
 		else if (/^data:/i.test(href)) { const d = dataOf(href); if (d) src = N.decode(d.bytes); }
 		else if (new URL(href).origin !== G.location.origin) throw new DOMException(`Failed to construct 'Worker': Script at '${href}' cannot be accessed from origin '${G.location.origin}'.`, "SecurityError");
 		this.onmessage = null; this.onmessageerror = null; this.onerror = null;
@@ -2916,7 +2892,7 @@ function answer(id, req, method, url, headers, body) {
 	try {
 		if (/^blob:/i.test(url)) {
 			const b = blobURLs.get(url);
-			if (b) reply(200, `content-type: ${b.type || "application/octet-stream"}\n`, N.encode(b._s), url, null);
+			if (b) reply(200, `content-type: ${b.type || "application/octet-stream"}\n`, exact(b._b), url, null);
 			else reply(0, "", null, url, "no such object URL");
 			return;
 		}
@@ -2974,9 +2950,15 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 	def(HTMLElementP, "focus", function () { activeElement = S("focus", this, true) ? null : this; });
 	def(HTMLElementP, "blur", function () { if (activeElement === this) activeElement = null; S("blur", this); });
 	getter(DocumentP, "activeElement", function () { return (this === G.document && (N.focused() || S("focused"))) || activeElement || this.body; });
+	/* (a.download reflects the attribute that names the file a link saves: the bindings' own is a stub.) */
+	getter(protoOf("HTMLAnchorElement") || HTMLElementP, "download", function () { return this.getAttribute("download") || ""; }, function (v) { this.setAttribute("download", String(v)); });
 	def(HTMLElementP, "click", function () {
 		if (this.hasAttribute("disabled")) return;
-		if (this.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }))) S("clicked", this);
+		if (this.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }))) {
+			/* (A link with the download attribute is saved, as a click on it does.) */
+			if (this.localName === "a" && this.hasAttribute("download") && this.hasAttribute("href")) N.download(this.getAttribute("href"), this.getAttribute("download"));
+			else S("clicked", this);
+		}
 	});
 	/* (A property a script sets that a state is read from: the state is told.) */
 	const after = (P, name, bits) => {
@@ -3375,15 +3357,11 @@ if (HCP && N.canvas) {
 		const b = CV(DATAURL, id, jpeg ? 1 : 0, typeof quality === "number" && quality >= 0 && quality <= 1 ? Math.round(quality * 99) + 1 : 92);
 		return b === null ? "data:," : "data:" + (jpeg ? "image/jpeg" : "image/png") + ";base64," + b;
 	});
-	def(HCP, "toBlob", function toBlob(callback, type) {
+	def(HCP, "toBlob", function toBlob(callback, type, quality) {
 		if (typeof callback !== "function") throw new TypeError("The callback provided as parameter 1 is not a function.");
-		const id = idOf(this), buf = id >= 0 && this.width && this.height ? CV(PNG, id) : null;
-		setTimeout(() => {
-			if (!buf) return callback(null);
-			const b = new Blob([], { type: "image/png" });
-			Object.defineProperties(b, { size: { value: buf.byteLength }, arrayBuffer: { value: () => Promise.resolve(buf.slice(0)) } });
-			callback(b);
-		}, 0);
+		const id = idOf(this), jpeg = String(type).toLowerCase() === "image/jpeg";
+		const buf = id >= 0 && this.width && this.height ? CV(PNG, id, jpeg ? 1 : 0, typeof quality === "number" && quality >= 0 && quality <= 1 ? Math.round(quality * 99) + 1 : 92) : null;
+		setTimeout(() => callback(buf ? blobOf(new Uint8Array(buf), jpeg ? "image/jpeg" : "image/png", Blob) : null), 0);
 	});
 	}
 }
@@ -3804,6 +3782,13 @@ if (HIP && IM) {
 	class ImageBitmap { static [Symbol.hasInstance](o) { return !!o && o._ib === true; } }
 	def(G, "ImageBitmap", ImageBitmap);
 	def(G, "createImageBitmap", function createImageBitmap(src, sx, sy, sw, sh) {
+		/* (A Blob is decoded as an image is: through an object URL.) */
+		if (src instanceof G.Blob) return new Promise((res, rej) => {
+			const u = URL.createObjectURL(src), img = new G.Image();
+			img.onload = () => { URL.revokeObjectURL(u); res(createImageBitmap(img, sx, sy, sw, sh)); };
+			img.onerror = () => { URL.revokeObjectURL(u); rej(new DOMException("The source image could not be decoded.", "InvalidStateError")); };
+			img.src = u;
+		});
 		return new Promise((res, rej) => {
 			const bad = (m, n) => rej(new DOMException(m, n));
 			let w, h;
@@ -3813,7 +3798,6 @@ if (HIP && IM) {
 				w = i[1]; h = i[2];
 			} else if (src instanceof G.HTMLCanvasElement || (src && src._ib)) { w = src.width; h = src.height; }
 			else if (typeof G.ImageData === "function" && src instanceof G.ImageData) { w = src.width; h = src.height; }
-			else if (src instanceof G.Blob) return bad("Blobs are not decoded.", "InvalidStateError");
 			else return rej(new TypeError("The provided value is not of type 'ImageBitmapSource'."));
 			const crop = typeof sw === "number" && typeof sh === "number";
 			const cw = crop ? Math.abs(sw) : w, ch = crop ? Math.abs(sh) : h;

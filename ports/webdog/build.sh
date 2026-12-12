@@ -381,8 +381,13 @@ for f in "$here"/patches/*.patch; do
   patch -p1 -s < "$f" || exit 1
 done
 cp "$here"/quickjs/* content/handlers/javascript/duktape/
+# (binary.js, Blob and what goes with it, is one source for the page and for a worker's scope: it replaces the line
+# "//@include binary.js" in each of ossys.js and worker.js.)
+inc() { awk -v f="$here/quickjs/binary.js" '$0 == "//@include binary.js" { while ((getline l < f) > 0) print l; next } { print }' "$1" > "$2"; }
+inc "$here/quickjs/ossys.js" content/handlers/javascript/duktape/ossys.js
+inc "$here/quickjs/worker.js" "$work/worker.js"
 # (Workers: worker.js, a worker's global scope, as bytecode for worker.c, which ossys_native.c includes.)
-"$qjsc" -C -s -n worker.js -N worker_js -o content/handlers/javascript/duktape/worker.js.inc "$here/quickjs/worker.js" || exit 1
+"$qjsc" -C -s -n worker.js -N worker_js -o content/handlers/javascript/duktape/worker.js.inc "$work/worker.js" || exit 1
 cp "$here"/shadow/* content/handlers/html/
 cp "$here"/css/* content/handlers/html/
 cp "$here"/input/* content/handlers/html/
@@ -770,7 +775,7 @@ EOT
   echo "says in its own name names WebDog)."
   echo
   echo "New files, OSSys's own, copied into the tree: ossys/duk_quickjs.c and .h, ossys/ossys.js,"
-  echo "ossys/ossys_native.c and .h, ossys/ossys_scripts.h, ossys/worker.c and ossys/worker.js (content/handlers/javascript/duktape/),"
+  echo "ossys/ossys_native.c and .h, ossys/ossys_scripts.h, ossys/worker.c and ossys/worker.js, ossys/blobs.c and ossys/binary.js (content/handlers/javascript/duktape/),"
   echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
   echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h, ossys/restyle.c and .h and ossys/img_choose.c and .h"
   echo "(content/handlers/html/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"

@@ -1405,7 +1405,7 @@ duk_ret_t canvas2d_native(duk_context *ctx)
 	case OP_PNG: {
 		/* (id, "image/jpeg" or not, quality 1 to 100) */
 		struct sink out;
-		bool jpeg = op == OP_DATAURL && duk_get_int(ctx, 2) != 0;
+		bool jpeg = duk_get_int(ctx, 2) != 0;
 		if (!encode(c, jpeg, duk_get_int(ctx, 3), &out)) {
 			free(out.data);
 			duk_push_null(ctx);

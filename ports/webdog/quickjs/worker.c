@@ -150,6 +150,9 @@ struct wk_item {
 	char *s1, *s2, *s3, *s4;
 	char **headers;
 	bool has_body;
+	/* a request's body that is bytes (an ArrayBuffer), not text */
+	uint8_t *bb;
+	size_t bl;
 };
 
 struct wk {
@@ -187,6 +190,7 @@ static void wk_item_free(struct wk_item *it)
 	free(it->s2);
 	free(it->s3);
 	free(it->s4);
+	free(it->bb);
 	if (it->headers != NULL) {
 		for (char **h = it->headers; *h != NULL; h++) free(*h);
 		free(it->headers);
@@ -306,7 +310,7 @@ static struct wk_item *wk_wait_reply(struct wk *w, int id)
 }
 
 /* Asks the page for a URL and waits: the reply, or NULL (stopped). */
-static struct wk_item *wk_fetch_sync(struct wk *w, const char *method, const char *url, char **headers, const char *body)
+static struct wk_item *wk_fetch_sync(struct wk *w, const char *method, const char *url, char **headers, const char *body, uint8_t *bb, size_t bl)
 {
 	struct wk_item *it = calloc(1, sizeof *it);
 	it->kind = WK_FETCH;
@@ -315,6 +319,7 @@ static struct wk_item *wk_fetch_sync(struct wk *w, const char *method, const cha
 	it->s2 = strdup(url);
 	it->headers = headers != NULL ? headers : calloc(1, sizeof(char *));
 	if (body != NULL) { it->s3 = strdup(body); it->has_body = true; }
+	if (bb != NULL) { it->bb = bb; it->bl = bl; it->has_body = true; }
 	int id = it->id;
 	wk_send(w, it, false);
 	return wk_wait_reply(w, id);
@@ -362,6 +367,21 @@ static JSValue w_error(JSContext *qc, JSValueConst this_val, int argc, JSValueCo
 	return JS_UNDEFINED;
 }
 
+/* A request's body in an item: the bytes of an ArrayBuffer, or a string's. */
+static void wk_body(JSContext *qc, JSValueConst v, struct wk_item *it)
+{
+	size_t len;
+	uint8_t *p = JS_IsObject(v) ? JS_GetArrayBuffer(qc, &len, v) : NULL;
+	if (p != NULL) {
+		it->bb = malloc(len + 1);
+		memcpy(it->bb, p, len);
+		it->bl = len;
+	} else {
+		if (JS_IsObject(v)) JS_FreeValue(qc, JS_GetException(qc));
+		it->s3 = wk_cstr(qc, v);
+	}
+}
+
 /* fetch(id, method, url, headers, body): a request for the page to make; its answer comes as reply(id, ...). */
 static JSValue w_fetch(JSContext *qc, JSValueConst this_val, int argc, JSValueConst *argv)
 {
@@ -371,7 +391,7 @@ static JSValue w_fetch(JSContext *qc, JSValueConst this_val, int argc, JSValueCo
 	it->s1 = wk_cstr(qc, argv[1]);
 	it->s2 = wk_cstr(qc, argv[2]);
 	it->headers = wk_strings(qc, argv[3]);
-	if (!JS_IsNull(argv[4]) && !JS_IsUndefined(argv[4])) { it->s3 = wk_cstr(qc, argv[4]); it->has_body = true; }
+	if (!JS_IsNull(argv[4]) && !JS_IsUndefined(argv[4])) { wk_body(qc, argv[4], it); it->has_body = true; }
 	wk_send(wk_of(qc), it, false);
 	return JS_UNDEFINED;
 }
@@ -393,11 +413,12 @@ static JSValue w_fetch_sync(JSContext *qc, JSValueConst this_val, int argc, JSVa
 {
 	struct wk *w = wk_of(qc);
 	char *method = wk_cstr(qc, argv[0]), *url = wk_cstr(qc, argv[1]);
-	char *body = JS_IsNull(argv[3]) || JS_IsUndefined(argv[3]) ? NULL : wk_cstr(qc, argv[3]);
-	struct wk_item *r = wk_fetch_sync(w, method, url, wk_strings(qc, argv[2]), body);
+	struct wk_item body = { 0 };
+	if (!JS_IsNull(argv[3]) && !JS_IsUndefined(argv[3])) wk_body(qc, argv[3], &body);
+	struct wk_item *r = wk_fetch_sync(w, method, url, wk_strings(qc, argv[2]), body.s3, body.bb, body.bl);
 	free(method);
 	free(url);
-	free(body);
+	free(body.s3);
 	if (r == NULL) return JS_ThrowInternalError(qc, "the worker was stopped");
 	JSValue a = wk_reply_value(qc, r);
 	wk_item_free(r);
@@ -570,7 +591,7 @@ static JSModuleDef *wk_module_load(JSContext *qc, const char *name, void *opaque
 {
 	(void)attributes;
 	struct wk *w = opaque;
-	struct wk_item *r = wk_fetch_sync(w, "GET", name, NULL, NULL);
+	struct wk_item *r = wk_fetch_sync(w, "GET", name, NULL, NULL, NULL, 0);
 	if (r == NULL) { JS_ThrowInternalError(qc, "the worker was stopped"); return NULL; }
 	JSModuleDef *m = NULL;
 	if (r->s3 != NULL || r->status < 200 || r->status > 299)
@@ -688,7 +709,7 @@ static bool wk_start_script(struct wk *w)
 	size_t len = w->srclen;
 	struct wk_item *r = NULL;
 	if (src == NULL) {
-		r = wk_fetch_sync(w, "GET", w->url, NULL, NULL);
+		r = wk_fetch_sync(w, "GET", w->url, NULL, NULL, NULL, 0);
 		if (r == NULL) return false;
 		if (r->s3 != NULL || r->status < 200 || r->status > 299) { wk_item_free(r); return false; }
 		src = (char *)(r->m.data ? r->m.data : (uint8_t *)"");
@@ -921,7 +942,9 @@ static void wk_deliver(struct wk *w, struct wk_item *it)
 			duk_push_string(ctx, it->headers[i]);
 			duk_put_prop_index(ctx, -2, i);
 		}
-		if (it->has_body) duk_push_string(ctx, it->s3); else duk_push_null(ctx);
+		if (it->bb != NULL) duk_quickjs_push(ctx, JS_NewArrayBufferCopy(duk_quickjs_context(ctx), it->bb, it->bl));
+		else if (it->has_body) duk_push_string(ctx, it->s3);
+		else duk_push_null(ctx);
 		wk_event(p, 7);
 		break;
 	}

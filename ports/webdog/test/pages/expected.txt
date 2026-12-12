@@ -104,6 +104,25 @@ fetch.404
 stream.read-decode
 stream.pipe
 stream.response-body
+blob.basic
+blob.bytes
+blob.text
+blob.filereader
+blob.filereader-events
+blob.filereader-binary
+blob.fetch-binary
+blob.response-blob
+blob.xhr-blob
+blob.post-bytes
+blob.post-blob
+blob.xhr-post-bytes
+blob.formdata
+blob.object-url-fetch
+blob.object-url-revoked
+blob.object-url-img
+blob.object-url-css
+blob.object-url-frame
+blob.download
 storage.exists
 storage.set-get
 storage.length-key-remove
@@ -873,6 +892,11 @@ canvas.image-decode-fails
 canvas.image-svg
 canvas.image-hidden-starts
 canvas.image-hidden-load
+canvas.blob-url-image
+canvas.blob-bitmap
+canvas.to-blob
+canvas.to-blob-roundtrip
+canvas.to-blob-jpeg
 # Text (text.html; 12 Dec 2026): shaped by HarfBuzz (kerning, Arabic joined), the bidirectional algorithm (dir="rtl",
 # direction: rtl, right-to-left runs in a left-to-right line), a character the face lacks from another face.
 text.kern
@@ -905,6 +929,8 @@ workers.transfer
 workers.transfer-back
 workers.transfer-back-detached
 workers.fetch
+workers.blob-bytes
+workers.blob-post
 workers.xhr-sync
 workers.error
 workers.blob-url

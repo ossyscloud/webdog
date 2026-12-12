@@ -210,7 +210,7 @@ function prep(v) {
 		}
 		if (kind) {
 			r = {}; memo.set(x, r);
-			specials.push([r, kind, { s: x._s, type: x.type, name: x.name, lastModified: x.lastModified }]);
+			specials.push([r, kind, { b: exact(x._b), type: x.type, name: x.name, lastModified: x.lastModified }]);
 			return r;
 		}
 		if (ArrayBuffer.isView(x) || x instanceof ArrayBuffer || x instanceof SharedArrayBuffer || x instanceof Date || x instanceof RegExp) return x;
@@ -234,9 +234,9 @@ function unprep(v, env) {
 			def(o, "stack", d.stack);
 		} else {
 			Object.setPrototypeOf(o, (kind === "File" ? File : Blob).prototype);
-			def(o, "_s", d.s);
-			o.type = d.type;
-			if (kind === "File") { o.name = d.name; o.lastModified = d.lastModified; }
+			def(o, "_b", new Uint8Array(d.b));
+			def(o, "_t", d.type);
+			if (kind === "File") { def(o, "_n", d.name); def(o, "_m", d.lastModified); }
 		}
 	}
 	return v[0];
@@ -523,7 +523,7 @@ class URL {
 	static canParse(u, b) { try { new URL(u, b); return true; } catch (e) { return false; } }
 	static parse(u, b) { try { return new URL(u, b); } catch (e) { return null; } }
 	static createObjectURL(b) {
-		if (!(b instanceof Blob)) throw new TypeError("createObjectURL: a Blob is required");
+		if (!(b instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
 		const u = `blob:${G.origin}/${G.crypto.randomUUID()}`;
 		blobURLs.set(u, b);
 		return u;
@@ -549,49 +549,14 @@ const setHere = (u) => { try { def(here, "_", new URL(u)._); } catch (e) { } };
 
 /* ---- Blob, requests ------------------------------------------------------------------- */
 
-class Blob {
-	constructor(parts, o) {
-		const strs = (parts || []).map((p) => (p instanceof ArrayBuffer ? W.decode(p) : ArrayBuffer.isView(p) ? W.decode(p.buffer.slice(p.byteOffset, p.byteOffset + p.byteLength)) : p instanceof Blob ? p._s : String(p)));
-		def(this, "_s", strs.join(""));
-		this.type = (o && o.type) || "";
-	}
-	get size() { return W.encode(this._s).byteLength; }
-	text() { return Promise.resolve(this._s); }
-	arrayBuffer() { return Promise.resolve(W.encode(this._s)); }
-	bytes() { return Promise.resolve(new Uint8Array(W.encode(this._s))); }
-	slice(a, b, t) { return new Blob([this._s.slice(a, b)], { type: t }); }
-	stream() { const s = this._s; return new ReadableStream({ start(c) { if (s) c.enqueue(new Uint8Array(W.encode(s))); c.close(); } }); }
-}
-class File extends Blob { constructor(parts, name, o) { super(parts, o); this.name = String(name); this.lastModified = (o && o.lastModified) || Date.now(); } }
-def(G, "Blob", Blob);
-def(G, "File", File);
-class FileReader extends EventTarget {
-	constructor() { super(); this.readyState = 0; this.result = null; this.error = null; for (const k of ["onload", "onloadend", "onloadstart", "onerror", "onabort", "onprogress"]) this[k] = null; }
-	_read(p) { this.readyState = 1; p.then((r) => { this.result = r; this.readyState = 2; this.dispatchEvent(new ProgressEvent("load")); this.dispatchEvent(new ProgressEvent("loadend")); }); }
-	readAsText(b) { this._read(b.text()); }
-	readAsArrayBuffer(b) { this._read(b.arrayBuffer()); }
-	readAsDataURL(b) { this._read(b.text().then((t) => `data:${b.type || "application/octet-stream"};base64,${btoa(unescape(encodeURIComponent(t)))}`)); }
-	abort() { }
-}
-def(G, "FileReader", FileReader);
+/* Blob, File, FileReader, FormData and bodies as bytes: binary.js, which build.sh puts here (ossys.js has it too). */
+const ENC = (s) => W.encode(s), DEC = (b) => W.decode(b), Target = EventTarget, formFill = null;
+//@include binary.js
 def(G, "FileReaderSync", class FileReaderSync {
-	readAsText(b) { return b._s; }
-	readAsArrayBuffer(b) { return W.encode(b._s); }
-	readAsDataURL(b) { return `data:${b.type || "application/octet-stream"};base64,${btoa(unescape(encodeURIComponent(b._s)))}`; }
+	readAsText(b) { return DEC(exact(b._b)); }
+	readAsArrayBuffer(b) { return b._b.slice().buffer; }
+	readAsDataURL(b) { return `data:${b.type || "application/octet-stream"};base64,${base64(b._b)}`; }
 });
-class FormData {
-	constructor() { def(this, "_p", []); }
-	append(k, v) { this._p.push([String(k), v instanceof Blob ? v : String(v)]); }
-	set(k, v) { this.delete(k); this.append(k, v); }
-	get(k) { const x = this._p.find((p) => p[0] === k); return x ? x[1] : null; }
-	getAll(k) { return this._p.filter((p) => p[0] === k).map((p) => p[1]); }
-	has(k) { return this._p.some((p) => p[0] === k); }
-	delete(k) { def(this, "_p", this._p.filter((p) => p[0] !== k)); }
-	forEach(fn, t) { for (const [k, v] of this._p) fn.call(t, v, k, this); }
-	entries() { return this._p[Symbol.iterator](); }
-	[Symbol.iterator]() { return this.entries(); }
-}
-def(G, "FormData", FormData);
 
 class Headers {
 	constructor(init) {
@@ -804,6 +769,8 @@ function bodyBytes(b) {
 	if (b instanceof ArrayBuffer) return Promise.resolve(b);
 	if (ArrayBuffer.isView(b)) return Promise.resolve(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
 	if (b instanceof Blob) return b.arrayBuffer();
+	if (b instanceof FormData) return Promise.resolve(multipart(b)[0]);
+	if (b instanceof URLSearchParams) return Promise.resolve(W.encode(b.toString()));
 	if (b instanceof ReadableStream) {
 		const reader = b.getReader(), parts = [];
 		const step = () => reader.read().then(({ value, done }) => {
@@ -826,8 +793,8 @@ class Body {
 	bytes() { return this.arrayBuffer().then((b) => new Uint8Array(b)); }
 	text() { return this._take().then((b) => (typeof b === "string" ? b : b === null || b === undefined ? "" : typeof b === "object" ? bodyBytes(b).then((x) => W.decode(x)) : String(b))); }
 	json() { return this.text().then((t) => JSON.parse(t)); }
-	blob() { return this.arrayBuffer().then((b) => new Blob([b], { type: this.headers.get("content-type") || "" })); }
-	formData() { return this.text().then((t) => { const f = new FormData(); new URLSearchParams(t).forEach((v, k) => f.append(k, v)); return f; }); }
+	blob() { return this.arrayBuffer().then((b) => blobOf(new Uint8Array(b), (this.headers.get("content-type") || "").toLowerCase(), Blob)); }
+	formData() { return this.arrayBuffer().then((b) => formFrom(b, this.headers.get("content-type"))); }
 	get body() {
 		if (this._body === null || this._body === undefined) return null;
 		if (!this._stream) {
@@ -879,21 +846,11 @@ def(G, "Headers", Headers);
 def(G, "Response", Response);
 def(G, "Request", Request);
 
-/* A body as text for the request (null: none), and its type if it implies one. */
-function bodyOf(b) {
-	if (b === undefined || b === null) return [null, null];
-	if (b instanceof URLSearchParams) return [b.toString(), "application/x-www-form-urlencoded;charset=UTF-8"];
-	if (b instanceof FormData) { const u = new URLSearchParams(); b.forEach((v, k) => u.append(k, String(v))); return [u.toString(), "application/x-www-form-urlencoded;charset=UTF-8"]; }
-	if (b instanceof Blob) return [b._s, b.type || null];
-	if (b instanceof ArrayBuffer) return [W.decode(b), null];
-	if (ArrayBuffer.isView(b)) return [W.decode(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)), null];
-	return [String(b), "text/plain;charset=UTF-8"];
-}
 const lines = (h) => { const l = []; h.forEach((v, k) => l.push(`${k}: ${v}`)); return l; };
 /* What a blob: URL made in this worker holds, as an answer: [status, headers, bytes, url, error]. */
 function local(url) {
 	const b = blobURLs.get(url);
-	return b ? [200, `content-type: ${b.type || "application/octet-stream"}\n`, W.encode(b._s), url, null] : null;
+	return b ? [200, `content-type: ${b.type || "application/octet-stream"}\n`, exact(b._b), url, null] : null;
 }
 /* Requests go to the page, which makes them with its fetchers; done(status, head, buffer, url, error). */
 const pending = new Map();
@@ -955,14 +912,16 @@ class XMLHttpRequest extends EventTarget {
 		r.head = head;
 		this.status = status; this.statusText = status === 200 ? "OK" : ""; this.responseURL = url;
 		this.readyState = 2; this._fire("readystatechange");
-		const text = W.decode(buf);
 		this.readyState = 3; this._fire("readystatechange");
 		const t = this.responseType;
-		if (t === "" || t === "text") { this.responseText = text; this.response = text; }
-		else if (t === "json") { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } }
-		else if (t === "arraybuffer") this.response = buf;
-		else if (t === "blob") this.response = new Blob([buf]);
-		else this.response = null;
+		if (t === "arraybuffer") this.response = buf;
+		else if (t === "blob") this.response = blobOf(new Uint8Array(buf), (headersFrom(head).get("content-type") || "").toLowerCase(), Blob);
+		else {
+			const text = W.decode(buf);
+			if (t === "" || t === "text") { this.responseText = text; this.response = text; }
+			else if (t === "json") { try { this.response = JSON.parse(text); } catch (e) { this.response = null; } }
+			else this.response = null;
+		}
 		this.readyState = 4; this._fire("readystatechange");
 		this._fire("load", { loaded: buf.byteLength, total: buf.byteLength, lengthComputable: true });
 		this._fire("loadend");

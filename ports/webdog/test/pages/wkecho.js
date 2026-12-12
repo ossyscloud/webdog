@@ -27,6 +27,18 @@ onmessage = function (e) {
     return;
   }
   if (d && d.cmd === "xhr") { var x = new XMLHttpRequest(); x.open("GET", "check.js", false); x.send(); postMessage({ kind: "xhr", ok: x.status === 200 && x.responseText.indexOf("function T") >= 0, why: x.status }); return; }
+  if (d && d.cmd === "blob") {
+    d.blob.arrayBuffer().then(function (a) {
+      var u = new Uint8Array(a).reverse(), out = new Blob([u], { type: d.blob.type });
+      postMessage({ kind: "blob", blob: out, size: d.blob.size });
+      return fetch("/echo", { method: "POST", body: out }).then(function (r) { return r.arrayBuffer(); }).then(function (b) {
+        var got = Array.prototype.join.call(new Uint8Array(b));
+        var fr = new FileReaderSync().readAsArrayBuffer(out);
+        postMessage({ kind: "blob-post", ok: got === "254,255,2,1,0" && fr.byteLength === 5, why: got });
+      });
+    });
+    return;
+  }
   if (d && d.cmd === "throw") { console.log("about to throw %d", 1); throw new Error("boom"); }
   postMessage({ kind: "echo", value: d });
 };

@@ -305,7 +305,7 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
   if (url.pathname === "/echo") {
     const parts: Buffer[] = [];
     req.on("data", (d: Buffer) => parts.push(d));
-    req.on("end", () => { res.writeHead(200, { "content-type": "text/plain", "x-echo": "ok" }); res.end(Buffer.concat(parts)); });
+    req.on("end", () => { res.writeHead(200, { "content-type": req.headers["content-type"] ?? "text/plain", "x-echo": "ok" }); res.end(Buffer.concat(parts)); });
     return;
   }
   const name = url.pathname.slice(1);
@@ -416,6 +416,19 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       if (page === "webfonts.html" && early < 0 && "webfonts.block-early" in got) early = colours(id).get(0xd02020) ?? 0;
       if (want.every((w) => w in got)) break;
       await sleep(200);
+    }
+    // (blob.download: a link with the download attribute, clicked by script, saved the Blob's bytes under its name in /home)
+    if (page === "net.html") {
+      let saved = "";
+      for (let i = 0; i < 20 && saved === ""; i++) {
+        await sleep(300);
+        const o = await s.root.openAtAsync("home/blobdl.bin", 1, 0);
+        if (!o.ok) continue;
+        const r = await o.value.readAsync(4096);
+        await o.value.dropAsync();
+        if (r.ok) saved = Buffer.from(r.value).toString("latin1");
+      }
+      results["blob.download"] = { ok: saved === "downloaded bytes\0\x01", info: JSON.stringify(saved) };
     }
     if (page === "frames.html") {
       await sleep(1500);
@@ -753,6 +766,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       pixelChecks.push(name);
     }
   }
+  if (page === "net.html") pixelChecks.push("blob.download"); // (judged above)
   for (const w of pixelChecks) results[w] ??= { ok: false, info: "not looked at" };
   const errors = [...r.output.matchAll(/console script error[^\r\n]*/g)].map((m) => m[0]);
   const passed = [...want, ...pixelChecks].filter((w) => results[w]!.ok).length;

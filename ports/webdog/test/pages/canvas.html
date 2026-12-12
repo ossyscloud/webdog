@@ -129,6 +129,34 @@ T("canvas.resize-clears", function () { var z = document.createElement("canvas")
     T("canvas.image-hidden-starts", function () { return h.complete === false || "complete too early"; });
     setTimeout(function () { T("canvas.image-hidden-load", function () { return (hn === 1 && h.complete && h.naturalWidth === 80) || hn + " " + h.naturalWidth; }); }, 1500);
   }, 100); });
+  // Blobs: a picture's bytes as an object URL for an img and for createImageBitmap; toBlob read back.
+  fetch("/img/c04020.png").then(function (r) { return r.blob(); }).then(function (b) {
+    var u = URL.createObjectURL(b), bi = new Image();
+    bi.onload = function () {
+      var z = document.createElement("canvas").getContext("2d");
+      z.drawImage(bi, 0, 0);
+      R("canvas.blob-url-image", bi.naturalWidth === 80 && px(z, 20, 20) === "192,64,32,255", bi.naturalWidth + " " + px(z, 20, 20));
+      URL.revokeObjectURL(u);
+    };
+    bi.onerror = function () { R("canvas.blob-url-image", false, "error"); };
+    bi.src = u;
+    return createImageBitmap(b);
+  }).then(function (bm) {
+    var z = document.createElement("canvas").getContext("2d");
+    z.drawImage(bm, 0, 0);
+    R("canvas.blob-bitmap", bm.width === 80 && px(z, 20, 20) === "192,64,32,255", bm.width + " " + px(z, 20, 20));
+  }).catch(function (x) { R("canvas.blob-bitmap", false, "threw " + x); });
+  var tc = document.createElement("canvas"); tc.width = 30; tc.height = 20;
+  var tz = tc.getContext("2d"); tz.fillStyle = "#10a030"; tz.fillRect(0, 0, 30, 20);
+  tc.toBlob(function (b) {
+    R("canvas.to-blob", b instanceof Blob && b.type === "image/png" && b.size > 20, b && b.type + " " + b.size);
+    b.arrayBuffer().then(function (a) { return createImageBitmap(new Blob([a], { type: "image/png" })); }).then(function (bm) {
+      var z = document.createElement("canvas").getContext("2d");
+      z.drawImage(bm, 0, 0);
+      R("canvas.to-blob-roundtrip", bm.width === 30 && bm.height === 20 && px(z, 10, 10) === "16,160,48,255", bm.width + " " + px(z, 10, 10));
+    }, function (x) { R("canvas.to-blob-roundtrip", false, "threw " + x); });
+  });
+  tc.toBlob(function (b) { R("canvas.to-blob-jpeg", b && b.type === "image/jpeg" && b.size > 100, b && b.type + " " + b.size); }, "image/jpeg", 0.9);
 })();
 // (the canvas on the page, laid out at 20, 20: blue with a red square, judged by the runner)
 var v = document.getElementById("vis").getContext("2d");
