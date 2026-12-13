@@ -8,7 +8,7 @@
 <!-- Style sheets that scripts change after the page has been laid out: a style element's text
 rewritten (the old sheet is let go: selecting through it once it was freed stopped the program, as
 on www.bbc.co.uk/news), a style element added, one removed, one moved. Each change shows. -->
-<div id="a"></div><div id="b"></div><div id="c" style="height: 20px"></div><div id="d" style="height: 20px; background: #a03060"></div>
+<div id="a"></div><div id="b"></div><div id="c" style="height: 20px"></div><div id="d" style="height: 20px; background: #a03060"></div><div id="e" style="height: 5px"></div><div id="f" style="height: 5px"></div><div id="g"><style>#f { width: 140px; }</style></div>
 <script>
 function w(id) { return document.getElementById(id).offsetWidth; }
 window.addEventListener("load", function () { setTimeout(function () {
@@ -26,7 +26,15 @@ window.addEventListener("load", function () { setTimeout(function () {
     document.head.removeChild(document.getElementById("second"));
     // (moved: taken out of the head and put into the body, it still applies)
     document.body.appendChild(document.getElementById("third"));
+    // (as a script inserts markup: an element with a style element inside it, built in a detached
+    // element and then moved into the document; and an element holding a style element moved)
+    var li = document.createElement("li"); li.insertAdjacentHTML("beforeend", "<div><style>#e { width: 130px; }</style></div>");
+    var tmp = document.createElement("div"); tmp.innerHTML = li.outerHTML;
+    document.body.insertBefore(tmp.firstChild, document.getElementById("e"));
+    document.body.appendChild(document.getElementById("g"));
     setTimeout(function () {
+      T("styles.inserted-inside", function () { return w("e") === 130 || w("e"); });
+      T("styles.moved-inside", function () { return w("f") === 140 || w("f"); });
       T("styles.removed", function () { return w("b") === document.body.offsetWidth || w("b"); });
       T("styles.still-rewritten", function () { return w("a") === 219 || w("a"); });
       T("styles.moved", function () { return w("d") === 120 || w("d"); });

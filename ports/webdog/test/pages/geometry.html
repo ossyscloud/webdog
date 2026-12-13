@@ -11,6 +11,7 @@ body { margin: 0; font-family: sans-serif; }
 #tall { height: 300px; }
 #spacer { height: 3000px; }
 .bb { box-sizing: border-box; width: 100px; padding: 10px; }
+.iw { font-size: 0; padding: 0 5px; } .iw span { display: inline-block; height: 5px; } .iw .a { width: 50px; } .iw .b { width: 70px; }
 </style></head>
 <body>
 <div id="a"><div id="inner"></div></div>
@@ -26,6 +27,20 @@ body { margin: 0; font-family: sans-serif; }
 <div style="display: flex; width: 300px"><div id="fiw" style="display: flex; padding-left: 6px"><span style="display: block; width: 98px; height: 5px; margin-right: 2px"></span><span style="display: block; width: 36px; height: 5px; padding: 0 2px"></span></div><div style="flex: 1">rest</div></div>
 <div><img id="cimg" src="/img/00ff00.png" alt="alt" style="display: contents"></div>
 <div><span id="absin" style="display: inline-block; position: relative"><b>All</b><span style="position: absolute; left: 0; top: 0; white-space: nowrap">All departments, every one of them</span></span> <span id="absref" style="display: inline-block"><b>All</b></span></div>
+<div id="iw">
+<div class="iw" style="width: max-content"><span class="a"></span> <span class="b"></span></div>
+<div class="iw" style="width: min-content"><span class="a"></span> <span class="b"></span></div>
+<div style="width: 110px"><div class="iw" style="width: fit-content"><span class="a"></span> <span class="b"></span></div></div>
+<div class="iw" style="width: fit-content; margin: 0 auto"><span class="a"></span> <span class="b"></span></div>
+<div class="iw" style="width: 50px; min-width: max-content"><span class="a"></span> <span class="b"></span></div>
+<div class="iw" style="max-width: min-content"><span class="a"></span> <span class="b"></span></div>
+<div style="position: relative; height: 5px"><div class="iw" style="position: absolute; left: 0; right: 0; width: max-content"><span class="a"></span> <span class="b"></span></div></div>
+<div class="iw" style="display: inline-block; width: min-content"><span class="a"></span> <span class="b"></span></div>
+<div class="iw" style="width: -webkit-fit-content"><span class="a"></span> <span class="b"></span></div>
+<div class="iw" style="display: flex; width: max-content"><span style="width: 200px"></span><span style="width: 200px"></span></div>
+<div style="display: flex; width: 300px"><div class="iw" style="width: max-content; flex: none"><span class="a"></span> <span class="b"></span></div><div class="iw" style="width: min-content"><span class="a"></span> <span class="b"></span></div></div>
+</div>
+<div style="display: flex; width: 300px; position: relative"><div id="fabs" style="flex: 1 1 0px; height: 5px"></div><div style="position: absolute; left: 0; width: 100%; height: 0"></div></div>
 <script>
 // Asked as the page is parsed, nothing after it is in the DOM yet: it is laid out for this.
 T("geometry.early", function () { var e = document.getElementById("early"), r = e.getBoundingClientRect(); return (e.offsetWidth === 123 && r.width === 123 && r.height === 45 && getComputedStyle(e).width === "123px") || [e.offsetWidth, r.width, r.height].join(); });
@@ -98,6 +113,17 @@ window.addEventListener("load", function () {
   });
   // (a flex container sized by its content: its items' own widths count, not only what is in them)
   T("geometry.flex-item-width", function () { var w = document.getElementById("fiw").getBoundingClientRect().width; return w === 146 || w; });
+  // (width, min-width and max-width of min-content, max-content and fit-content: each box's width, and the
+  // left of the one centred by its auto margins; a flex container as wide as its items, in its 300 px column)
+  T("geometry.intrinsic-widths", function () {
+    var k = document.getElementById("iw").getElementsByClassName("iw"), x0 = document.getElementById("iw").getBoundingClientRect().left, w = [];
+    for (var i = 0; i < k.length; i++) w.push(Math.round(k[i].getBoundingClientRect().width));
+    w.push(Math.round(k[3].getBoundingClientRect().left - x0));
+    return w.join() === "130,80,110,130,130,80,130,80,130,410,130,80,85" || w.join();
+  });
+  // (an absolutely positioned child of a flex container takes none of its space from the items)
+  T("geometry.flex-absolute-child", function () { var w = document.getElementById("fabs").getBoundingClientRect().width; return w === 300 || w; });
+  T("style.computed-intrinsic", function () { var k = document.getElementById("iw").getElementsByClassName("iw"); return (getComputedStyle(k[4]).minWidth === "max-content" && getComputedStyle(k[5]).maxWidth === "min-content") || getComputedStyle(k[4]).minWidth + " " + getComputedStyle(k[5]).maxWidth; });
   T("style.computed-contents", function () { return (getComputedStyle(document.getElementById("cul")).display === "contents" && getComputedStyle(document.getElementById("cl1")).color === "rgb(0, 128, 0)") || getComputedStyle(document.getElementById("cul")).display + " " + getComputedStyle(document.getElementById("cl1")).color; });
   T("geometry.contents-added", function () {
     var li = document.createElement("li"); li.style.width = "70px"; li.style.height = "10px"; document.getElementById("cul").appendChild(li);

@@ -1,0 +1,29 @@
+diff -ruN a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -533,6 +533,10 @@
+ 	for (size_t i = line->first; i < item_count; i++) {
+ 		struct flex_item_data *item = &ctx->item.data[i];
+ 
++		/* (OSSys) an absolutely positioned child takes no space */
++		if (lh__box_is_absolute(item->box))
++			continue;
++
+ 		if (item->freeze) {
+ 			remaining_free_main -= item->target_main_size;
+ 		} else {
+@@ -743,6 +747,14 @@
+ 	for (size_t i = line->first; i < item_count; i++) {
+ 		struct flex_item_data *item = &ctx->item.data[i];
+ 
++		/* (OSSys) an absolutely positioned child is no flex item:
++		 * it is neither flexed nor takes free space */
++		if (lh__box_is_absolute(item->box)) {
++			item->target_main_size = item->main_size;
++			layout_flex__item_freeze(line, item);
++			continue;
++		}
++
+ 		/* 3. Size inflexible items */
+ 		if (grow) {
+ 			if (item->grow == 0 ||

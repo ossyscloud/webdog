@@ -1,0 +1,111 @@
+diff -ruN a/content/handlers/html/css.c b/content/handlers/html/css.c
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -398,6 +398,7 @@
+ void html_css_node_removed(html_content *c, dom_node *node)
+ {
+ 	bool changed = false;
++	int connected = -1;
+ 
+ 	for (unsigned int i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+ 		struct html_stylesheet *s = &c->stylesheets[i];
+@@ -409,6 +410,17 @@
+ 		 * parser holds no reference to) */
+ 		if (dom_node_contains(node, s->node, &inside) == DOM_NO_ERR &&
+ 				inside) {
++			/* (only out of the document: one taken out of a tree
++			 * a script is building still applies once that is put
++			 * in) */
++			if (connected < 0) {
++				bool in = false;
++				connected = c->document != NULL &&
++					dom_node_contains((dom_node *) c->document,
++						node, &in) == DOM_NO_ERR && in;
++			}
++			if (!connected)
++				break;
+ 			s->unused = true;
+ 			changed = true;
+ 		}
+@@ -417,6 +429,42 @@
+ 		html_css_refresh_selection(c);
+ }
+ 
++/**
++ * (OSSys) The style sheets of style and link elements taken out of the
++ * document and put back (inside an element that was moved) apply again:
++ * looked at once the script that moved them is over.
++ */
++static void html_css_recheck_moved(void *pw)
++{
++	html_content *c = pw;
++
++	for (unsigned int i = STYLESHEET_START; i < c->stylesheet_count; i++) {
++		struct html_stylesheet *s = &c->stylesheets[i];
++		bool in = false;
++		if (!s->unused || s->node == NULL || c->document == NULL)
++			continue;
++		if (dom_node_contains((dom_node *) c->document, s->node,
++				&in) == DOM_NO_ERR && in)
++			html_css_process_style(c, s->node);
++	}
++}
++
++/* exported function documented in html/css.h */
++void html_css_subtree_inserted(html_content *c, dom_node *node)
++{
++	for (unsigned int i = STYLESHEET_START; i < c->stylesheet_count; i++) {
++		struct html_stylesheet *s = &c->stylesheets[i];
++		bool inside = false;
++		if (!s->unused || s->node == NULL || s->node == node)
++			continue;
++		if (dom_node_contains(node, s->node, &inside) == DOM_NO_ERR &&
++				inside) {
++			guit->misc->schedule(0, html_css_recheck_moved, c);
++			return;
++		}
++	}
++}
++
+ /* exported function documented in html/css.h */
+ void html_css_media_changed(html_content *c)
+ {
+@@ -646,6 +694,7 @@
+ 	unsigned int i;
+ 
+ 	guit->misc->schedule(-1, html_css_process_modified_styles, html);
++	guit->misc->schedule(-1, html_css_recheck_moved, html);
+ 
+ 	for (i = 0; i != html->stylesheet_count; i++) {
+ 		if (html->stylesheets[i].sheet != NULL) {
+diff -ruN a/content/handlers/html/css.h b/content/handlers/html/css.h
+--- a/content/handlers/html/css.h
++++ b/content/handlers/html/css.h
+@@ -111,6 +111,12 @@
+ void html_css_node_removed(struct html_content *htmlc, dom_node *node);
+ 
+ /**
++ * (OSSys) An element was put into the document: the style and link elements
++ * inside it that were taken out with it (it was moved) apply again.
++ */
++void html_css_subtree_inserted(struct html_content *htmlc, dom_node *node);
++
++/**
+  * (OSSys) The document's media changed (its prefers-reduced-motion): its
+  * styles are selected again, in a new selection context, and the box tree
+  * built again.
+diff -ruN a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -640,6 +640,11 @@
+ 			break;
+ 		}
+ 
++		/* (OSSys) style sheets inside a moved element apply again */
++		if (tag_type != DOM_HTML_ELEMENT_TYPE_STYLE &&
++				nsoption_bool(author_level_css))
++			html_css_subtree_inserted(htmlc, (dom_node *)node);
++
+ 		if (htmlc->enable_scripting) {
+ 			/* ensure javascript context is available */
+ 			if (htmlc->jsthread == NULL) {

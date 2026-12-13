@@ -233,6 +233,9 @@ style.computed-none
 style.computed-after-change
 geometry.contents
 geometry.flex-item-width
+geometry.intrinsic-widths
+style.computed-intrinsic
+geometry.flex-absolute-child
 style.computed-contents
 geometry.contents-added
 style.computed-border-box
@@ -512,6 +515,8 @@ styles.added
 styles.removed
 styles.still-rewritten
 styles.moved
+styles.inserted-inside
+styles.moved-inside
 anim.opacity-drawn
 anim.opacity-zero-hidden
 anim.moved-drawn

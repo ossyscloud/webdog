@@ -2529,6 +2529,18 @@ static void put_enum(duk_context *ctx, const char *name, uint8_t v, const char *
 #define PUT_ENUM(name, v, ...) do { static const char *const t_[] = { __VA_ARGS__ }; put_enum(ctx, name, v, t_, sizeof t_ / sizeof t_[0]); } while (0)
 
 /* A length as px (percentages as they are). */
+/* (OSSys) The keyword of a width, height or one of their limits that is an
+ * intrinsic size (they number alike), or NULL. */
+static const char *size_keyword(uint8_t type)
+{
+	switch (type) {
+	case CSS_WIDTH_MIN_CONTENT: return "min-content";
+	case CSS_WIDTH_MAX_CONTENT: return "max-content";
+	case CSS_WIDTH_FIT_CONTENT: return "fit-content";
+	default: return NULL;
+	}
+}
+
 static void put_len(duk_context *ctx, struct page *p, const css_computed_style *s, const char *name, css_fixed len, css_unit unit)
 {
 	if (unit == CSS_UNIT_PCT) {
@@ -2893,10 +2905,12 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 		}
 	}
 	if (boxed) {
-		if (css_computed_min_width(s, &len, &unit) == CSS_MIN_WIDTH_SET) put_len(ctx, p, s, "min-width", len, unit); else put(ctx, "min-width", "auto");
-		if (css_computed_min_height(s, &len, &unit) == CSS_MIN_HEIGHT_SET) put_len(ctx, p, s, "min-height", len, unit); else put(ctx, "min-height", "auto");
-		if (css_computed_max_width(s, &len, &unit) == CSS_MAX_WIDTH_SET) put_len(ctx, p, s, "max-width", len, unit); else put(ctx, "max-width", "none");
-		if (css_computed_max_height(s, &len, &unit) == CSS_MAX_HEIGHT_SET) put_len(ctx, p, s, "max-height", len, unit); else put(ctx, "max-height", "none");
+		const char *kw;
+		uint8_t t;
+		if ((t = css_computed_min_width(s, &len, &unit)) == CSS_MIN_WIDTH_SET) put_len(ctx, p, s, "min-width", len, unit); else put(ctx, "min-width", (kw = size_keyword(t)) ? kw : "auto");
+		if ((t = css_computed_min_height(s, &len, &unit)) == CSS_MIN_HEIGHT_SET) put_len(ctx, p, s, "min-height", len, unit); else put(ctx, "min-height", (kw = size_keyword(t)) ? kw : "auto");
+		if ((t = css_computed_max_width(s, &len, &unit)) == CSS_MAX_WIDTH_SET) put_len(ctx, p, s, "max-width", len, unit); else put(ctx, "max-width", (kw = size_keyword(t)) ? kw : "none");
+		if ((t = css_computed_max_height(s, &len, &unit)) == CSS_MAX_HEIGHT_SET) put_len(ctx, p, s, "max-height", len, unit); else put(ctx, "max-height", (kw = size_keyword(t)) ? kw : "none");
 	}
 	if (css_computed_letter_spacing(s, &len, &unit) == CSS_LETTER_SPACING_SET) put_len(ctx, p, s, "letter-spacing", len, unit); else put(ctx, "letter-spacing", "normal");
 	if (css_computed_word_spacing(s, &len, &unit) == CSS_WORD_SPACING_SET) put_len(ctx, p, s, "word-spacing", len, unit); else put(ctx, "word-spacing", "0px");

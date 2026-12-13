@@ -1,0 +1,145 @@
+diff -ruN a/content/content.c b/content/content.c
+--- a/content/content.c
++++ b/content/content.c
+@@ -231,7 +231,9 @@
+ 	user_sentinel->callback = NULL;
+ 	user_sentinel->pw = NULL;
+ 	user_sentinel->next = NULL;
++	user_sentinel->gone = false;
+ 	c->user_list = user_sentinel;
++	c->broadcasting = 0;
+ 	c->sub_status[0] = 0;
+ 	c->locked = false;
+ 	c->total_size = 0;
+@@ -669,6 +671,7 @@
+ 		return false;
+ 	user->callback = callback;
+ 	user->pw = pw;
++	user->gone = false;
+ 	user->next = c->user_list->next;
+ 	c->user_list->next = user;
+ 
+@@ -697,7 +700,8 @@
+ 	/* user_list starts with a sentinel */
+ 	for (user = c->user_list; user->next != 0 &&
+ 		     !(user->next->callback == callback &&
+-		       user->next->pw == pw); user = user->next)
++		       user->next->pw == pw && !user->next->gone);
++		     user = user->next)
+ 		;
+ 	if (user->next == 0) {
+ 		NSLOG(netsurf, INFO, "user not found in list");
+@@ -709,10 +713,37 @@
+ 		c->handler->remove_user(c);
+ 
+ 	next = user->next;
++	if (c->broadcasting > 0) {
++		/* (OSSys) a broadcast may be about to call it: freed once
++		 * that is over (content_broadcast_over) */
++		next->gone = true;
++		return;
++	}
+ 	user->next = next->next;
+ 	free(next);
+ }
+ 
++/**
++ * (OSSys) A broadcast is over: once none is under way, the users taken out
++ * during them are freed.
++ */
++static void content_broadcast_over(struct content *c)
++{
++	struct content_user *user, *next;
++
++	if (--c->broadcasting > 0)
++		return;
++	for (user = c->user_list; user->next != NULL; ) {
++		next = user->next;
++		if (next->gone) {
++			user->next = next->next;
++			free(next);
++		} else {
++			user = next;
++		}
++	}
++}
++
+ 
+ /* exported interface documented in content/content.h */
+ uint32_t content_count_users(struct content *c)
+@@ -723,7 +754,8 @@
+ 	assert(c != NULL);
+ 
+ 	for (user = c->user_list; user != NULL; user = user->next)
+-		counter += 1;
++		if (!user->gone)
++			counter += 1;
+ 
+ 	assert(counter > 0);
+ 
+@@ -756,11 +788,15 @@
+ 	assert(c);
+ 
+ 	NSLOG(netsurf, DEEPDEBUG, "%p -> msg:%d", c, msg);
++	/* (OSSys) a callback may take out any user, this one or others:
++	 * those are only marked until the broadcast is over */
++	c->broadcasting++;
+ 	for (user = c->user_list->next; user != 0; user = next) {
+-		next = user->next;  /* user may be destroyed during callback */
+-		if (user->callback != 0)
++		next = user->next;
++		if (user->callback != 0 && !user->gone)
+ 			user->callback(c, msg, data, user->pw);
+ 	}
++	content_broadcast_over(c);
+ }
+ 
+ 
+@@ -776,13 +812,15 @@
+ 	data.errordata.errorcode = errorcode;
+ 	data.errordata.errormsg = msg;
+ 
++	c->broadcasting++;
+ 	for (user = c->user_list->next; user != 0; user = next) {
+-		next = user->next;  /* user may be destroyed during callback */
+-		if (user->callback != 0) {
++		next = user->next;
++		if (user->callback != 0 && !user->gone) {
+ 			user->callback(c, CONTENT_MSG_ERROR,
+ 				       &data, user->pw);
+ 		}
+ 	}
++	content_broadcast_over(c);
+ }
+ 
+ 
+@@ -1432,6 +1470,7 @@
+ 	if (nc->user_list == NULL) {
+ 		return NSERROR_NOMEM;
+ 	}
++	nc->broadcasting = 0;
+ 
+ 	memcpy(&(nc->status_message), &(c->status_message), 120);
+ 	memcpy(&(nc->sub_status), &(c->sub_status), 80);
+diff -ruN a/content/content_protected.h b/content/content_protected.h
+--- a/content/content_protected.h
++++ b/content/content_protected.h
+@@ -172,6 +172,8 @@
+ 	void *pw;
+ 
+ 	struct content_user *next;
++	/** (OSSys) taken out while a broadcast was under way: freed after */
++	bool gone;
+ };
+ 
+ /**
+@@ -262,6 +264,9 @@
+ 	 * List of users.
+ 	 */
+ 	struct content_user *user_list;
++	/** (OSSys) broadcasts to the users under way (a user's callback may
++	 * take out others, which are then freed once they are over) */
++	unsigned int broadcasting;
+ 	/**
+ 	 * Full text for status bar.
+ 	 */
