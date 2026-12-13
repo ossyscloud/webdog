@@ -1,0 +1,50 @@
+diff --git a/src/select/computed.c b/src/select/computed.c
+index d44709b..2c7c69c 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -350,6 +350,45 @@ css_error css_computed_style_compose(
+ 			break;
+ 	}
+ 
++	/* (OSSys) The children of a flex or grid container are its items:
++	 * their display is blockified. */
++	if (parent != NULL) {
++		uint8_t pd = get_display(parent);
++		if (pd == CSS_DISPLAY_FLEX || pd == CSS_DISPLAY_INLINE_FLEX ||
++				pd == CSS_DISPLAY_GRID ||
++				pd == CSS_DISPLAY_INLINE_GRID) {
++			uint8_t d = get_display(composed), b = d;
++			switch (d) {
++			case CSS_DISPLAY_INLINE_TABLE:
++				b = CSS_DISPLAY_TABLE;
++				break;
++			case CSS_DISPLAY_INLINE_FLEX:
++				b = CSS_DISPLAY_FLEX;
++				break;
++			case CSS_DISPLAY_INLINE_GRID:
++				b = CSS_DISPLAY_GRID;
++				break;
++			case CSS_DISPLAY_INLINE:
++			case CSS_DISPLAY_RUN_IN:
++			case CSS_DISPLAY_INLINE_BLOCK:
++			case CSS_DISPLAY_TABLE_ROW_GROUP:
++			case CSS_DISPLAY_TABLE_HEADER_GROUP:
++			case CSS_DISPLAY_TABLE_FOOTER_GROUP:
++			case CSS_DISPLAY_TABLE_ROW:
++			case CSS_DISPLAY_TABLE_COLUMN_GROUP:
++			case CSS_DISPLAY_TABLE_COLUMN:
++			case CSS_DISPLAY_TABLE_CELL:
++			case CSS_DISPLAY_TABLE_CAPTION:
++				b = CSS_DISPLAY_BLOCK;
++				break;
++			default:
++				break;
++			}
++			if (b != d)
++				set_display(composed, b);
++		}
++	}
++
+ 	/* Custom properties: the child's are whole (OSSys) */
+ 	composed->vars = css__vars_ref(child->vars != NULL ? child->vars :
+ 			parent != NULL ? parent->vars : NULL);

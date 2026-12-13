@@ -40,6 +40,9 @@ body { margin: 0; font-family: sans-serif; }
 <div class="iw" style="display: flex; width: max-content"><span style="width: 200px"></span><span style="width: 200px"></span></div>
 <div style="display: flex; width: 300px"><div class="iw" style="width: max-content; flex: none"><span class="a"></span> <span class="b"></span></div><div class="iw" style="width: min-content"><span class="a"></span> <span class="b"></span></div></div>
 </div>
+<div style="display: flex; width: 300px; height: 4px"><input id="fbi" style="display: inline-block; width: 100%; height: 4px; padding: 0; border: 0; margin: 0"></div>
+<div style="display: flex; width: 300px; height: 4px"><button id="fbb" style="flex: 1; height: 4px; padding: 0; border: 0; margin: 0"></button><span id="fbs" style="width: 50px"></span></div>
+<div id="sbn" style="width: 200px; height: 20px; overflow: auto; scrollbar-width: none"><div style="height: 100px"></div></div>
 <div style="display: flex; width: 300px; position: relative"><div id="fabs" style="flex: 1 1 0px; height: 5px"></div><div style="position: absolute; left: 0; width: 100%; height: 0"></div></div>
 <script>
 // Asked as the page is parsed, nothing after it is in the DOM yet: it is laid out for this.
@@ -123,6 +126,18 @@ window.addEventListener("load", function () {
   });
   // (an absolutely positioned child of a flex container takes none of its space from the items)
   T("geometry.flex-absolute-child", function () { var w = document.getElementById("fabs").getBoundingClientRect().width; return w === 300 || w; });
+  // (a flex container's children are blockified: an inline block, a button, a span)
+  T("geometry.flex-items-blockified", function () {
+    var g = function (id) { var e = document.getElementById(id); return Math.round(e.getBoundingClientRect().width) + getComputedStyle(e).display; };
+    var w = [g("fbi"), g("fbb"), g("fbs")].join();
+    return w === "300block,250block,50block" || w;
+  });
+  // (scrollbar-width: none: no room for the scrollbar, and it scrolls still)
+  T("geometry.scrollbar-none", function () {
+    var e = document.getElementById("sbn"); e.scrollTop = 30;
+    var v = [getComputedStyle(e).scrollbarWidth, e.clientWidth, e.scrollTop].join();
+    return v === "none,200,30" || v;
+  });
   T("style.computed-intrinsic", function () { var k = document.getElementById("iw").getElementsByClassName("iw"); return (getComputedStyle(k[4]).minWidth === "max-content" && getComputedStyle(k[5]).maxWidth === "min-content") || getComputedStyle(k[4]).minWidth + " " + getComputedStyle(k[5]).maxWidth; });
   T("style.computed-contents", function () { return (getComputedStyle(document.getElementById("cul")).display === "contents" && getComputedStyle(document.getElementById("cl1")).color === "rgb(0, 128, 0)") || getComputedStyle(document.getElementById("cul")).display + " " + getComputedStyle(document.getElementById("cl1")).color; });
   T("geometry.contents-added", function () {

@@ -1,0 +1,94 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index d301e7c..9cdd905 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1763,16 +1763,8 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ 			style, &width, &height, &max_width, &min_width,
+ 			&max_height, &min_height, margin, padding, border);
+ 
+-	if (box->object && !(box->flags & REPLACE_DIM) &&
+-			content_get_type(box->object) != CONTENT_HTML) {
+-		/* block-level replaced element, see 10.3.4 and 10.6.2 */
+-		layout_get_object_dimensions(box, &width, &height,
+-				min_width, max_width, min_height, max_height);
+-	} else if (box->flags & HINT_DIM) {
+-		/* (OSSys) its picture not here: the attributes' ratio */
+-		layout_hint_dimensions(box, &width, &height,
+-				min_width, max_width, min_height, max_height);
+-	}
++	layout_replaced_dimensions(box, &width, &height,
++			min_width, max_width, min_height, max_height);
+ 
+ 	box->width = layout_solve_width(box, available_width, width, lm, rm,
+ 			max_width, min_width);
+@@ -1788,6 +1780,23 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ }
+ 
+ 
++/* exported function documented in html/layout_internal.h */
++void layout_replaced_dimensions(struct box *box, int *width, int *height,
++		int min_width, int max_width, int min_height, int max_height)
++{
++	if (box->object && !(box->flags & REPLACE_DIM) &&
++			content_get_type(box->object) != CONTENT_HTML) {
++		/* block-level replaced element, see 10.3.4 and 10.6.2 */
++		layout_get_object_dimensions(box, width, height,
++				min_width, max_width, min_height, max_height);
++	} else if (box->flags & HINT_DIM) {
++		/* (OSSys) its picture not here: the attributes' ratio */
++		layout_hint_dimensions(box, width, height,
++				min_width, max_width, min_height, max_height);
++	}
++}
++
++
+ /**
+  * Manipulate a block's [RB]padding/height/width to accommodate scrollbars
+  *
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index fbf3c73..4b29a52 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -368,6 +368,13 @@ static void layout_flex_ctx__populate_item_data(
+ 				horizontal ? &item->min_cross : &item->min_main,
+ 				b->margin, b->padding, b->border);
+ 		b->float_container = NULL;
++		/* (OSSys) a replaced item (blockified) keeps its ratio */
++		if (b->object != NULL || (b->flags & HINT_DIM))
++			layout_replaced_dimensions(b, &b->width, &b->height,
++				horizontal ? item->min_main : item->min_cross,
++				horizontal ? item->max_main : item->max_cross,
++				horizontal ? item->min_cross : item->min_main,
++				horizontal ? item->max_cross : item->max_main);
+ 
+ 		NSLOG(flex, DEEPDEBUG, "flex-item box: %p: width: %i",
+ 				b, b->width);
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index f379f2f..3ec7508 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -40,6 +40,14 @@
+  * This function carries out layout of a block and its children, as described
+  * in CSS 2.1 9.4.1.
+  */
++/**
++ * (OSSys) A replaced element's width and height where its style leaves
++ * them auto: from its picture's size and ratio, or, before the picture
++ * comes, its attributes' ratio.  Nothing for other boxes.
++ */
++void layout_replaced_dimensions(struct box *box, int *width, int *height,
++		int min_width, int max_width, int min_height, int max_height);
++
+ bool layout_block_context(
+ 		struct box *block,
+ 		int viewport_height,
+@@ -449,7 +457,8 @@ static inline void layout_handle_box_sizing(
+  * \param  box              the box, its widths found
+  * \param  kind             CSS_WIDTH_MIN_CONTENT, _MAX_CONTENT or _FIT_CONTENT
+  * \param  available_width  width of the containing block
+- * eturn the content width, or AUTO if the box's widths are not known
++ * 
++eturn the content width, or AUTO if the box's widths are not known
+  */
+ static inline int layout_intrinsic_width(
+ 		const css_unit_ctx *unit_len_ctx,

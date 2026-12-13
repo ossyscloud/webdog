@@ -1460,6 +1460,10 @@ bool layout_grid(struct box *box, int available_width, html_content *content)
 				&b->width, &b->height, &max_w, &min_w,
 				&max_h, &min_h, b->margin, b->padding, b->border);
 		b->float_container = NULL;
+		/* (OSSys) a replaced item (blockified) keeps its ratio */
+		if (b->object != NULL || (b->flags & HINT_DIM))
+			layout_replaced_dimensions(b, &b->width, &b->height,
+					min_w, max_w, min_h, max_h);
 		if (b->width == AUTO) {
 			int outer = area_w;
 			if (self_alignment(box, b, true) != CSS_ALIGN_SELF_STRETCH ||

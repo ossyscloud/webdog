@@ -9,6 +9,7 @@
 rewritten (the old sheet is let go: selecting through it once it was freed stopped the program, as
 on www.bbc.co.uk/news), a style element added, one removed, one moved. Each change shows. -->
 <div id="a"></div><div id="b"></div><div id="c" style="height: 20px"></div><div id="d" style="height: 20px; background: #a03060"></div><div id="e" style="height: 5px"></div><div id="f" style="height: 5px"></div><div id="g"><style>#f { width: 140px; }</style></div>
+<div id="h" style="height: 5px"></div><div id="i" style="height: 5px"></div><div id="j" style="height: 5px"></div><div id="k" style="height: 5px"></div>
 <script>
 function w(id) { return document.getElementById(id).offsetWidth; }
 window.addEventListener("load", function () { setTimeout(function () {
@@ -32,7 +33,19 @@ window.addEventListener("load", function () { setTimeout(function () {
     var tmp = document.createElement("div"); tmp.innerHTML = li.outerHTML;
     document.body.insertBefore(tmp.firstChild, document.getElementById("e"));
     document.body.appendChild(document.getElementById("g"));
+    // (sheets apply in the order of their elements: one put first loses to a later one, a link moved
+    // first too; one put into an element outside the document does not apply, a link in one put in does)
+    var st = function (css) { var e = document.createElement("style"); e.textContent = css; return e; };
+    var lk = function (css) { var e = document.createElement("link"); e.rel = "stylesheet"; e.href = "data:text/css," + encodeURIComponent(css); return e; };
+    var H = document.head;
+    H.appendChild(st("#h { width: 160px; }")); H.insertBefore(st("#h { width: 1px; }"), H.firstChild);
+    H.appendChild(st("#i { width: 170px; }")); var li2 = lk("#i { width: 1px; }"); H.appendChild(li2);
+    setTimeout(function () { H.insertBefore(li2, H.firstChild); }, 50);
+    var sj = st("#j { width: 1px; }"); H.appendChild(sj); setTimeout(function () { document.createElement("div").appendChild(sj); }, 50);
+    var dk = document.createElement("div"); dk.appendChild(lk("#k { width: 180px; }")); setTimeout(function () { document.body.appendChild(dk); }, 50);
     setTimeout(function () {
+      T("styles.document-order", function () { var v = [w("h"), w("i")].join(); return v === "160,170" || v; });
+      T("styles.out-of-document", function () { var v = [w("j"), w("k")].join(); return v === document.body.offsetWidth + ",180" || v; });
       T("styles.inserted-inside", function () { return w("e") === 130 || w("e"); });
       T("styles.moved-inside", function () { return w("f") === 140 || w("f"); });
       T("styles.removed", function () { return w("b") === document.body.offsetWidth || w("b"); });

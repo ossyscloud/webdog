@@ -1,0 +1,232 @@
+diff --git a/src/core/document.c b/src/core/document.c
+index 40d4cd9..7e4e78a 100644
+--- a/src/core/document.c
++++ b/src/core/document.c
+@@ -1096,11 +1096,7 @@ dom_exception _dom_document_adopt_node(dom_document *doc,
+ 	}
+ 
+ 	if (n->type == DOM_ENTITY_NODE ||
+-			n->type == DOM_NOTATION_NODE ||
+-			n->type == DOM_PROCESSING_INSTRUCTION_NODE ||
+-			n->type == DOM_TEXT_NODE ||
+-			n->type == DOM_CDATA_SECTION_NODE ||
+-			n->type == DOM_COMMENT_NODE) {
++			n->type == DOM_NOTATION_NODE) {
+ 		*result = NULL;
+ 		return DOM_NO_ERR;
+ 	}
+@@ -1110,6 +1106,23 @@ dom_exception _dom_document_adopt_node(dom_document *doc,
+ 		return DOM_NOT_SUPPORTED_ERR;
+ 	}
+ 
++	/* (OSSys) The node itself, as DOM says: taken from its parent, then
++	 * given, with all that is under it, to this document. */
++	if (n->type != DOM_ATTRIBUTE_NODE) {
++		parent = n->parent;
++		if (parent != NULL) {
++			err = dom_node_remove_child(parent, node,
++					(void *) &tmp);
++			if (err != DOM_NO_ERR)
++				return err;
++			dom_node_unref(tmp);
++		}
++		_dom_node_adopt(n, doc);
++		dom_node_ref(node);
++		*result = node;
++		return DOM_NO_ERR;
++	}
++
+ 	err = dom_document_dup_node(doc, node, true, result, DOM_NODE_ADOPTED);
+ 	if (err != DOM_NO_ERR) {
+ 		*result = NULL;
+@@ -1446,6 +1459,11 @@ dom_exception dom_document_dup_node(dom_document *doc, dom_node *node,
+ 	if (err != DOM_NO_ERR)
+ 		return err;
+ 
++	/* (OSSys) the copy is this document's (a copy is made in the node's
++	 * own) */
++	if (ret->owner != doc)
++		_dom_node_adopt(ret, doc);
++
+ 	if (n->type == DOM_ATTRIBUTE_NODE) {
+ 		_dom_attr_set_specified((dom_attr *) node, true);
+ 		deep = true;
+diff --git a/src/core/element.c b/src/core/element.c
+index 88f9ac5..a07a6a5 100644
+--- a/src/core/element.c
++++ b/src/core/element.c
+@@ -160,6 +160,28 @@ static dom_attr_list * _dom_element_attr_list_next(const dom_attr_list *n)
+ 	return (dom_attr_list *)(n->list.next);
+ }
+ 
++/**
++ * (OSSys) Adopt an element's attribute nodes into another document
++ *
++ * \param e      The element
++ * \param doc    The document
++ * \param adopt  What adopts a node and what is under it
++ */
++void _dom_element_adopt_attributes(struct dom_element *e,
++		struct dom_document *doc,
++		void (*adopt)(struct dom_node_internal *, struct dom_document *))
++{
++	dom_attr_list *a = e->attributes;
++
++	if (a == NULL)
++		return;
++	do {
++		if (a->attr != NULL)
++			adopt((struct dom_node_internal *) a->attr, doc);
++		a = _dom_element_attr_list_next(a);
++	} while (a != e->attributes);
++}
++
+ /**
+  * Unlink an attribute list node from its linked list
+  *
+diff --git a/src/core/element.h b/src/core/element.h
+index fb946b7..93b0167 100644
+--- a/src/core/element.h
++++ b/src/core/element.h
+@@ -240,4 +240,10 @@ dom_exception _dom_element_get_id(struct dom_element *ele, dom_string **id);
+ 
+ extern const struct dom_element_vtable _dom_element_vtable;
+ 
++/* (OSSys) adopt an element's attribute nodes into another document */
++struct dom_node_internal;
++void _dom_element_adopt_attributes(struct dom_element *e,
++		struct dom_document *doc,
++		void (*adopt)(struct dom_node_internal *, struct dom_document *));
++
+ #endif
+diff --git a/src/core/node.c b/src/core/node.c
+index da63d96..2cd31f8 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -731,12 +731,12 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
+ 	
+ 	assert(node != NULL);
+ 	
+-	/* Ensure that new_child and node are owned by the same document */
+-	if ((new_child->type == DOM_DOCUMENT_TYPE_NODE && 
++	/* Ensure that new_child and node are owned by the same document
++	 * (OSSys: a node of another document is adopted, as DOM says, once
++	 * it is known that it may be inserted) */
++	if (new_child->type == DOM_DOCUMENT_TYPE_NODE && 
+ 			new_child->owner != NULL && 
+-			new_child->owner != node->owner) ||
+-			(new_child->type != DOM_DOCUMENT_TYPE_NODE &&
+-			new_child->owner != node->owner))
++			new_child->owner != node->owner)
+ 		return DOM_WRONG_DOCUMENT_ERR;
+ 
+ 	/* Ensure node isn't read only */
+@@ -775,6 +775,11 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
+ 		_dom_node_detach(new_child);
+ 	}
+ 
++	/* (OSSys) a node of another document becomes this one's */
++	if (new_child->type != DOM_DOCUMENT_TYPE_NODE &&
++			new_child->owner != node->owner)
++		_dom_node_adopt(new_child, node->owner);
++
+ 	/* When a Node is attached, it should be removed from the pending 
+ 	 * list */
+ 	dom_node_remove_pending(new_child);
+@@ -877,8 +882,9 @@ dom_exception _dom_node_replace_child(dom_node_internal *node,
+ 			new_child->type == DOM_ELEMENT_NODE))
+ 		return DOM_NOT_SUPPORTED_ERR;
+ 
+-	/* Ensure that new_child and node are owned by the same document */
+-	if (new_child->owner != node->owner)
++	/* (OSSys) a node of another document is adopted below */
++	if (new_child->type == DOM_DOCUMENT_TYPE_NODE &&
++			new_child->owner != node->owner)
+ 		return DOM_WRONG_DOCUMENT_ERR;
+ 
+ 	/* Ensure node isn't read only */
+@@ -929,6 +935,10 @@ dom_exception _dom_node_replace_child(dom_node_internal *node,
+ 		_dom_node_detach(new_child);
+ 	}
+ 
++	/* (OSSys) a node of another document becomes this one's */
++	if (new_child->owner != node->owner)
++		_dom_node_adopt(new_child, node->owner);
++
+ 	/* When a Node is attached, it should be removed from the pending 
+ 	 * list */
+ 	dom_node_remove_pending(new_child);
+@@ -2283,6 +2293,60 @@ dom_exception _dom_node_try_destroy(dom_node_internal *node)
+         return DOM_NO_ERR;
+ }
+ 
++/* (OSSys) One node of a tree being adopted, and its attributes. */
++static void adopt_tree(dom_node_internal *top, struct dom_document *doc);
++static void adopt_one(dom_node_internal *n, struct dom_document *doc)
++{
++	bool pending = n->pending_list.prev != &n->pending_list;
++
++	if (pending)
++		list_del(&n->pending_list);
++	n->owner = doc;
++	if (pending)
++		list_append(&doc->pending_nodes, &n->pending_list);
++	if (n->type == DOM_ELEMENT_NODE)
++		_dom_element_adopt_attributes((struct dom_element *) n, doc,
++				adopt_tree);
++}
++
++static void adopt_tree(dom_node_internal *top, struct dom_document *doc)
++{
++	dom_node_internal *n = top;
++
++	for (;;) {
++		adopt_one(n, doc);
++		if (n->first_child != NULL) {
++			n = n->first_child;
++			continue;
++		}
++		while (n != top && n->next == NULL)
++			n = n->parent;
++		if (n == top)
++			break;
++		n = n->next;
++	}
++}
++
++/**
++ * (OSSys) Give a node, with its attributes and everything under it, to
++ * another document, in place (DOM's "adopt"). The node has no parent. The
++ * document it leaves is destroyed if nothing else keeps it.
++ *
++ * \param node  The node
++ * \param doc   The document to adopt it into
++ */
++void _dom_node_adopt(dom_node_internal *node, struct dom_document *doc)
++{
++	struct dom_document *old = node->owner;
++
++	if (doc == NULL || old == doc)
++		return;
++	assert(node->parent == NULL);
++	adopt_tree(node, doc);
++	if (old != NULL)
++		_dom_document_try_destroy(old);
++}
++
+ /**
+  * To add some node to the pending list, when a node is removed from its parent
+  * or an attribute is removed from its element
+diff --git a/src/core/node.h b/src/core/node.h
+index 36cdd7d..cb2b89e 100644
+--- a/src/core/node.h
++++ b/src/core/node.h
+@@ -285,6 +285,8 @@ dom_exception _dom_merge_adjacent_text(dom_node_internal *p,
+ dom_exception _dom_node_try_destroy(dom_node_internal *node);
+ 
+ /* To add some node to the pending list */
++/* (OSSys) adopt a node, and what is under it, into another document */
++void _dom_node_adopt(dom_node_internal *node, struct dom_document *doc);
+ void _dom_node_mark_pending(dom_node_internal *node);
+ #define dom_node_mark_pending(n) _dom_node_mark_pending(\
+ 		(dom_node_internal *) (n))

@@ -1,0 +1,292 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 1153dcc..d6ef843 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -98,6 +98,71 @@ static bool html_css_of_document(const struct html_stylesheet *s)
+ 	return s->node == NULL || !shadow_in_tree(s->node);
+ }
+ 
++/* (OSSys) The element a document's style sheet comes from: a style or a link
++ * element. */
++static dom_node *html_css_element(const struct html_stylesheet *s)
++{
++	return s->node != NULL ? s->node : s->element;
++}
++
++/* (OSSys) Whether a node is in the document. */
++static bool html_css_connected(html_content *c, dom_node *n)
++{
++	bool in = false;
++	return c->document != NULL && n != NULL &&
++		dom_node_contains((dom_node *) c->document, n, &in) ==
++		DOM_NO_ERR && in;
++}
++
++/* (OSSys) Whether a comes before b in the document (both in it). */
++#define ORDER_DEPTH 256
++static bool html_css_precedes(dom_node *a, dom_node *b)
++{
++	dom_node *ca[ORDER_DEPTH], *cb[ORDER_DEPTH], *n, *p;
++	int na = 0, nb = 0, i;
++
++	/* (the chains from each up to the root, without references: the
++	 * tree holds them) */
++	for (n = a; n != NULL && na < ORDER_DEPTH; n = p) {
++		ca[na++] = n;
++		p = NULL;
++		if (dom_node_get_parent_node(n, &p) != DOM_NO_ERR)
++			p = NULL;
++		if (p != NULL)
++			dom_node_unref(p);
++	}
++	for (n = b; n != NULL && nb < ORDER_DEPTH; n = p) {
++		cb[nb++] = n;
++		p = NULL;
++		if (dom_node_get_parent_node(n, &p) != DOM_NO_ERR)
++			p = NULL;
++		if (p != NULL)
++			dom_node_unref(p);
++	}
++	/* (from the root down, the first place they part) */
++	for (i = 1; i <= na && i <= nb && ca[na - i] == cb[nb - i]; i++)
++		;
++	if (i > na)
++		return true;	/* (a holds b) */
++	if (i > nb)
++		return false;	/* (b holds a) */
++	/* (two siblings: is b after a?) */
++	n = ca[na - i];
++	dom_node_ref(n);
++	while (n != NULL) {
++		dom_node *next = NULL;
++		if (n == cb[nb - i]) {
++			dom_node_unref(n);
++			return true;
++		}
++		if (dom_node_get_next_sibling(n, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(n);
++		n = next;
++	}
++	return false;
++}
++
+ /**
+  * (OSSys) Once the page has its selection context, a style sheet that changes
+  * or comes later goes into a new one: the old context is let go before any
+@@ -322,6 +387,8 @@ html_create_style_element(html_content *c, dom_node *style)
+ 	c->stylesheets[c->stylesheet_count].link = NULL;
+ 	c->stylesheets[c->stylesheet_count].modified = false;
+ 	c->stylesheets[c->stylesheet_count].unused = false;
++	c->stylesheets[c->stylesheet_count].detached = false;
++	c->stylesheets[c->stylesheet_count].element = NULL;
+ 	c->stylesheet_count++;
+ 
+ 	return c->stylesheets + (c->stylesheet_count - 1);
+@@ -403,13 +470,14 @@ void html_css_node_removed(html_content *c, dom_node *node)
+ 	for (unsigned int i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+ 		struct html_stylesheet *s = &c->stylesheets[i];
+ 		bool inside = false;
+-		if (s->unused || s->node == NULL || !html_css_of_document(s))
++		if (s->unused || html_css_element(s) == NULL ||
++				!html_css_of_document(s))
+ 			continue;
+ 		/* (the sheet's element, or one inside the node; looked for
+ 		 * without taking references, which could free a node the
+ 		 * parser holds no reference to) */
+-		if (dom_node_contains(node, s->node, &inside) == DOM_NO_ERR &&
+-				inside) {
++		if (dom_node_contains(node, html_css_element(s), &inside) ==
++				DOM_NO_ERR && inside) {
+ 			/* (only out of the document: one taken out of a tree
+ 			 * a script is building still applies once that is put
+ 			 * in) */
+@@ -422,6 +490,9 @@ void html_css_node_removed(html_content *c, dom_node *node)
+ 			if (!connected)
+ 				break;
+ 			s->unused = true;
++			/* (a link's sheet waits to be put back) */
++			if (s->node == NULL)
++				s->detached = true;
+ 			changed = true;
+ 		}
+ 	}
+@@ -438,15 +509,23 @@ static void html_css_recheck_moved(void *pw)
+ {
+ 	html_content *c = pw;
+ 
++	bool changed = false;
++
+ 	for (unsigned int i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+ 		struct html_stylesheet *s = &c->stylesheets[i];
+-		bool in = false;
+-		if (!s->unused || s->node == NULL || c->document == NULL)
++		if (!s->unused || html_css_element(s) == NULL ||
++				!html_css_connected(c, html_css_element(s)))
+ 			continue;
+-		if (dom_node_contains((dom_node *) c->document, s->node,
+-				&in) == DOM_NO_ERR && in)
++		if (s->node != NULL) {
+ 			html_css_process_style(c, s->node);
++		} else if (s->detached) {
++			/* (a link put into the document) */
++			s->unused = s->detached = false;
++			changed = true;
++		}
+ 	}
++	if (changed)
++		html_css_refresh_selection(c);
+ }
+ 
+ /* exported function documented in html/css.h */
+@@ -454,10 +533,11 @@ void html_css_subtree_inserted(html_content *c, dom_node *node)
+ {
+ 	for (unsigned int i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+ 		struct html_stylesheet *s = &c->stylesheets[i];
++		dom_node *e = html_css_element(s);
+ 		bool inside = false;
+-		if (!s->unused || s->node == NULL || s->node == node)
++		if (!s->unused || e == NULL || e == node)
+ 			continue;
+-		if (dom_node_contains(node, s->node, &inside) == DOM_NO_ERR &&
++		if (dom_node_contains(node, e, &inside) == DOM_NO_ERR &&
+ 				inside) {
+ 			guit->misc->schedule(0, html_css_recheck_moved, c);
+ 			return;
+@@ -520,9 +600,10 @@ bool html_css_process_style(html_content *c, dom_node *node)
+ 		return false;
+ 	}
+ 
+-	/* (OSSys) an element taken out and put back (moved) applies again */
++	/* (OSSys) an element taken out and put back (moved) applies again;
++	 * one put into a tree outside the document does not apply */
+ 	bool was_unused = s->unused;
+-	s->unused = false;
++	s->unused = !html_css_connected(c, node);
+ 
+ 	exc = dom_element_get_attribute(node, corestring_dom_media, &val);
+ 	if (exc == DOM_NO_ERR && val != NULL) {
+@@ -591,6 +672,19 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
+ 		dom_string_unref(media);
+ 	}
+ 
++	/* (OSSys) a link taken out and put back: its sheet applies again */
++	for (unsigned int i = STYLESHEET_START; i < htmlc->stylesheet_count;
++			i++) {
++		struct html_stylesheet *s = &htmlc->stylesheets[i];
++		if (s->element != node || !s->detached)
++			continue;
++		if (html_css_connected(htmlc, node)) {
++			s->unused = s->detached = false;
++			html_css_refresh_selection(htmlc);
++		}
++		return true;
++	}
++
+ 	/* href='...' */
+ 	exc = dom_element_get_attribute(node, corestring_dom_href, &href);
+ 	if (exc != DOM_NO_ERR || href == NULL)
+@@ -621,10 +715,15 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
+ 	}
+ 
+ 	htmlc->stylesheets = stylesheets;
++	htmlc->stylesheets[htmlc->stylesheet_count].element = NULL;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].node = NULL;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].link = NULL;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].modified = false;
+-	htmlc->stylesheets[htmlc->stylesheet_count].unused = false;
++	/* (OSSys) one in a tree outside the document is fetched, and applies
++	 * once it is put in */
++	htmlc->stylesheets[htmlc->stylesheet_count].detached =
++		htmlc->stylesheets[htmlc->stylesheet_count].unused =
++		!html_css_connected(htmlc, node);
+ 
+ 	/* start fetch */
+ 	child.charset = htmlc->encoding;
+@@ -642,6 +741,7 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
+ 		goto no_memory;
+ 
+ 	htmlc->stylesheets[htmlc->stylesheet_count].link = dom_node_ref(node);
++	htmlc->stylesheets[htmlc->stylesheet_count].element = dom_node_ref(node);
+ 	htmlc->stylesheet_count++;
+ 
+ 	htmlc->base.active++;
+@@ -706,6 +806,9 @@ nserror html_css_free_stylesheets(html_content *html)
+ 		if (html->stylesheets[i].link != NULL) {
+ 			dom_node_unref(html->stylesheets[i].link);
+ 		}
++		if (html->stylesheets[i].element != NULL) {
++			dom_node_unref(html->stylesheets[i].element);
++		}
+ 	}
+ 	free(html->stylesheets);
+ 
+@@ -842,9 +945,36 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
+ 		}
+ 	}
+ 
+-	/* Add sheets to it */
++	/* (OSSys) the author's sheets in the order of their elements in the
++	 * document, wherever they were put */
++	uint32_t *order = malloc(sizeof *order * (c->stylesheet_count + 1));
++	uint32_t n = 0;
++	if (order == NULL) {
++		css_select_ctx_destroy(select_ctx);
++		return NSERROR_NOMEM;
++	}
+ 	for (i = STYLESHEET_BASE; i != c->stylesheet_count; i++) {
+-		const struct html_stylesheet *hsheet = &c->stylesheets[i];
++		const struct html_stylesheet *s = &c->stylesheets[i];
++		uint32_t j = n++;
++		order[j] = i;
++		if (i < STYLESHEET_START || s->unused ||
++				html_css_element(s) == NULL)
++			continue;
++		while (j > 0 && order[j - 1] >= STYLESHEET_START &&
++				!html_css_precedes(html_css_element(
++				&c->stylesheets[order[j - 1]]),
++				html_css_element(s))) {
++			order[j] = order[j - 1];
++			j--;
++		}
++		order[j] = i;
++	}
++
++	/* Add sheets to it */
++	for (uint32_t k = 0; k != n; k++) {
++		const struct html_stylesheet *hsheet;
++		i = order[k];
++		hsheet = &c->stylesheets[i];
+ 		css_stylesheet *sheet = NULL;
+ 		css_origin origin = CSS_ORIGIN_AUTHOR;
+ 
+@@ -884,11 +1014,13 @@ html_css_new_selection_context(html_content *c, css_select_ctx **ret_select_ctx)
+ 							      origin,
+ 							      "screen");
+ 			if (css_ret != CSS_OK) {
++				free(order);
+ 				css_select_ctx_destroy(select_ctx);
+ 				return css_error_to_nserror(css_ret);
+ 			}
+ 		}
+ 	}
++	free(order);
+ 
+ 	/* return new selection context to caller */
+ 	*ret_select_ctx = select_ctx;
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 55477d7..750b725 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -62,6 +62,11 @@ struct html_stylesheet {
+ 	struct dom_node *link;
+ 	bool modified;
+ 	bool unused;
++	/** (OSSys) a link's sheet out of the document, to apply when its
++	 * element is put in */
++	bool detached;
++	/** (OSSys) the link element its sheet came from (referenced) */
++	struct dom_node *element;
+ };
+ 
+ 

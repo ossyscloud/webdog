@@ -113,8 +113,9 @@ function invoke(t, e, phase, st) {
 	}
 	currentEvent = outer;
 }
-function dispatch(target, e) {
-	const st = { stop: false, immediate: false, native: false };
+function dispatch(target, e, native) {
+	/* (native: NetSurf calls the on... handler itself) */
+	const st = { stop: false, immediate: false, native: !!native };
 	const path = [];
 	/* (From a shadow tree, on through its host.) */
 	if (target !== G) { for (let n = parentOrHost(target); n; n = parentOrHost(n)) path.push(n); if (path.length && path[path.length - 1].nodeType === DOCUMENT) path.push(G); }
@@ -203,10 +204,10 @@ def(G, "dispatchEvent", function (e) { return dispatch(G, e); });
 function fireOnWindow(e) { return dispatch(G, e); }
 const selfReported = new WeakSet(); /* promises made only to put an error on the console: no unhandledrejection for them */
 function reportError(err) { const p = Promise.reject(err); selfReported.add(p); }
-/* (Called by NetSurf for the window's load event, before the onload handler.) */
+/* (Called by NetSurf for the window's load event, before the onload handler, which it calls itself.) */
 def(N, "fireWindowEvent", function (type) {
 	if (type === "load") { setReady("complete"); N.frameLoaded(); }
-	dispatch(G, new Event(type));
+	dispatch(G, new Event(type), true);
 });
 
 /* Event constructors: the bindings make events only with document.createEvent. */
@@ -861,12 +862,30 @@ function writeStyle(el, m) {
 	const text = [...m].map(([k, v]) => `${k}: ${v}`).join("; ");
 	if (text) el.setAttribute("style", text + ";"); else el.removeAttribute("style");
 }
+/* (A property is one libcss reads, or a custom property; a value is set only if libcss reads it for the property,
+ * as browsers ignore what they cannot parse. An element in another namespace (SVG, whose style libsvgtiny reads
+ * for itself) takes any.) */
+const htmlStyled = (el) => HTMLElementP.isPrototypeOf(el);
+const cssKnown = new Map();
+function cssProperty(name) {
+	if (name.startsWith("--")) return name.length > 2;
+	let r = cssKnown.get(name);
+	if (r === undefined) { r = /^-?[a-z][a-z0-9-]*$/.test(name) && N.css("supports", `(${name}:inherit)`); cssKnown.set(name, r); }
+	return r;
+}
 const styleMethods = {
 	getPropertyValue(el, name) { return parseStyle(el.getAttribute("style")).get(propName(name)) || ""; },
 	setProperty(el, name, value, prio) {
+		name = propName(name);
+		const html = htmlStyled(el);
+		if (html && !cssProperty(name)) return;
 		const m = parseStyle(el.getAttribute("style"));
-		if (value === null || value === "") m.delete(propName(name));
-		else m.set(propName(name), String(value) + (prio ? " !important" : ""));
+		if (value === null || value === undefined || String(value) === "") m.delete(name);
+		else {
+			prio = prio === undefined || prio === null ? "" : String(prio).toLowerCase();
+			if ((prio !== "" && prio !== "important") || (html && !cssSupportsDecl(name, String(value)))) return;
+			m.set(name, String(value) + (prio ? " !important" : ""));
+		}
 		writeStyle(el, m);
 	},
 	removeProperty(el, name) { const m = parseStyle(el.getAttribute("style")), k = propName(name), old = m.get(k) || ""; m.delete(k); writeStyle(el, m); return old; },
@@ -875,6 +894,7 @@ getter(HTMLElementP, "style", function () {
 	let s = styles.get(this);
 	if (s) return s;
 	const el = this;
+	const known = htmlStyled(el) ? cssProperty : (name) => name !== "";
 	s = new Proxy({}, {
 		get(t, k) {
 			if (typeof k !== "string") return undefined;
@@ -882,14 +902,19 @@ getter(HTMLElementP, "style", function () {
 			if (k === "cssText") return el.getAttribute("style") || "";
 			if (k === "length") return parseStyle(el.getAttribute("style")).size;
 			if (/^\d+$/.test(k)) return [...parseStyle(el.getAttribute("style")).keys()][+k];
-			return parseStyle(el.getAttribute("style")).get(kebab(k)) || "";
+			const name = kebab(k);
+			if (name.startsWith("--") || !known(name)) return t[k];
+			return parseStyle(el.getAttribute("style")).get(name) || "";
 		},
 		set(t, k, v) {
 			if (k === "cssText") { if (v) el.setAttribute("style", String(v)); else el.removeAttribute("style"); return true; }
-			styleMethods.setProperty(el, kebab(k), v === null || v === undefined ? "" : String(v));
+			const name = typeof k === "string" ? kebab(k) : "";
+			/* (a name that is no property, or a custom property's, is an ordinary property of the object, as in browsers) */
+			if (name.startsWith("--") || !known(name)) { t[k] = v; return true; }
+			styleMethods.setProperty(el, name, v === null || v === undefined ? "" : String(v));
 			return true;
 		},
-		has: (t, k) => typeof k === "string",
+		has: (t, k) => typeof k === "string" && (k in styleMethods || k === "cssText" || k === "length" || !k.startsWith("--") && known(kebab(k))) || k in t,
 	});
 	styles.set(this, s);
 	return s;
@@ -1130,8 +1155,20 @@ def(DocumentP, "createComment", function (data) {
 	if (!("data" in P)) getter(P, "data", function () { return this.nodeValue; }, function (v) { this.nodeValue = String(v); });
 	return c;
 });
-def(DocumentP, "importNode", function (n, deep) { return n.cloneNode(!!deep); });
-def(DocumentP, "adoptNode", function (n) { if (n.parentNode) n.parentNode.removeChild(n); return n; });
+/* importNode: a copy made in this document; adoptNode: the node itself, moved into it (libdom's, ossys_native.c). */
+const notDocument = (n) => { if (n && n.nodeType === 9) throw new DOMException("a document cannot be adopted or imported", "NotSupportedError"); };
+def(DocumentP, "importNode", function (n, deep) {
+	notDocument(n);
+	const c = N.adopt("import", this, n, !!deep);
+	if (c && c.nodeType === FRAGMENT && Object.getPrototypeOf(c) !== FragmentP) Object.setPrototypeOf(c, FragmentP);
+	/* (as a copy is: a custom element's is upgraded at once) */
+	if (c && ceDefs.size) {
+		if (c.nodeType === ELEMENT) { const d = ceLookup(c); if (d) ceUpgrade(c, d, false); }
+		if (deep) walk(c, (e) => { const d = ceLookup(e); if (d) ceUpgrade(e, d, false); });
+	}
+	return c;
+});
+def(DocumentP, "adoptNode", function (n) { notDocument(n); return N.adopt("adopt", this, n); });
 def(DocumentP, "createRange", function () { return { setStart() { }, setEnd() { }, selectNodeContents() { }, collapse() { }, getBoundingClientRect: ElementP.getBoundingClientRect, createContextualFragment: fragment }; });
 /* TreeWalker and NodeIterator (what to show by node type, a filter), over the tree as it is. */
 const NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4,
@@ -1294,16 +1331,10 @@ def(G, "requestAnimationFrame", function (fn) {
 def(G, "cancelAnimationFrame", function (id) { const t = frames.get(id); if (t !== undefined) { clearTimeout(t); frames.delete(id); } });
 def(G, "requestIdleCallback", function (fn) { return setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 10 }), 1); });
 def(G, "cancelIdleCallback", function (id) { clearTimeout(id); });
-/* matchMedia: the window's width, and (prefers-reduced-motion) as the page's style sheets see it (the desktop's
- * setting: N.reducedMotion()). A list with a listener (or onchange) hears "change" when the motion setting
+/* matchMedia: the query list read and matched by libcss as the page's @media rules are (the window's size,
+ * prefers-color-scheme, prefers-reduced-motion, the desktop's setting; a feature it does not know does not match). A list with a listener (or onchange) hears "change" when the motion setting
  * changes (N.mediaChanged, from NetSurf). */
-function mediaMatches(q) {
-	const w = G.innerWidth, m = /\((min|max)-width:\s*(\d+)px\)/.exec(q);
-	let matches = m ? (m[1] === "min" ? w >= +m[2] : w <= +m[2]) : /^\s*(all|screen)\s*$/.test(q);
-	const rm = /\(\s*prefers-reduced-motion\s*(?::\s*([a-z-]+)\s*)?\)/i.exec(q);
-	if (rm) { const reduce = N.reducedMotion(); matches = rm[1] ? rm[1].toLowerCase() === (reduce ? "reduce" : "no-preference") : reduce; }
-	return matches;
-}
+function mediaMatches(q) { return N.css("media", q); }
 eventClass("MediaQueryListEvent", ["media", "matches"], { media: "", matches: false });
 const mediaWatched = new Set();
 class MediaQueryList extends Target {
@@ -2105,7 +2136,38 @@ for (const L of new Set([Object.getPrototypeOf(G.location), G.Location && G.Loca
 }
 def(G, "URLSearchParams", URLSearchParams);
 
-/* CSS: escape() and supports() (by what libcss parses, it says yes to any property and value). */
+/* CSS: escape() and supports(), answered by libcss's own reading, as @supports is: supports(property, value)
+ * holds if the declaration does (the value must be one value: brackets balanced, no "{", "}", ";" or "!"), and
+ * supports(condition) if the condition does, or does in brackets. */
+function cssOneValue(v) {
+	const open = [];
+	for (let i = 0; i < v.length; i++) {
+		const c = v[i];
+		if (c === "\\") { i++; continue; }
+		if (c === '"' || c === "'") {
+			for (i++; i < v.length && v[i] !== c; i++) { if (v[i] === "\\") i++; else if (v[i] === "\n") return false; }
+			if (i >= v.length) return false;
+			continue;
+		}
+		if (c === "/" && v[i + 1] === "*") { const e = v.indexOf("*/", i + 2); if (e < 0) return false; i = e + 1; continue; }
+		if (c === "(") open.push(")"); else if (c === "[") open.push("]");
+		else if (c === ")" || c === "]") { if (open.pop() !== c) return false; }
+		else if (c === "{" || c === "}" || c === ";" || c === "!") return false;
+	}
+	return open.length === 0;
+}
+const cssDeclOk = new Map();
+function cssSupportsDecl(prop, value) {
+	prop = String(prop); value = String(value);
+	const key = prop + "\0" + value;
+	let r = cssDeclOk.get(key);
+	if (r === undefined) {
+		r = /^-?(?:[A-Za-z_]|-|[^\0-\x7f])(?:[\w-]|[^\0-\x7f])*$/.test(prop) && cssOneValue(value) && N.css("supports", `(${prop}:${value})`);
+		if (cssDeclOk.size > 512) cssDeclOk.clear();
+		cssDeclOk.set(key, r);
+	}
+	return r;
+}
 def(G, "CSS", {
 	escape(v) {
 		const s = String(v);
@@ -2120,7 +2182,11 @@ def(G, "CSS", {
 		}
 		return r;
 	},
-	supports(a, b) { return b === undefined ? /:/.test(String(a)) : true; },
+	supports(a, b) {
+		if (arguments.length >= 2) return cssSupportsDecl(a, b);
+		const t = String(a);
+		return N.css("supports", t) || N.css("supports", `(${t})`);
+	},
 });
 
 /* ---- storage ----------------------------------------------------------------- */

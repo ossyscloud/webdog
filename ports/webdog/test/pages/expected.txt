@@ -83,6 +83,7 @@ events.CustomEvent
 events.window-listener
 events.EventTarget-prototype
 events.kept-target
+events.window-onload-once
 events.img-load-once
 events.img-complete-natural
 events.img-available
@@ -236,6 +237,8 @@ geometry.flex-item-width
 geometry.intrinsic-widths
 style.computed-intrinsic
 geometry.flex-absolute-child
+geometry.flex-items-blockified
+geometry.scrollbar-none
 style.computed-contents
 geometry.contents-added
 style.computed-border-box
@@ -324,6 +327,9 @@ dom.mutation-observer
 dom.mutation-records
 dom.resize-observer
 dom.resize-first
+dom.import-node
+dom.adopt-node
+dom.append-adopts
 css.var-root-shown
 css.var-inherit-shown
 css.var-fallback-shown
@@ -517,6 +523,8 @@ styles.still-rewritten
 styles.moved
 styles.inserted-inside
 styles.moved-inside
+styles.document-order
+styles.out-of-document
 anim.opacity-drawn
 anim.opacity-zero-hidden
 anim.moved-drawn
@@ -783,6 +791,10 @@ supports.nested
 supports.media-inside
 supports.layer-inside
 supports.malformed
+supports.script-pair
+supports.script-condition
+media.script-agrees
+style.script-properties
 property.initial
 property.declared
 property.not-inherited

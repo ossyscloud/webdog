@@ -28,6 +28,14 @@ body { margin: 0; background: #ffffff; }
 @supports (display: flex) { @media (max-width: 1px) { #sup-media-no { width: 171px; } } }
 @supports (display: nonsense) { @layer y { #sup-layer-no { width: 172px; } } }
 @supports display: flex { #sup-bad { width: 173px; } }
+/* matchMedia must agree with @media */
+@media (orientation: landscape) { #mm0 { width: 190px; } }
+@media (hover: hover) { #mm1 { width: 190px; } }
+@media (min-width: 1px) and (pointer: fine) { #mm2 { width: 190px; } }
+@media print { #mm3 { width: 190px; } }
+@media screen and (max-width: 99999px) { #mm4 { width: 190px; } }
+@media (prefers-color-scheme: dark) { #mm5 { width: 190px; } }
+@media (min-width: 30em), (max-width: 1px) { #mm6 { width: 190px; } }
 /* selectors: pseudo-classes and pseudo-elements that are known and never match, in lists */
 #sel-list, ::backdrop, ::file-selector-button { width: 180px; }
 #sel-host, :host { width: 181px; }
@@ -81,6 +89,8 @@ body { margin: 0; background: #ffffff; }
 <div id="sup-media-no" class="b"></div>
 <div id="sup-layer-no" class="b"></div>
 <div id="sup-bad" class="b"></div>
+<div id="mm0" class="b"></div><div id="mm1" class="b"></div><div id="mm2" class="b"></div><div id="mm3" class="b"></div>
+<div id="mm4" class="b"></div><div id="mm5" class="b"></div><div id="mm6" class="b"></div>
 <div id="p-initial" class="b"></div>
 <div id="p-parent"><div id="p-own" class="b"></div><div id="p-not-inherited" class="b"></div><div id="p-inherited" class="b"></div></div>
 <div id="p-inherit-initial" class="b"></div>
@@ -126,6 +136,32 @@ window.addEventListener("load", function () { setTimeout(function () {
   T("supports.media-inside", function () { return wantw("sup-media-no", 10); });
   T("supports.layer-inside", function () { return wantw("sup-layer-no", 10); });
   T("supports.malformed", function () { return wantw("sup-bad", 10); });
+  T("supports.script-pair", function () {
+    var c = [["display", "flex", true], ["display", "nonsense", false], ["no-such-property", "1px", false], ["--x", "1", true],
+      ["color", "red !important", false], ["color", "red) or (display: flex", false], ["width", "calc(1px + 1%)", true]];
+    for (var i = 0; i < c.length; i++) if (CSS.supports(c[i][0], c[i][1]) !== c[i][2]) return c[i].join(" ");
+    return true;
+  });
+  T("supports.script-condition", function () {
+    var c = [["(display: flex) and (color: red)", true], ["display: flex", true], ["(display: nonsense)", false],
+      ["selector(:has(a))", true], ["(a: b) or (display: block)", true], ["(no-such: 1)", false], ["(display: flex) {", false]];
+    for (var i = 0; i < c.length; i++) if (CSS.supports(c[i][0]) !== c[i][1]) return c[i].join(" ");
+    return true;
+  });
+  T("media.script-agrees", function () {
+    var q = ["(orientation: landscape)", "(hover: hover)", "(min-width: 1px) and (pointer: fine)", "print",
+      "screen and (max-width: 99999px)", "(prefers-color-scheme: dark)", "(min-width: 30em), (max-width: 1px)"];
+    for (var i = 0; i < q.length; i++) if (matchMedia(q[i]).matches !== (w("mm" + i) === 190)) return q[i];
+    return matchMedia("").matches === true && matchMedia("(nonsense)").matches === false || "empty or nonsense";
+  });
+  T("style.script-properties", function () {
+    var s = document.getElementById("mm0").style;
+    if (!("display" in s) || "--x" in s || "noSuchProperty" in s || s.noSuchProperty !== undefined) return "in";
+    s.width = "bogus"; if (s.width !== "") return "invalid kept " + s.width;
+    s.width = "12px"; if (s.width !== "12px") return "valid " + s.width;
+    s.setProperty("width", "13px", "nonsense"); if (s.width !== "12px") return "priority " + s.width;
+    s.expando = 1; return s.expando === 1 || "expando";
+  });
   T("property.initial", function () { return wantw("p-initial", 77); });
   T("property.declared", function () { return wantw("p-own", 55); });
   T("property.not-inherited", function () { return wantw("p-not-inherited", 77); });

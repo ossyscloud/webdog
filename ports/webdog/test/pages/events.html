@@ -4,6 +4,7 @@
 var dclSeen = false;
 document.addEventListener("DOMContentLoaded", function () { dclSeen = true; R("events.DOMContentLoaded", true); });
 window.addEventListener("load", function () { R("events.load", true); R("events.DOMContentLoaded-before-load", dclSeen); });
+var onloads = 0; window.onload = function () { onloads++; };
 </script></head>
 <body>
 <img id="pic" src="/img/00ff00.png" width="80" height="40" onload="window.picAttr = (window.picAttr || 0) + 1" onerror="window.picErr = 1">
@@ -100,6 +101,7 @@ setTimeout(function () {
 }, 300);
 setTimeout(function () {
   var p = document.getElementById("pic");
+  T("events.window-onload-once", function () { return onloads === 1 || onloads; });
   T("events.img-load-once", function () { return (window.picAttr === 1 && picListener === 1 && !window.picErr) || window.picAttr + " " + picListener; });
   T("events.img-complete-natural", function () { return (p.complete === true && p.naturalWidth === 80 && p.naturalHeight === 40 && p.currentSrc === p.src) || p.complete + " " + p.naturalWidth; });
   // (A picture the page has already is shown at once by another img with its address: laid out at its size

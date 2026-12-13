@@ -49,8 +49,8 @@
  *   "the windows of frames" below).
  *   srcdoc(markup, base), frameLoaded(): the documents of iframes with no address (about:srcdoc/<n>), and the
  *   load event of a frame's element.
- *   reducedMotion(): whether the page's (prefers-reduced-motion) reads "reduce" (NetSurf calls
- *   __ossys.mediaChanged when that changes: ossys_native_media_changed).
+ *   css(what, text): a supports condition or a media query list, decided by libcss as @supports and @media
+ *   are (NetSurf calls __ossys.mediaChanged when the page's media change: ossys_native_media_changed).
  *   worker(op, ...): dedicated workers, each a runtime on a thread of its own, and structured clone
  *   (worker.c, included below).
  *
@@ -86,6 +86,7 @@
 #include "html/private.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/box_manipulate.h"
 #include "html/box_construct.h"
 #include "html/shadow.h"
 #include "html/webinput.h"
@@ -1937,6 +1938,31 @@ static struct dom_node *node_arg(duk_context *ctx, duk_idx_t idx)
 	return np != NULL && np->parent.is_node ? np->node : NULL;
 }
 
+/* adopt(op, document, node, deep): "import" gives a copy of the node (and with deep what is under it) made in the
+ * document; "adopt" moves the node itself, and all under it, into the document (libdom's own). Either throws as DOM
+ * does if the node cannot be. */
+static duk_ret_t n_adopt(duk_context *ctx)
+{
+	const char *op = duk_safe_to_string(ctx, 0);
+	struct dom_node *doc = node_arg(ctx, 1), *n = node_arg(ctx, 2), *r = NULL;
+	dom_node_type t = DOM_ELEMENT_NODE;
+	dom_exception err;
+	if (doc == NULL || n == NULL || dom_node_get_node_type(doc, &t) != DOM_NO_ERR || t != DOM_DOCUMENT_NODE)
+		return duk_error(ctx, DUK_ERR_TYPE_ERROR, "not a document and a node");
+	if (dom_node_get_node_type(n, &t) == DOM_NO_ERR && t == DOM_DOCUMENT_NODE)
+		return duk_error(ctx, DUK_ERR_ERROR, "NotSupportedError: a document cannot be adopted or imported");
+	if (strcmp(op, "import") == 0)
+		err = dom_document_import_node((dom_document *)doc, n, duk_to_boolean(ctx, 3), &r);
+	else
+		err = dom_document_adopt_node((dom_document *)doc, n, &r);
+	if (err != DOM_NO_ERR || r == NULL)
+		return duk_error(ctx, DUK_ERR_ERROR, "NotSupportedError: the node cannot be %s", op[0] == 'i' ? "imported" : "adopted");
+	bool ok = dukky_push_node(ctx, r);
+	dom_node_unref(r);
+	if (!ok) duk_push_null(ctx);
+	return 1;
+}
+
 /* scriptAsync(element, value?): a script element's "force async" flag (libdom's non-blocking flag),
  * which its async property reads and setting it clears: a script made by a script runs as soon as it
  * can unless async was set false, when it runs in order with others like it. */
@@ -2281,8 +2307,10 @@ static duk_ret_t n_geometry(duk_context *ctx)
 	int pw = b->padding[LEFT] + b->width + b->padding[RIGHT], ph = b->padding[TOP] + b->height + b->padding[BOTTOM];
 	v[4] = b->border[LEFT].width;
 	v[5] = b->border[TOP].width;
-	v[6] = pw - (b->scroll_y != NULL ? SCROLLBAR_WIDTH : 0);
-	v[7] = ph - (b->scroll_x != NULL ? SCROLLBAR_WIDTH : 0);
+	/* (scrollbars hidden by scrollbar-width: none take no room) */
+	bool bars = !box_scrollbar_hidden(b);
+	v[6] = pw - (b->scroll_y != NULL && bars ? SCROLLBAR_WIDTH : 0);
+	v[7] = ph - (b->scroll_x != NULL && bars ? SCROLLBAR_WIDTH : 0);
 	if (v[6] < 0) v[6] = 0;
 	if (v[7] < 0) v[7] = 0;
 	/* (An inline box has no client area.) */
@@ -2485,8 +2513,17 @@ static duk_ret_t n_scroll_window(duk_context *ctx)
 /* scrollElement(element, left, top): a scrolling element's own scroll (where it has scroll bars). */
 static duk_ret_t n_scroll_element(duk_context *ctx)
 {
-	struct box *b = box_of(page_of(ctx), node_arg(ctx, 0));
+	struct page *p = page_of(ctx);
+	struct box *b = box_of(p, node_arg(ctx, 0));
 	if (b == NULL) return 0;
+	/* (a scroll container not yet drawn has no scrollbars yet: made now, as drawing would) */
+	if (b->style != NULL && (b->scroll_x == NULL || b->scroll_y == NULL)) {
+		uint8_t ox = css_computed_overflow_x(b->style), oy = css_computed_overflow_y(b->style);
+		bool bottom = ox == CSS_OVERFLOW_SCROLL || (ox == CSS_OVERFLOW_AUTO && box_hscrollbar_present(b));
+		bool right = oy == CSS_OVERFLOW_SCROLL || (oy == CSS_OVERFLOW_AUTO && box_vscrollbar_present(b));
+		if (((bottom && b->scroll_x == NULL) || (right && b->scroll_y == NULL)) && b->parent != NULL)
+			box_handle_scrollbars((struct content *)p->htmlc, b, bottom, right);
+	}
 	if (b->scroll_x != NULL && !duk_is_undefined(ctx, 1) && !duk_is_null(ctx, 1)) scrollbar_set(b->scroll_x, duk_to_int(ctx, 1), false);
 	if (b->scroll_y != NULL && !duk_is_undefined(ctx, 2) && !duk_is_null(ctx, 2)) scrollbar_set(b->scroll_y, duk_to_int(ctx, 2), false);
 	return 0;
@@ -2758,6 +2795,7 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 	/* (OSSys) object-fit, aspect-ratio and transform (as the matrix it comes to, as browsers give it) */
 	PUT_ENUM("object-fit", boxed ? css_computed_object_fit(s) : CSS_OBJECT_FIT_FILL, "", "fill", "contain", "cover", "none",
 		 "scale-down");
+	PUT_ENUM("scrollbar-width", css_computed_scrollbar_width(s), "", "auto", "thin", "none");	/* (OSSys) */
 	{
 		css_fixed r = 0;
 		char buf[32];
@@ -3351,13 +3389,25 @@ static duk_ret_t n_focused(duk_context *ctx)
 	return 1;
 }
 
-/* reducedMotion(): whether the page's (prefers-reduced-motion) is "reduce" (the desktop's setting, html.c), for
- * matchMedia. */
-static duk_ret_t n_reduced_motion(duk_context *ctx)
+/* css("supports", text): whether a supports condition holds, as for @supports (libcss's own reading);
+ * css("media", text): whether a media query list matches the page's media now, as for @media. For CSS.supports
+ * and matchMedia. */
+static duk_ret_t n_css(duk_context *ctx)
 {
-	struct page *p = page_of(ctx);
-	lwc_string *m = p != NULL && p->htmlc != NULL ? p->htmlc->media.prefers_reduced_motion : NULL;
-	duk_push_boolean(ctx, m != NULL && lwc_string_length(m) == 6);
+	const char *what = duk_safe_to_string(ctx, 0);
+	duk_size_t len = 0;
+	const char *text = duk_safe_to_lstring(ctx, 1, &len);
+	bool r = false;
+	if (strcmp(what, "supports") == 0) {
+		if (css_stylesheet_supports((const uint8_t *)text, len, &r) != CSS_OK) r = false;
+	} else if (strcmp(what, "media") == 0) {
+		struct page *p = page_of(ctx);
+		struct html_content *h = p != NULL ? p->htmlc : NULL;
+		if (h != NULL &&
+		    css_select_media_matches(h->select_ctx, (const uint8_t *)text, len, &h->unit_len_ctx, &h->media, &r) != CSS_OK)
+			r = false;
+	}
+	duk_push_boolean(ctx, r);
 	return 1;
 }
 
@@ -3665,7 +3715,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "realm", n_realm, 0 }, { "frameWindow", n_frame_window, 1 }, { "relative", n_relative, 2 }, { "frameList", n_frame_list, 1 },
 		{ "frameElement", n_frame_element, 0 }, { "srcdoc", n_srcdoc, 2 }, { "frameLoaded", n_frame_loaded, 0 }, { "windowFor", n_window_for, 1 }, { "windowAlive", n_window_alive, 1 },
 		{ "navigateWindow", n_navigate_window, 2 }, { "postMessage", n_post_message, 3 },
-		{ "reducedMotion", n_reduced_motion, 0 },
+		{ "css", n_css, 2 }, { "adopt", n_adopt, 4 },
 		{ "state", n_state, 3 },	/* (OSSys element state) */
 		{ "canvas", canvas2d_native, DUK_VARARGS },	/* (OSSys canvas) */
 		{ "image", image_native, DUK_VARARGS },	/* (OSSys images) */

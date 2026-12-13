@@ -1,0 +1,151 @@
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index 20eac33..a8fbb30 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -906,6 +906,14 @@ bool box_hscrollbar_present(const struct box * const box)
+ }
+ 
+ 
++/* exported interface documented in html/box_inspect.h */
++bool box_scrollbar_hidden(const struct box *box)
++{
++	return box->style != NULL && css_computed_scrollbar_width(box->style) ==
++			CSS_SCROLLBAR_WIDTH_NONE;
++}
++
++
+ /* Exported function documented in html/box.h */
+ struct box *
+ box_pick_text_box(struct html_content *html,
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index a218326..d27dbd6 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -112,6 +112,12 @@ bool box_vscrollbar_present(const struct box *box);
+  */
+ bool box_hscrollbar_present(const struct box *box);
+ 
++/**
++ * (OSSys) Whether a scroll container's scrollbars are hidden (scrollbar-width:
++ * none): it scrolls still, but they take no room and are not drawn.
++ */
++bool box_scrollbar_hidden(const struct box *box);
++
+ 
+ /**
+  * Peform pick text on browser window contents to locate the box under
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index e13cf38..569af4e 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -38,6 +38,7 @@
+ #include "html/interaction.h"
+ #include "html/box.h"
+ #include "html/box_manipulate.h"
++#include "html/box_inspect.h"
+ 
+ 
+ /**
+@@ -337,7 +338,9 @@ box_handle_scrollbars(struct content *c,
+ 			data->c = c;
+ 			data->box = box;
+ 			res = scrollbar_create(true,
+-					       visible_width - (right ? SCROLLBAR_WIDTH : 0),
++					       visible_width - (right &&
++						       !box_scrollbar_hidden(box) ?
++						       SCROLLBAR_WIDTH : 0),
+ 					       full_width,
+ 					       visible_width,
+ 					       data,
+@@ -349,7 +352,8 @@ box_handle_scrollbars(struct content *c,
+ 		} else {
+ 			scrollbar_set_extents(box->scroll_x,
+ 					visible_width -
+-					(right ? SCROLLBAR_WIDTH : 0),
++					(right && !box_scrollbar_hidden(box) ?
++					SCROLLBAR_WIDTH : 0),
+ 					visible_width, full_width);
+ 		}
+ 	}
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 0770a6c..140d902 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -780,6 +780,7 @@ get_mouse_action_node(html_content *html,
+ 				/* mouse inside padding box */
+ 
+ 				if ((box->scroll_y != NULL) &&
++				    !box_scrollbar_hidden(box) &&
+ 				    (x > (padding_right - SCROLLBAR_WIDTH))) {
+ 					/* mouse above vertical box scroll */
+ 
+@@ -789,6 +790,7 @@ get_mouse_action_node(html_content *html,
+ 					break;
+ 
+ 				} else if ((box->scroll_x != NULL) &&
++					   !box_scrollbar_hidden(box) &&
+ 					   (y > (padding_bottom -
+ 							SCROLLBAR_WIDTH))) {
+ 					/* mouse above horizontal box scroll */
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index cef0ef7..d301e7c 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1800,7 +1800,7 @@ static void layout_block_add_scrollbar(struct box *box, int which)
+ 
+ 	assert(box->type == BOX_BLOCK && (which == RIGHT || which == BOTTOM));
+ 
+-	if (box->style == NULL)
++	if (box->style == NULL || box_scrollbar_hidden(box))
+ 		return;
+ 
+ 	overflow_x = css_computed_overflow_x(box->style);
+@@ -1935,6 +1935,9 @@ bool layout_table(
+ 
+ 				overflow_x = css_computed_overflow_x(c->style);
+ 				overflow_y = css_computed_overflow_y(c->style);
++				if (box_scrollbar_hidden(c))	/* (OSSys) */
++					overflow_x = overflow_y =
++						CSS_OVERFLOW_HIDDEN;
+ 
+ 				if (overflow_x == CSS_OVERFLOW_SCROLL ||
+ 						overflow_x ==
+@@ -2729,12 +2732,15 @@ layout_float_find_dimensions(
+ 	struct box_border *border = box->border;
+ 	enum css_overflow_e overflow_x = css_computed_overflow_x(style);
+ 	enum css_overflow_e overflow_y = css_computed_overflow_y(style);
++	/* (OSSys: none with scrollbar-width: none) */
++	bool bars = css_computed_scrollbar_width(style) !=
++			CSS_SCROLLBAR_WIDTH_NONE;
+ 	int scrollbar_width_x =
+-			(overflow_x == CSS_OVERFLOW_SCROLL ||
++			bars && (overflow_x == CSS_OVERFLOW_SCROLL ||
+ 			 overflow_x == CSS_OVERFLOW_AUTO) ?
+ 			SCROLLBAR_WIDTH : 0;
+ 	int scrollbar_width_y =
+-			(overflow_y == CSS_OVERFLOW_SCROLL ||
++			bars && (overflow_y == CSS_OVERFLOW_SCROLL ||
+ 			 overflow_y == CSS_OVERFLOW_AUTO) ?
+ 			SCROLLBAR_WIDTH : 0;
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 333d9c9..35dad31 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2242,13 +2242,14 @@ bool html_redraw_box(const html_content *html, struct box *box,
+ 			return false;
+ 		}
+ 
+-		if (box->scroll_x != NULL)
++		/* (OSSys: not drawn with scrollbar-width: none) */
++		if (box->scroll_x != NULL && !box_scrollbar_hidden(box))
+ 			scrollbar_redraw(box->scroll_x,
+ 					x_parent + box->x,
+ 					y_parent + box->y + box->padding[TOP] +
+ 					box->height + box->padding[BOTTOM] -
+ 					SCROLLBAR_WIDTH, clip, scale, ctx);
+-		if (box->scroll_y != NULL)
++		if (box->scroll_y != NULL && !box_scrollbar_hidden(box))
+ 			scrollbar_redraw(box->scroll_y,
+ 					x_parent + box->x + box->padding[LEFT] +
+ 					box->width + box->padding[RIGHT] -

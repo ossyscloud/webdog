@@ -171,6 +171,18 @@ T("dom.mutation-observer", function () {
   p.appendChild(document.createElement("b")); p.setAttribute("title", "a"); p.setAttribute("title", "b"); host.removeChild(p);
   return true;
 });
+// (importNode copies into this document; adoptNode, and appendChild of another document's node, move it here)
+(function () {
+  var d = document.implementation.createHTMLDocument("x"), e = d.createElement("p"), host = document.createElement("div");
+  e.textContent = "t"; e.setAttribute("title", "a");
+  var i = document.importNode(e, true);
+  T("dom.import-node", function () { return (i !== e && i.ownerDocument === document && i.firstChild.ownerDocument === document && e.ownerDocument === d && i.getAttribute("title") === "a") || "no"; });
+  var a = document.adoptNode(e);
+  T("dom.adopt-node", function () { return (a === e && e.ownerDocument === document && e.firstChild.ownerDocument === document && e.getAttributeNode("title").ownerDocument === document) || "no"; });
+  var s = d.createElement("span"); d.body.appendChild(s); document.body.appendChild(host); host.appendChild(s);
+  T("dom.append-adopts", function () { return (s.parentNode === host && s.ownerDocument === document && d.body.childNodes.length === 0) || "no"; });
+  document.body.removeChild(host);
+})();
 T("dom.resize-observer", function () {
   var el = document.createElement("div"); el.style.width = "40px"; el.style.height = "10px"; document.body.appendChild(el);
   new ResizeObserver(function (e, o) { o.disconnect(); document.body.removeChild(el); R("dom.resize-first", e.length === 1 && e[0].target === el && e[0].contentRect.width === 40, e[0] && e[0].contentRect.width); }).observe(el);

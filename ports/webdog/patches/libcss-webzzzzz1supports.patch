@@ -1,0 +1,176 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index d2e1b6c..5ce55a6 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -250,6 +250,12 @@ css_error css_select_style(css_select_ctx *ctx, void *node,
+ 		css_select_results **result);
+ css_error css_select_results_destroy(css_select_results *results);
+ 
++/* (OSSys) whether a media query list matches, as for @media */
++css_error css_select_media_matches(css_select_ctx *ctx,
++		const uint8_t *text, size_t len,
++		const css_unit_ctx *unit_ctx, const css_media *media,
++		bool *matches);
++
+ css_error css_select_font_faces(css_select_ctx *ctx,
+ 		const css_media *media,
+ 		const css_unit_ctx *unit_ctx,
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 0cd2da4..156816b 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -143,6 +143,10 @@ css_error css_stylesheet_append_data(css_stylesheet *sheet,
+ 		const uint8_t *data, size_t len);
+ css_error css_stylesheet_data_done(css_stylesheet *sheet);
+ 
++/* (OSSys) whether a supports condition holds, as for @supports */
++css_error css_stylesheet_supports(const uint8_t *cond, size_t len,
++		bool *holds);
++
+ css_error css_stylesheet_next_pending_import(css_stylesheet *parent,
+ 		lwc_string **url);
+ css_error css_stylesheet_register_import(css_stylesheet *parent,
+diff --git a/src/select/select.c b/src/select/select.c
+index f9f05e2..5b7a58c 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -26,6 +26,8 @@
+ #include "select/select.h"
+ #include "select/strings.h"
+ #include "select/unit.h"
++#include "parse/mq.h"
++#include "parse/propstrings.h"
+ #include "utils/parserutilserror.h"
+ #include "utils/utils.h"
+ 
+@@ -3208,3 +3210,57 @@ void dump_chain(const css_selector *selector)
+ }
+ #endif
+ 
++
++/**
++ * (OSSys) Whether a media query list matches, decided as for an @media rule's
++ * (a list that cannot be read is "not all"; an empty one is "all").
++ *
++ * \param ctx       Selection context (its interned strings are used), or NULL
++ * \param text      The list's text (UTF-8)
++ * \param len       Its length in bytes
++ * \param unit_ctx  Unit conversion context
++ * \param media     The media to match
++ * \param matches   Set to whether it matches
++ * \return CSS_OK, or an error
++ */
++css_error css_select_media_matches(css_select_ctx *ctx,
++		const uint8_t *text, size_t len,
++		const css_unit_ctx *unit_ctx, const css_media *media,
++		bool *matches)
++{
++	lwc_string **strings;
++	css_mq_query *m = NULL;
++	css_error error;
++	size_t i;
++
++	*matches = false;
++	for (i = 0; i < len; i++)
++		if (text[i] != ' ' && text[i] != '\t' && text[i] != '\n' &&
++				text[i] != '\r' && text[i] != '\f')
++			break;
++	if (i == len) {
++		*matches = true;
++		return CSS_OK;
++	}
++	error = css__propstrings_get(&strings);
++	if (error != CSS_OK)
++		return error;
++	error = css_parse_media_query(strings, text, len, &m);
++	if (error == CSS_OK && m != NULL) {
++		if (ctx != NULL) {
++			*matches = mq__list_match(m, unit_ctx, media, &ctx->str);
++		} else {
++			/* (no context yet: strings of its own) */
++			css_select_strings str;
++			memset(&str, 0, sizeof str);
++			if (css_select_strings_intern(&str) == CSS_OK)
++				*matches = mq__list_match(m, unit_ctx, media,
++						&str);
++			css_select_strings_unref(&str);
++		}
++	}
++	if (m != NULL)
++		css__mq_query_destroy(m);
++	css__propstrings_unref();
++	return CSS_OK;
++}
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 7cd0a6e..4eee2db 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -2352,3 +2352,68 @@ size_t _rule_size(const css_rule *r)
+ 
+ 	return bytes;
+ }
++
++/* (OSSys) A URL in a condition is kept as it is written. */
++static css_error supports_resolve(void *pw, const char *base, lwc_string *rel,
++		lwc_string **abs)
++{
++	UNUSED(pw);
++	UNUSED(base);
++	*abs = lwc_string_ref(rel);
++	return CSS_OK;
++}
++
++/**
++ * (OSSys) Whether a supports condition holds, decided exactly as for an
++ * @supports rule: the condition is read as the prelude of one, in a sheet of
++ * its own, and holds if the rule's contents would apply.
++ *
++ * \param cond   The condition's text (UTF-8)
++ * \param len    Its length in bytes
++ * \param holds  Set to whether it holds
++ * \return CSS_OK, or CSS_NOMEM
++ */
++css_error css_stylesheet_supports(const uint8_t *cond, size_t len,
++		bool *holds)
++{
++	css_stylesheet_params params;
++	css_stylesheet *sheet = NULL;
++	const css_rule *rule;
++	css_error error;
++	size_t i;
++
++	*holds = false;
++	/* (A brace or a semicolon would end the prelude early.) */
++	for (i = 0; i < len; i++)
++		if (cond[i] == '{' || cond[i] == '}' || cond[i] == ';')
++			return CSS_OK;
++	memset(&params, 0, sizeof params);
++	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
++	params.level = CSS_LEVEL_DEFAULT;
++	params.charset = "UTF-8";
++	params.url = "about:blank";
++	params.resolve = supports_resolve;
++	error = css_stylesheet_create(&params, &sheet);
++	if (error != CSS_OK)
++		return error;
++	error = css_stylesheet_append_data(sheet,
++			(const uint8_t *) "@supports ", 10);
++	if ((error == CSS_OK || error == CSS_NEEDDATA) && len > 0)
++		error = css_stylesheet_append_data(sheet, cond, len);
++	if (error == CSS_OK || error == CSS_NEEDDATA)
++		error = css_stylesheet_append_data(sheet,
++				(const uint8_t *) "\n{}", 3);
++	if (error == CSS_OK || error == CSS_NEEDDATA)
++		error = css_stylesheet_data_done(sheet);
++	rule = sheet->rule_list;
++	if ((error == CSS_OK || error == CSS_IMPORTS_PENDING) &&
++			rule != NULL && rule->next == NULL &&
++			rule->type == CSS_RULE_MEDIA) {
++		const css_rule_media *m = (const css_rule_media *) rule;
++		*holds = m->media != NULL && m->media->next == NULL &&
++				m->media->negate_type == 0 &&
++				m->media->cond == NULL;
++	}
++	css_stylesheet_destroy(sheet);
++	return error == CSS_NOMEM ? CSS_NOMEM : CSS_OK;
++}

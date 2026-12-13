@@ -1,0 +1,45 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index c157eff..04cb46d 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -557,6 +557,20 @@ box_get_attribute(dom_node *n,
+ }
+ 
+ 
++/* (OSSys) A form control's box: a block if its display is block-level, else an
++ * inline block. */
++static box_type box_gadget_type(struct box *box)
++{
++	switch (css_computed_display_static(box->style)) {
++	case CSS_DISPLAY_GRID:
++	case CSS_DISPLAY_FLEX:
++	case CSS_DISPLAY_BLOCK:
++		return BOX_BLOCK;
++	default:
++		return BOX_INLINE_BLOCK;
++	}
++}
++
+ /**
+  * Helper function for adding textarea widget to box.
+  *
+@@ -819,7 +833,9 @@ box_button(dom_node *n,
+ 	box->flags |= IS_REPLACED;
+ 	gadget->box = box;
+ 
+-	box->type = BOX_INLINE_BLOCK;
++	/* (OSSys) a block when its display says so (a flex or grid item is
++	 * blockified), as for text inputs */
++	box->type = box_gadget_type(box);
+ 
+ 	/* Just render the contents */
+ 
+@@ -1838,7 +1854,7 @@ box_select(dom_node *n,
+ 		return true;
+ 	}
+ 
+-	box->type = BOX_INLINE_BLOCK;
++	box->type = box_gadget_type(box);	/* (OSSys) as for buttons */
+ 	box->gadget = gadget;
+ 	box->flags |= IS_REPLACED;
+ 	gadget->box = box;
