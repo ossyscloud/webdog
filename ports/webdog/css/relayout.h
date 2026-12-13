@@ -112,6 +112,9 @@ enum relayout_part {
 	RELAYOUT_REFORMAT,	/**< laid out and told (within the above) */
 	RELAYOUT_INPUT,		/**< text fields found again (within the above) */
 	RELAYOUT_PROVISIONAL,	/**< a provisional tree laid out */
+	RELAYOUT_KEPT,		/**< elements' styles kept (html/keep.c) */
+	RELAYOUT_KEEP_DIFFER,	/**< with WEBDOG_STYLE=check, kept ones that
+				 * differ from those selected anew */
 	RELAYOUT_N
 };
 

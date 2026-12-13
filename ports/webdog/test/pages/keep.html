@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html><head><title>Styles kept</title><script src="check.js"></script>
+<style>
+body { margin: 0; font: 12px sans-serif; }
+#pad div { height: 1px; }
+.big p { margin: 0; height: 2px; }
+.dk .t { color: rgb(0, 0, 200); }
+.t { color: rgb(10, 20, 30); }
+.on + .sb { width: 200px; }
+.sb { width: 50px; height: 4px; }
+.on2 ~ div .deep { height: 7px; }
+.deep { height: 3px; }
+#lst > li:first-child { color: rgb(200, 0, 0); }
+#lst > li { color: rgb(0, 100, 0); }
+.em { height: 9px; }
+.em:empty { height: 0; }
+#inh { font-size: 12px; }
+#inh.large { font-size: 20px; }
+.ma .mv { width: 10px; height: 2px; }
+.mb .mv { width: 20px; height: 2px; }
+input:checked + .lab { color: rgb(0, 150, 150); }
+.lab { color: rgb(1, 2, 3); }
+#vr .vin { width: var(--w, 5px); height: 2px; }
+</style></head>
+<body>
+<!-- Changes made after load while the whole box tree is built again (more changes than are noted one by one):
+     what nothing could have changed keeps its styles (html/keep.c), and what each change could change is
+     selected again, as a tree built from scratch would have it. -->
+<div id="pad"></div>
+<div id="big" class="big"></div>
+<div id="anc"><div><p class="t" id="t1">text</p></div></div>
+<div><div id="sa"></div><div class="sb" id="sb"></div></div>
+<div><div id="g0"></div><div></div><div><div class="deep" id="deep"></div></div></div>
+<ul id="lst"><li id="li1">one</li><li>two</li></ul>
+<div class="em" id="em"></div>
+<div id="inh"><span id="inh-in">text</span></div>
+<div class="ma" id="ma"><div class="mv" id="mv"></div></div><div class="mb" id="mb"></div>
+<div><input type="checkbox" id="cb"><span class="lab" id="lab">label</span></div>
+<div id="vr"><div><div class="vin" id="vin"></div></div></div>
+<div id="st" style="width: 30px; height: 3px"></div>
+<script>
+function $(id) { return document.getElementById(id); }
+for (var i = 0; i < 40; i++) $("pad").appendChild(document.createElement("div"));
+for (var i = 0; i < 200; i++) { var p = document.createElement("p"); p.textContent = "p" + i; $("big").appendChild(p); }
+var z = 0;
+// (more changes than are noted one by one: the whole tree is built again when the layout is next asked for)
+function many() { for (var i = 0; i < 40; i++) $("pad").children[i].setAttribute("data-z", String(z++)); }
+function kept() { var k = __ossysKeptCounts(); return k[0]; }
+function col(id) { return getComputedStyle($(id)).color; }
+window.addEventListener("load", function () { setTimeout(function () {
+  // (the first tree built again after load: the units it was selected against become known)
+  many(); document.body.offsetHeight;
+  T("keep.kept-elsewhere", function () {
+    var k0 = kept();
+    many(); $("sa").setAttribute("data-q", "1");
+    document.body.offsetHeight;
+    var k1 = kept();
+    return k1 - k0 >= 200 || [k0, k1].join(",");
+  });
+  T("keep.ancestor-class", function () {
+    var c0 = col("t1");
+    many(); $("anc").className = "dk";
+    var c1 = col("t1");
+    return (/10, 20, 30/.test(c0) && /0, 0, 200/.test(c1)) || c0 + " " + c1;
+  });
+  T("keep.next-sibling", function () {
+    many(); $("sa").className = "on";
+    return $("sb").offsetWidth === 200 || $("sb").offsetWidth;
+  });
+  T("keep.later-sibling-descendant", function () {
+    many(); $("g0").className = "on2";
+    return $("deep").offsetHeight === 7 || $("deep").offsetHeight;
+  });
+  T("keep.first-child", function () {
+    var li = document.createElement("li"); li.textContent = "zero";
+    many(); $("lst").insertBefore(li, $("lst").firstChild);
+    var a = getComputedStyle(li).color, b = col("li1");
+    return (/200, 0, 0/.test(a) && /0, 100, 0/.test(b)) || a + " " + b;
+  });
+  T("keep.empty", function () {
+    var h0 = $("em").offsetHeight;
+    many(); $("em").textContent = "x";
+    var h1 = $("em").offsetHeight;
+    many(); $("em").textContent = "";
+    var h2 = $("em").offsetHeight;
+    return (h0 === 0 && h1 === 9 && h2 === 0) || [h0, h1, h2].join(",");
+  });
+  T("keep.inherited", function () {
+    many(); $("inh").className = "large";
+    var f = getComputedStyle($("inh-in")).fontSize;
+    return f === "20px" || f;
+  });
+  T("keep.moved", function () {
+    many(); $("mb").appendChild($("mv"));
+    return $("mv").offsetWidth === 20 || $("mv").offsetWidth;
+  });
+  T("keep.state-sibling", function () {
+    many(); $("cb").checked = true;
+    var c = col("lab");
+    return /0, 150, 150/.test(c) || c;
+  });
+  T("keep.custom-property", function () {
+    many(); $("vr").style.setProperty("--w", "44px");
+    return $("vin").offsetWidth === 44 || $("vin").offsetWidth;
+  });
+  T("keep.inline-style", function () {
+    many(); $("st").style.width = "70px";
+    return $("st").offsetWidth === 70 || $("st").offsetWidth;
+  });
+  // (a style sheet added: nothing is kept, and the new rule applies to what was kept before)
+  var s = document.createElement("style"); s.textContent = ".big p { height: 3px; }";
+  document.head.appendChild(s);
+  setTimeout(function () {
+    many();
+    var h = $("big").offsetHeight;
+    R("keep.sheet-added", h === 600, h);
+  }, 300);
+}, 100); });
+</script>
+</body></html>

@@ -1058,3 +1058,15 @@ partial.relayout-iframe
 partial.relayout-repeated
 partial.relayout-as-fresh
 partial.relayout-picture-arrives
+keep.kept-elsewhere
+keep.ancestor-class
+keep.next-sibling
+keep.later-sibling-descendant
+keep.first-child
+keep.empty
+keep.inherited
+keep.moved
+keep.state-sibling
+keep.custom-property
+keep.inline-style
+keep.sheet-added

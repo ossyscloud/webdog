@@ -95,6 +95,7 @@
 #include "html/webstate.h"	/* (OSSys element state) */
 #include "html/restyle.h"
 #include "html/relayout.h"
+#include "html/keep.h"
 #include "html/html_layer.h"	/* (OSSys painting order) */
 #include "html/form_internal.h"	/* (OSSys platform: form submission) */
 #include "html/webfont.h"	/* (OSSys platform: document.fonts) */
@@ -3631,6 +3632,14 @@ static duk_ret_t n_state(duk_context *ctx)
 	}
 	if (strcmp(what, "layouts") == 0) {	/* (the layouts done: for the tests) */
 		duk_push_uint(ctx, c->layout_gen);
+		return 1;
+	}
+	if (strcmp(what, "kept") == 0) {	/* (styles kept: html/keep.c) */
+		unsigned k = 0, sel = 0;
+		html_keep_counts(c, &k, &sel);
+		duk_push_array(ctx);
+		duk_push_uint(ctx, k); duk_put_prop_index(ctx, -2, 0);
+		duk_push_uint(ctx, sel); duk_put_prop_index(ctx, -2, 1);
 		return 1;
 	}
 	if (strcmp(what, "counts") == 0) {

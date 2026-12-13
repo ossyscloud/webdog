@@ -50,6 +50,7 @@
 #define NETSURF_HTML_RESTYLE_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 struct html_content;
 struct dom_node;
@@ -91,6 +92,14 @@ void html_restyle_forget(struct html_content *c);
 
 /** The document's style sheets changed (a new selection context). */
 void html_restyle_sheets_changed(struct html_content *c);
+
+/** (OSSys) The flags of the document's sheets' dependencies
+ * (CSS_SIBLING_DEP_*); false if they are not known. */
+bool html_restyle_deps(struct html_content *c, uint32_t *flags);
+
+/** (OSSys) Whether an attribute change (DOMAttrModified) may change the
+ * styles of the element's following siblings (true if not known). */
+bool html_restyle_attr_siblings(struct html_content *c, struct dom_event *evt);
 
 /** What the last part took (ms), for pacing. */
 unsigned html_restyle_took(struct html_content *c);

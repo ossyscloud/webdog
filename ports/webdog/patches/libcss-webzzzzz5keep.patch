@@ -1,0 +1,121 @@
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -196,6 +196,11 @@
+  * pseudo-class, :empty, a negation, the universal selector alone): any
+  * element or text put in or taken out may change what it matches */
+ #define CSS_SIBLING_DEP_HAS_STRUCTURE	32u
++/** (OSSys) a structural pseudo-class (:first-child, :nth-of-type...) is used
++ * anywhere: what children an element has may change their styles */
++#define CSS_SIBLING_DEP_STRUCTURAL	64u
++/** (OSSys) a sibling combinator ("+", "~") is used anywhere */
++#define CSS_SIBLING_DEP_COMBINATOR	128u
+ /** What the compounds before a sibling combinator test, and what the
+  * compounds of :has()'s selectors test, by name. */
+ typedef enum css_sibling_dep_kind {
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -266,6 +266,10 @@
+ 		css_select_handler *handler, void *pw,
+ 		css_select_results **result);
+ css_error css_select_results_destroy(css_select_results *results);
++/* (OSSys) Results of another selection, the same styles (referenced): for a
++ * program that keeps an element's styles while nothing they depend on
++ * changed. NULL if there is no memory. */
++css_select_results *css_select_results_share(const css_select_results *results);
+ 
+ /* (OSSys) whether a media query list matches, as for @media */
+ css_error css_select_media_matches(css_select_ctx *ctx,
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -518,6 +518,10 @@
+ } css_style_difference;
+ css_style_difference css_computed_style_compare(const css_computed_style *a,
+ 		const css_computed_style *b);
++/* (OSSys) Whether two computed styles are the same in every value (as the
++ * arena that shares them judges). */
++bool css_computed_style_equal(const css_computed_style *a,
++		const css_computed_style *b);
+ 
+ uint8_t css_computed_row_gap(
+ 		const css_computed_style *style,
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -1090,6 +1090,24 @@
+ 			strncasecmp(lwc_string_data(qname->name), "empty", 5) == 0)
+ 		sheet->sibling_flags |= CSS_SIBLING_DEP_EMPTY_USED;
+ 
++	/* (OSSys) a structural pseudo-class: an element's style depends on
++	 * what siblings it has */
++	if (type == CSS_SELECTOR_PSEUDO_CLASS && qname->name != NULL) {
++		static const char *const structural[] = { "first-child",
++			"last-child", "only-child", "nth-child",
++			"nth-last-child", "first-of-type", "last-of-type",
++			"only-of-type", "nth-of-type", "nth-last-of-type",
++			NULL };
++		size_t len = lwc_string_length(qname->name);
++		int k;
++		for (k = 0; structural[k] != NULL; k++)
++			if (strlen(structural[k]) == len &&
++					strncasecmp(lwc_string_data(qname->name),
++					structural[k], len) == 0)
++				sheet->sibling_flags |=
++						CSS_SIBLING_DEP_STRUCTURAL;
++	}
++
+ 	return CSS_OK;
+ }
+ 
+@@ -1665,6 +1683,7 @@
+ 	if (type == CSS_COMBINATOR_SIBLING ||
+ 			type == CSS_COMBINATOR_GENERIC_SIBLING) {
+ 		const css_selector *s = a;
++		sheet->sibling_flags |= CSS_SIBLING_DEP_COMBINATOR;
+ 		for (;;) {
+ 			sibling_note_compound(sheet, s, 0);
+ 			if (s->combinator == NULL ||
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -1589,6 +1589,22 @@
+ 	return CSS_OK;
+ }
+ 
++/* Exported function documented in public select.h header. */
++css_select_results *css_select_results_share(const css_select_results *results)
++{
++	css_select_results *r;
++	uint32_t i;
++
++	if (results == NULL)
++		return NULL;
++	r = calloc(1, sizeof *r);
++	if (r == NULL)
++		return NULL;
++	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++)
++		r->styles[i] = css__computed_style_ref(results->styles[i]);
++	return r;
++}
++
+ /**
+  * Search a selection context for defined font faces
+  *
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -85,6 +85,18 @@
+ 	return CSS_OK;
+ }
+ 
++/* Exported function documented in public computed.h header (OSSys). */
++bool css_computed_style_equal(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	if (a == b)
++		return true;
++	if (a == NULL || b == NULL)
++		return false;
++	return css__arena_styles_equal((css_computed_style *) a,
++			(css_computed_style *) b);
++}
++
+ /**
+  * Destroy a computed style
+  *

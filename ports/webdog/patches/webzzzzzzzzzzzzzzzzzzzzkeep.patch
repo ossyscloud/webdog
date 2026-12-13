@@ -1,0 +1,355 @@
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -245,6 +245,13 @@
+ 	struct box_relayout rl;
+ 
+ 	/**
++	 * (OSSys) When its styles were selected (a number of html/keep.c's
++	 * counter), and whether what is under it may keep theirs.
++	 */
++	unsigned keep_seq;
++	bool keep_kids;
++
++	/**
+ 	 * INLINE_END box corresponding to this INLINE box, or INLINE
+ 	 * box corresponding to this INLINE_END box.
+ 	 */
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -168,6 +168,8 @@
+ 	box->iframe = NULL;
+ 	box->node = NULL;
+ 	box->rl = (struct box_relayout) { 0 };
++	box->keep_seq = 0;
++	box->keep_kids = false;
+ 
+ 	return box;
+ }
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -276,6 +276,9 @@
+ 	 * so that only the part of the tree it touches is built again
+ 	 * (html/restyle.c), or NULL */
+ 	struct html_restyle *restyle;
++	/** (OSSys) Elements' styles kept when the tree is built again
++	 * (html/keep.c). */
++	struct html_keep *keep;
+ 
+ 	/** (OSSys) The query containers selection has asked about
+ 	 * (html/cq.c), or NULL */
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -20,6 +20,7 @@
+ 	anim.c			\
+ 	cq.c			\
+ 	relayout.c		\
++	keep.c			\
+ 	img_choose.c		\
+ 	restyle.c		\
+ 	webinput.c		\
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -51,6 +51,7 @@
+ #include "html/form_internal.h"
+ #include "html/shadow.h"
+ #include "html/relayout.h"
++#include "html/keep.h"
+ 
+ /**
+  * Context for box tree construction
+@@ -86,6 +87,8 @@
+ 	struct box *inline_container;
+ 	/** Whether the current node is the root of the DOM tree */
+ 	bool node_is_root;
++	/** (OSSys) The box parent_style is from (html/keep.c) */
++	const struct box *parent_box;
+ };
+ 
+ static const content_type image_types = CONTENT_IMAGE;
+@@ -225,6 +228,7 @@
+ 					parent_box->styles->styles[
+ 						CSS_PSEUDO_ELEMENT_NONE] :
+ 					parent_box->style;
++				props->parent_box = parent_box;
+ 				props->href = parent_box->href;
+ 				props->target = parent_box->target;
+ 				props->title = parent_box->title;
+@@ -297,12 +301,45 @@
+ box_get_style(html_content *c,
+ 	      const css_computed_style *parent_style,
+ 	      const css_computed_style *root_style,
+-	      dom_node *n)
++	      dom_node *n,
++	      const struct box *parent_box,
++	      bool top,
++	      bool root,
++	      struct keep_note *note)
+ {
+ 	dom_string *s = NULL;
+ 	css_stylesheet *inline_style = NULL;
+ 	css_select_results *styles;
+ 	nscss_select_ctx ctx;
++	const struct box *old = NULL;
++	double t0 = 0;
++	bool keep = html_keep_on(c);
++
++	/* (OSSys) The styles of its old box, if nothing they depend on
++	 * changed (html/keep.c); else what libcss kept of its last selection
++	 * goes, and it is selected anew. */
++	note->seq = 0;
++	note->kids = false;
++	note->kept = false;
++	note->own = false;
++	if (keep) {
++		if (html_relayout_debug & RELAYOUT_TIMES)
++			t0 = html_relayout_clock();
++		old = box_for_node(n);
++		styles = html_keep_style(c, n, old, parent_box, top, note);
++		if (styles != NULL && !html_keep_checking()) {
++			if (html_relayout_debug & RELAYOUT_TIMES) {
++				html_relayout_spent(RELAYOUT_SELECT,
++						html_relayout_clock() - t0);
++				html_relayout_spent(RELAYOUT_KEPT, 0);
++			}
++			return styles;
++		}
++		if (styles == NULL)
++			nscss_forget_node_data_one(n);
++		if (html_relayout_debug & RELAYOUT_TIMES)
++			t0 = html_relayout_clock() - t0;
++	}
+ 
+ 	/* Firstly, construct inline stylesheet, if any */
+ 	if (nsoption_bool(author_level_css)) {
+@@ -338,13 +375,29 @@
+ 	ctx.root_style = root_style;
+ 	ctx.parent_style = parent_style;
+ 
++	/* (OSSys, WEBDOG_STYLE=check: those kept, compared with ones selected
++	 * anew, which leave what libcss kept as it was) */
++	if (keep && note->kept) {
++		css_select_results *fresh = nscss_get_style_again(&ctx, n,
++				&c->media, &c->unit_len_ctx, inline_style);
++		html_keep_compare(c, n, styles, fresh);
++		if (fresh != NULL)
++			css_select_results_destroy(fresh);
++		if (inline_style != NULL)
++			css_stylesheet_destroy(inline_style);
++		if (html_relayout_debug & RELAYOUT_TIMES)
++			html_relayout_spent(RELAYOUT_KEPT, 0);
++		return styles;
++	}
++
+ 	/* Select style for element */
+ 	if (html_relayout_debug & RELAYOUT_TIMES) {
+-		double t0 = html_relayout_clock();
++		/* (with what finding it could not be kept took, t0) */
++		double t1 = html_relayout_clock();
+ 		styles = nscss_get_style(&ctx, n, &c->media,
+ 				&c->unit_len_ctx, inline_style);
+ 		html_relayout_spent(RELAYOUT_SELECT,
+-				html_relayout_clock() - t0);
++				html_relayout_clock() - t1 + t0);
+ 	} else
+ 	styles = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
+ 			inline_style);
+@@ -353,6 +406,11 @@
+ 	if (inline_style != NULL)
+ 		css_stylesheet_destroy(inline_style);
+ 
++	/* (OSSys) when it was selected, and whether what is under it may keep
++	 * theirs (html/keep.c) */
++	if (styles != NULL)
++		html_keep_selected(c, n, old, styles, root, note);
++
+ 	return styles;
+ }
+ 
+@@ -543,6 +601,7 @@
+ 	dom_exception err;
+ 	struct box_construct_props props;
+ 	const css_computed_style *root_style = NULL;
++	struct keep_note keep_note;
+ 
+ 	assert(ctx->n != NULL);
+ 
+@@ -574,7 +633,8 @@
+ 	}
+ 
+ 	styles = box_get_style(ctx->content, props.parent_style, root_style,
+-			ctx->n);
++			ctx->n, props.parent_box, ctx->n == part_root,
++			props.node_is_root, &keep_note);
+ 	if (styles == NULL)
+ 		return false;
+ 
+@@ -617,6 +677,8 @@
+ 			ctx->bctx);
+ 	if (box == NULL)
+ 		return false;
++	box->keep_seq = keep_note.seq;
++	box->keep_kids = keep_note.kids;
+ 
+ 	/* If this is the root box, add it to the context */
+ 	if (props.node_is_root)
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -86,6 +86,7 @@
+ #include "html/restyle.h"
+ #include "html/cq.h"
+ #include "html/relayout.h"
++#include "html/keep.h"
+ 
+ #define CHUNK 4096
+ 
+@@ -1335,6 +1336,8 @@
+ 	c->box_conversion_context = NULL;
+ 	nsu_getmonotonic_ms(&now);
+ 	c->rebuild_took = now - c->rebuild_started;
++	/* (what was kept of the elements' styles: html/keep.c) */
++	html_keep_end(c, true, success && c->layout != NULL);
+ 	if (!success || c->layout == NULL) {
+ 		/* (The old tree goes on being shown.) */
+ 		NSLOG(netsurf, WARNING, "rebuilding the box tree failed");
+@@ -1390,7 +1393,11 @@
+ 	RELAYOUT_TIMED(RELAYOUT_INPUT, html_input_rebuild_done(c, true));
+ 	if (c->rebuild_again) {
+ 		c->rebuild_again = false;
++		/* (each change was noted where it was, or forgot what it
++		 * could change: html/keep.c) */
++		html_keep_hold(c, true);
+ 		html_dom_changed(c);
++		html_keep_hold(c, false);
+ 	} else if (html_restyle_waiting(c)) {
+ 		/* (changes noted while it was built: html/restyle.c) */
+ 		html_dom_changed_at(c, NULL, NULL);
+@@ -1424,7 +1431,11 @@
+ 	nsu_getmonotonic_ms(&c->rebuild_started);
+ 	/* (OSSys: the text field with the keyboard keeps it) */
+ 	html_input_rebuild_start(c);
+-	nscss_forget_node_data(html);
++	/* (what libcss kept of each element's selection is let go, or, where
++	 * elements' styles may be kept, as each is selected again:
++	 * html/keep.c) */
++	if (!html_keep_begin(c, true))
++		nscss_forget_node_data(html);
+ 	c->rebuild_old_bctx = c->bctx;
+ 	c->rebuild_old_layout = c->layout;
+ 	c->rebuild_old_objects = c->object_list;
+@@ -1437,6 +1448,7 @@
+ 
+ 	if (dom_to_box(html, c, html_rebuild_done, &c->box_conversion_context) != NSERROR_OK) {
+ 		NSLOG(netsurf, WARNING, "could not rebuild the box tree");
++		html_keep_end(c, true, false);
+ 		html_input_rebuild_done(c, false);
+ 		c->bctx = c->rebuild_old_bctx;
+ 		c->object_list = c->rebuild_old_objects;
+@@ -1641,6 +1653,10 @@
+ void html_dom_changed(html_content *c)
+ {
+ 	int delay;
++	/* (a change not said to be anywhere: no element's style is kept,
++	 * html/keep.c, unless the caller says it changed none) */
++	if (!html_keep_held(c))
++		html_keep_forget(c);
+ 	/* (Before the first layout, the first conversion sees the change. A
+ 	 * frameset document is rebuilt too: its frameset is made anew from the
+ 	 * DOM, and its frames' windows carried over to it by their elements,
+@@ -1672,6 +1688,10 @@
+ {
+ 	int delay;
+ 	html_relayout_changed(c, node, evt, "at");
++	/* (an element's children changed: whose styles are not kept,
++	 * html/keep.c; an attribute's change is noted as it is heard) */
++	if (node != NULL && evt == NULL)
++		html_keep_children(c, node);
+ 	if (c->had_initial_layout == false) {
+ 		c->prov_stale = true;
+ 		return;
+@@ -1688,7 +1708,9 @@
+ 	 * noted of it) */
+ 	if (node != NULL && ((c->rebuild_pending && c->restyle == NULL) ||
+ 			!html_restyle_note(c, node, evt))) {
++		html_keep_hold(c, true);
+ 		html_dom_changed(c);
++		html_keep_hold(c, false);
+ 		return;
+ 	}
+ 	if (c->rebuild_pending)
+@@ -1733,6 +1755,7 @@
+ 		html->rebuild_pending = false;
+ 	}
+ 	html_restyle_destroy(html);
++	html_keep_destroy(html);
+ 	html_cq_destroy(html);
+ 
+ 	/* (OSSys: a provisional tree, and a script held up by style sheets) */
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -37,6 +37,7 @@
+ #include "netsurf/bitmap.h"
+ 
+ #include "html/restyle.h"
++#include "html/keep.h"
+ #include "html/private.h"
+ #include "html/object.h"
+ #include "html/img_choose.h"
+@@ -684,6 +685,8 @@
+ 		} else if (tag != DOM_HTML_ELEMENT_TYPE_BASE &&
+ 				dom_node_get_parent_node(node, &parent) ==
+ 				DOM_NO_ERR && parent != NULL) {
++			/* (an element moved keeps no style: html/keep.c) */
++			html_keep_inserted(htmlc, (dom_node *)node);
+ 			html_restyle_subtree(htmlc, (dom_node *)node);
+ 			html_dom_changed_at(htmlc, parent, NULL);
+ 			dom_node_unref(parent);
+@@ -791,6 +794,17 @@
+ static void
+ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
+ {
++	/* (OSSys: the element's style, and those its selectors reach, are
++	 * not kept, whatever else follows: html/keep.c) */
++	{
++		dom_event_target *t = NULL;
++		if (dom_event_get_target(evt, &t) == DOM_NO_ERR && t != NULL) {
++			html_keep_attr(pw, (dom_node *)t, evt);
++			dom_node_unref(t);
++		} else {
++			html_keep_forget(pw);
++		}
++	}
+ #if defined(NETSURF_USE_QUICKJS)
+ 	/* (A custom element's observed attributes: ossys_native.c.) */
+ 	html_content *htmlc = pw;
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -1918,6 +1918,16 @@
+ 	}
+ }
+ 
++/* exported interface documented in css/select.h */
++void nscss_forget_node_data_one(dom_node *n)
++{
++	void *old = NULL;
++	if (dom_node_set_user_data(n, corestring_dom___ns_key_libcss_node_data,
++			NULL, NULL, &old) == DOM_NO_ERR && old != NULL)
++		css_libcss_node_data_handler(&selection_handler, CSS_NODE_DELETED,
++				NULL, n, NULL, old);
++}
++
+ /* (OSSys) A node's style selected again (html/anim.c: with a keyframe's
+  * declarations as its inline style): what libcss keeps for the node is put
+  * aside meanwhile, and what this selection made let go. */
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -70,4 +70,10 @@
+  */
+ void nscss_forget_node_data(struct dom_node *root);
+ 
++/**
++ * (OSSys) What libcss kept of one element's selection is let go (not of
++ * those under it), before it is selected again.
++ */
++void nscss_forget_node_data_one(struct dom_node *n);
++
+ #endif

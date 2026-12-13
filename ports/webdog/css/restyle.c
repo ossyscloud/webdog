@@ -50,6 +50,7 @@
 #include "html/shadow.h"
 #include "html/restyle.h"
 #include "html/relayout.h"
+#include "html/keep.h"
 #include "html/box_inspect.h"
 #include "html/transform.h"
 #include "html/webinput.h"
@@ -343,6 +344,25 @@ static struct html_restyle *restyle_of(html_content *c)
 	return c->restyle;
 }
 
+/* exported interface documented in html/restyle.h */
+bool html_restyle_deps(html_content *c, uint32_t *flags)
+{
+	struct html_restyle *r = restyle_of(c);
+	if (r == NULL || !deps_of(c, r))
+		return false;
+	*flags = r->deps_flags;
+	return true;
+}
+
+/* exported interface documented in html/restyle.h */
+bool html_restyle_attr_siblings(html_content *c, struct dom_event *evt)
+{
+	struct html_restyle *r = restyle_of(c);
+	if (r == NULL || !deps_of(c, r))
+		return true;
+	return attr_matters(r, evt, false);
+}
+
 static void notes_clear(struct html_restyle *r)
 {
 	for (unsigned i = 0; i < r->n; i++)
@@ -392,7 +412,7 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 	}
 	r->attr_target = evt != NULL ? node : NULL;
 	if (dom_node_get_node_type(node, &type) != DOM_NO_ERR) {
-		{ html_relayout_why("not a node"); html_restyle_whole(c); }
+		{ html_relayout_why("not a node"); html_keep_forget(c); html_restyle_whole(c); }
 		return false;
 	}
 	/* (a tree being made before it is put in the document: what it
@@ -401,7 +421,7 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 		return true;
 	if (type != DOM_ELEMENT_NODE || !deps_of(c, r) ||
 			(shadow_trees_exist && shadow_in_tree(node))) {
-		{ html_relayout_why("not an element, no deps or shadow"); html_restyle_whole(c); }
+		{ html_relayout_why("not an element, no deps or shadow"); html_keep_forget(c); html_restyle_whole(c); }
 		return false;
 	}
 	if (!in_document(node))
@@ -412,7 +432,7 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 	if ((r->deps_flags & CSS_SIBLING_DEP_HAS) &&
 			(evt != NULL ? attr_matters(r, evt, true) :
 			(r->deps_flags & CSS_SIBLING_DEP_HAS_STRUCTURE) != 0)) {
-		{ html_relayout_why(":has()"); html_restyle_whole(c); }
+		{ html_relayout_why(":has()"); html_keep_forget(c); html_restyle_whole(c); }
 		return false;
 	}
 	if (evt != NULL) {
@@ -459,6 +479,9 @@ void html_restyle_state(html_content *c, dom_node *node, bool siblings,
 
 	if (r == NULL || c->had_initial_layout == false)
 		return;
+	/* (its style and those under it, and with siblings its following
+	 * siblings', are not kept: html/keep.c) */
+	html_keep_state(c, node, siblings);
 	/* (:has() with the state in it: what it matches, any element's
 	 * style, may change; and a shadow tree's elements) */
 	if (has || (shadow_trees_exist && shadow_in_tree(node))) {
@@ -470,7 +493,9 @@ void html_restyle_state(html_content *c, dom_node *node, bool siblings,
 			note_add(c, r, node, true, siblings, true);
 	if (!noted) {
 		r->wholes++;
+		html_keep_hold(c, true);
 		html_dom_changed(c);
+		html_keep_hold(c, false);
 		return;
 	}
 	/* (while the whole tree is being built, what is noted is built
@@ -559,7 +584,7 @@ void html_restyle_subtree(html_content *c, dom_node *top)
 				type == DOM_ELEMENT_NODE) {
 			if (element_matters_to_has(r, n)) {
 				dom_node_unref(n);
-				{ html_relayout_why(":has() subtree"); html_restyle_whole(c); }
+				{ html_relayout_why(":has() subtree"); html_keep_forget(c); html_restyle_whole(c); }
 				return;
 			}
 			if (dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
@@ -603,6 +628,7 @@ void html_restyle_forget(html_content *c)
 void html_restyle_sheets_changed(html_content *c)
 {
 	html_relayout_why("style sheets changed");
+	html_keep_forget(c);
 	if (c->restyle != NULL)
 		deps_clear(c->restyle);
 	html_webfont_sheets_changed(c);
@@ -1101,8 +1127,10 @@ static bool part_build(html_content *c, dom_node *n, struct box *old,
 		return false;
 	container->type = BOX_BLOCK;
 	/* (what libcss kept of the elements' selections: their ancestors
-	 * may have changed) */
-	nscss_forget_node_data(n);
+	 * may have changed; where styles are kept, html/keep.c, it is let go
+	 * element by element as each is selected again) */
+	if (!html_keep_begin(c, false))
+		nscss_forget_node_data(n);
 	if (html_relayout_debug & RELAYOUT_TIMES) {
 		double t0 = html_relayout_clock();
 		ok = dom_to_box_part(n, c, container);
@@ -1110,6 +1138,7 @@ static bool part_build(html_content *c, dom_node *n, struct box *old,
 				html_relayout_clock() - t0);
 	} else
 	ok = dom_to_box_part(n, c, container);
+	html_keep_end(c, false, ok);
 	now = ok ? built(container, old, place, n) : NULL;
 	if (now != NULL && !box_normalise_part(container, c->layout, c))
 		now = NULL;

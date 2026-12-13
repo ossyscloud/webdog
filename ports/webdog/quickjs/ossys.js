@@ -3149,6 +3149,7 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 	});
 	def(G, "__ossysRestyleCounts", () => S("counts"));
 	def(G, "__ossysLayoutCount", () => S("layouts"));
+	def(G, "__ossysKeptCounts", () => S("kept"));
 }
 /* ==== canvas: the 2D context (OSSys; native: paint/canvas2d.c, __ossys.canvas) ==== */
 /* getContext("2d") gives a CanvasRenderingContext2D over the element's PlutoVG surface; the context keeps its values

@@ -741,7 +741,7 @@ void html_relayout_forced_end(struct html_content *c, double ms,
 		static const char *const names[RELAYOUT_N] = { "parts",
 			"whole", "select", "layout", "text", "cq", "normalise",
 			"done", "anim", "free", "iframes", "reformat",
-			"input", "provisional" };
+			"input", "provisional", "kept", "differ" };
 		fprintf(stderr, "RELAYOUT forced %.1f ms by %s:", ms, who);
 		for (int i = 0; i < RELAYOUT_N; i++)
 			if (times[i] > 0)
