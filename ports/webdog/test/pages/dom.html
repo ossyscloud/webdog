@@ -12,6 +12,19 @@ T("dom.querySelector", function () { var e = document.querySelector("#box > p.x"
 T("dom.querySelectorAll", function () { return document.querySelectorAll("ul li").length === 3 && document.querySelectorAll(".item, span").length === 3; });
 T("dom.querySelector-attr", function () { var e = document.querySelector("[data-kind=test]"); return e !== null && e.id === "box"; });
 T("dom.element-querySelector", function () { var e = document.getElementById("list").querySelector("li.sel"); return e !== null && e.textContent === "b"; });
+/* (querySelector(All) on a tree built here: a class within another's name is not that class; names compared without
+ * regard to case; the first match past the first few dozen elements that could match; order across a list; a tree
+ * not in the document; a fragment) */
+T("dom.select-sifted", function () {
+  var d = document.createElement("div"), h = "";
+  for (var i = 0; i < 40; i++) h += i === 35 ? '<section id="q"><i class="c d">' + i + '</i></section>' : '<i class="c">' + i + "</i>";
+  d.innerHTML = '<b class="items">x</b><b class="item">y</b>' + h + '<svg><clipPath id="cp"></clipPath></svg>';
+  var f = document.createDocumentFragment();
+  f.appendChild(document.createElement("em")).className = "z";
+  return d.querySelectorAll(".item").length === 1 && d.querySelector("#q .c").textContent === "35" && d.querySelector(".d.c").textContent === "35" &&
+    d.querySelectorAll("i.c").length === 40 && d.querySelectorAll("B, section")[2].id === "q" && d.querySelector("clippath").id === "cp" &&
+    d.querySelectorAll("[id]").length === 2 && d.getElementsByClassName("c d").length === 1 && f.querySelector("em.z") !== null && d.querySelector(".none") === null;
+});
 T("dom.matches-closest", function () { var p = document.querySelector("p.x"); return p.matches(".item") && p.closest("#box").id === "box"; });
 T("dom.classList", function () {
   var c = document.getElementById("box").classList;

@@ -108,6 +108,10 @@ static JSClassID shared_obj_class, shared_thread_class;
 static int running;
 static struct heap *running_heap;
 static duk_context *running_thread;
+/* Tasks: each outermost call into JavaScript is one, counted; when the first that the interrupt handler sees of
+ * it began (its start, taken then: nothing is timed for a call too short to be looked at). */
+static unsigned task_count, task_timed;
+static uint64_t task_began;
 
 
 struct duk_hthread {
@@ -146,7 +150,7 @@ static void enter_stack(JSRuntime *rt);
 static void js_enter(duk_context *t)
 {
 	struct heap *h = t->heap;
-	if (running == 0) { enter_stack(h->rt); running_heap = h; running_thread = t; }
+	if (running == 0) { enter_stack(h->rt); running_heap = h; running_thread = t; task_count++; }
 	running++;
 	h->depth++;
 }
@@ -1433,6 +1437,12 @@ JSContext *duk_quickjs_context(duk_context *ctx) { return ctx->qc; }
 int duk_quickjs_depth(duk_context *ctx) { (void)ctx; return running; }
 /* Whether a script of this context's own heap is running now (another frame's does not count). */
 int duk_quickjs_running_here(duk_context *ctx) { return running > 0 && running_heap == ctx->heap; }
+/* When the task under way began, now being the time where the interrupt handler first sees it. */
+uint64_t duk_quickjs_task_start(uint64_t now)
+{
+	if (task_timed != task_count) { task_timed = task_count; task_began = now; }
+	return task_began;
+}
 duk_context *duk_quickjs_incumbent(void) { return running_thread != NULL && !running_thread->ended ? running_thread : NULL; }
 void duk_quickjs_push(duk_context *ctx, JSValue v) { push(ctx, v); }
 JSValueConst duk_quickjs_value(duk_context *ctx, duk_idx_t idx) { return val(ctx, idx); }

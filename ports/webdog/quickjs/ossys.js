@@ -367,7 +367,9 @@ for (const P of [ElementP, DocumentP, FragmentP]) {
 	def(P, "getElementsByClassName", function (names) {
 		const want = String(names).split(/\s+/).filter(Boolean);
 		const r = [];
-		walk(this, (e) => { const c = (e.getAttribute("class") || "").split(/\s+/); if (want.every((w) => c.includes(w))) r.push(e); });
+		const test = (e) => { const c = (e.getAttribute("class") || "").split(/\s+/); if (want.every((w) => c.includes(w))) r.push(e); };
+		const sifted = want.length ? N.select(this, [[null, null, want, []]], null, -1) : null;
+		if (sifted) sifted.forEach(test); else walk(this, test);
 		return list(r);
 	});
 }
@@ -566,6 +568,24 @@ function matchParts(e, parts, k, scope) {
 	return false;
 }
 function matchGroups(e, groups, scope) { for (const g of groups) if (matchParts(e, g, g.length - 1, scope)) return true; return false; }
+/* What the elements a selector list can match must have, from each one's last compound (its tag, id, classes and
+ * attributes), for N.select's sifting: null when one of them has none of these. */
+const selKeys = new WeakMap();
+function keysOf(groups) {
+	let k = selKeys.get(groups);
+	if (k !== undefined) return k;
+	k = [];
+	for (const g of groups) {
+		const c = g[g.length - 1];
+		const tag = c.tag && c.tag !== "*" && /^[\x00-\x7f]*$/.test(c.tag) ? c.tag : null;
+		const cls = c.classes.filter((x) => typeof x === "string" && x !== "");
+		const attrs = c.attrs.map((a) => a.name).filter((x) => typeof x === "string" && x !== "");
+		if (tag === null && typeof c.id !== "string" && !cls.length && !attrs.length) { k = null; break; }
+		k.push([tag, typeof c.id === "string" ? c.id : null, cls, attrs]);
+	}
+	selKeys.set(groups, k);
+	return k;
+}
 function querySelect(root, text, first) {
 	const groups = parseSelector(text), r = [];
 	/* (An id alone: the quick way.) */
@@ -577,6 +597,15 @@ function querySelect(root, text, first) {
 			/* (Not in the document: in a shadow tree, or a tree of its own, it is looked for there.) */
 			if (root.nodeType === DOCUMENT) return first ? null : [];
 		}
+	}
+	/* (libdom's elements sifted in C, in batches for the first only; the rest matched here in full) */
+	const keys = keysOf(groups);
+	for (let after = null; ;) {
+		const batch = N.select(root, keys, after, first ? 32 : -1);
+		if (batch === null) break;
+		for (const e of batch) if (matchGroups(e, groups, root)) { if (first) return e; r.push(e); }
+		if (!first || batch.length < 32) return first ? null : r;
+		after = batch[batch.length - 1];
 	}
 	walk(root, (e) => { if (matchGroups(e, groups, root)) { r.push(e); if (first) return true; } });
 	return first ? (r[0] || null) : r;

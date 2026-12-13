@@ -51,6 +51,8 @@
  *   load event of a frame's element.
  *   css(what, text): a supports condition or a media query list, decided by libcss as @supports and @media
  *   are (NetSurf calls __ossys.mediaChanged when the page's media change: ossys_native_media_changed).
+ *   select(root, keys, after, max): the elements under root that could match selectors (a first sifting for
+ *   querySelector and querySelectorAll, below).
  *   worker(op, ...): dedicated workers, each a runtime on a thread of its own, and structured clone
  *   (worker.c, included below).
  *
@@ -1938,6 +1940,153 @@ static struct dom_node *node_arg(duk_context *ctx, duk_idx_t idx)
 	return np != NULL && np->parent.is_node ? np->node : NULL;
 }
 
+/* select(root, keys, after, max) -> [element]: the elements under root, in document order, after the element `after`
+ * (null: from the start), at most max of them (a negative max: all), that could match one of keys: each an array [tag, id, classes,
+ * attributes] taken from the last compound of a selector (tag lower case or null, id or null, the class names and the
+ * attribute names it requires), keys null being every element. Only a first sifting for querySelector(All) in
+ * ossys.js, which matches what it is given in full: so a class is looked for in the class attribute's text, which
+ * finds every element that has it, and a tag name is compared without regard to ASCII case. Null for a root that is
+ * not one of libdom's nodes. */
+struct sel_key { char *tag; dom_string *id; char **cls; int ncls; dom_string **attrs; int nattrs; };
+
+static bool sel_contains(const char *text, size_t len, const char *word)
+{
+	size_t wl = strlen(word);
+	for (size_t i = 0; i + wl <= len; i++)
+		if (text[i] == word[0] && memcmp(text + i, word, wl) == 0) return true;
+	return false;
+}
+
+static bool sel_fits(struct dom_node *n, struct sel_key *k, dom_string *id_name, dom_string *class_name)
+{
+	if (k->tag != NULL) {
+		dom_string *name = NULL;
+		bool same = false;
+		if (dom_node_get_node_name(n, &name) == DOM_NO_ERR && name != NULL) {
+			size_t len = dom_string_byte_length(name);
+			same = len == strlen(k->tag) && strncasecmp(dom_string_data(name), k->tag, len) == 0;
+			dom_string_unref(name);
+		}
+		if (!same) return false;
+	}
+	if (k->id != NULL) {
+		dom_string *v = NULL;
+		bool same = false;
+		if (dom_element_get_attribute((dom_element *)n, id_name, &v) == DOM_NO_ERR && v != NULL) {
+			same = dom_string_isequal(v, k->id);
+			dom_string_unref(v);
+		}
+		if (!same) return false;
+	}
+	if (k->ncls > 0) {
+		dom_string *v = NULL;
+		bool all = false;
+		if (dom_element_get_attribute((dom_element *)n, class_name, &v) == DOM_NO_ERR && v != NULL) {
+			const char *text = dom_string_data(v);
+			size_t len = dom_string_byte_length(v);
+			all = true;
+			for (int i = 0; i < k->ncls && all; i++) all = sel_contains(text, len, k->cls[i]);
+			dom_string_unref(v);
+		}
+		if (!all) return false;
+	}
+	for (int i = 0; i < k->nattrs; i++) {
+		bool has = false;
+		if (dom_element_has_attribute((dom_element *)n, k->attrs[i], &has) != DOM_NO_ERR || !has) return false;
+	}
+	return true;
+}
+
+/* The element after n under root in document order (into: n's own children come first), or NULL; one reference to it
+ * is the caller's. */
+static struct dom_node *sel_next(struct dom_node *n, struct dom_node *root, bool into)
+{
+	struct dom_node *c = NULL, *next = NULL;
+	dom_node_type t;
+	dom_node_ref(n);
+	for (;;) {
+		if (into && dom_node_get_first_child(n, &c) == DOM_NO_ERR && c != NULL) {
+			dom_node_unref(n);
+			n = c;
+		} else {
+			/* (no children: the next sibling, or an ancestor's, below root) */
+			for (;;) {
+				if (n == root) { dom_node_unref(n); return NULL; }
+				next = NULL;
+				dom_node_get_next_sibling(n, &next);
+				if (next != NULL) { dom_node_unref(n); n = next; break; }
+				dom_node_get_parent_node(n, &next);
+				dom_node_unref(n);
+				if (next == NULL) return NULL;
+				n = next;
+			}
+		}
+		if (dom_node_get_node_type(n, &t) == DOM_NO_ERR && t == DOM_ELEMENT_NODE) return n;
+		/* (not an element: what is under it, if anything, is not searched) */
+		into = false;
+	}
+}
+
+static duk_ret_t n_select(duk_context *ctx)
+{
+	struct dom_node *root = node_arg(ctx, 0), *after = node_arg(ctx, 2);
+	duk_int_t max = duk_is_number(ctx, 3) && duk_get_int(ctx, 3) >= 0 ? duk_get_int(ctx, 3) : INT32_MAX;
+	struct sel_key keys[16];
+	int nkeys = 0;
+	bool all = !duk_is_object(ctx, 1);
+	static dom_string *id_name, *class_name;
+	/* (a root that is not libdom's: null, and the caller walks it itself) */
+	if (root == NULL) { duk_push_null(ctx); return 1; }
+	duk_push_array(ctx);
+	if (id_name == NULL) dom_string_create_interned((const uint8_t *)"id", 2, &id_name);
+	if (class_name == NULL) dom_string_create_interned((const uint8_t *)"class", 5, &class_name);
+	if (!all) {
+		duk_size_t nk = duk_get_length(ctx, 1);
+		if (nk > 16) all = true;
+		for (duk_size_t i = 0; i < nk && !all; i++) {
+			struct sel_key *k = &keys[nkeys++];
+			memset(k, 0, sizeof *k);
+			duk_get_prop_index(ctx, 1, i);
+			duk_get_prop_index(ctx, -1, 0);
+			if (duk_is_string(ctx, -1)) k->tag = strdup(duk_get_string(ctx, -1));
+			duk_pop(ctx);
+			duk_get_prop_index(ctx, -1, 1);
+			if (duk_is_string(ctx, -1)) { duk_size_t l; const char *s = duk_get_lstring(ctx, -1, &l); dom_string_create((const uint8_t *)s, l, &k->id); }
+			duk_pop(ctx);
+			duk_get_prop_index(ctx, -1, 2);
+			k->ncls = duk_is_object(ctx, -1) ? (int)duk_get_length(ctx, -1) : 0;
+			k->cls = k->ncls ? calloc(k->ncls, sizeof *k->cls) : NULL;
+			for (int j = 0; j < k->ncls; j++) { duk_get_prop_index(ctx, -1, j); k->cls[j] = strdup(duk_safe_to_string(ctx, -1)); duk_pop(ctx); }
+			duk_pop(ctx);
+			duk_get_prop_index(ctx, -1, 3);
+			k->nattrs = duk_is_object(ctx, -1) ? (int)duk_get_length(ctx, -1) : 0;
+			k->attrs = k->nattrs ? calloc(k->nattrs, sizeof *k->attrs) : NULL;
+			for (int j = 0; j < k->nattrs; j++) { duk_size_t l; duk_get_prop_index(ctx, -1, j); const char *s = duk_safe_to_lstring(ctx, -1, &l); dom_string_create((const uint8_t *)s, l, &k->attrs[j]); duk_pop(ctx); }
+			duk_pop_2(ctx);
+		}
+	}
+	duk_uarridx_t got = 0;
+	struct dom_node *n = after != NULL ? sel_next(after, root, true) : sel_next(root, root, true);
+	while (n != NULL && (duk_int_t)got < max) {
+		bool fits = all;
+		for (int i = 0; i < nkeys && !fits; i++) fits = sel_fits(n, &keys[i], id_name, class_name);
+		if (fits && dukky_push_node(ctx, n)) duk_put_prop_index(ctx, -2, got++);
+		struct dom_node *next = sel_next(n, root, true);
+		dom_node_unref(n);
+		n = next;
+	}
+	if (n != NULL) dom_node_unref(n);
+	for (int i = 0; i < nkeys; i++) {
+		free(keys[i].tag);
+		if (keys[i].id != NULL) dom_string_unref(keys[i].id);
+		for (int j = 0; j < keys[i].ncls; j++) free(keys[i].cls[j]);
+		free(keys[i].cls);
+		for (int j = 0; j < keys[i].nattrs; j++) if (keys[i].attrs[j] != NULL) dom_string_unref(keys[i].attrs[j]);
+		free(keys[i].attrs);
+	}
+	return 1;
+}
+
 /* adopt(op, document, node, deep): "import" gives a copy of the node (and with deep what is under it) made in the
  * document; "adopt" moves the node itself, and all under it, into the document (libdom's own). Either throws as DOM
  * does if the node cannot be. */
@@ -2204,7 +2353,11 @@ static void modules_close(struct page *p)
 
 /* Whether the page is laid out, brought up to date first. (A script that changes the page and asks
  * where things are, again and again, has the whole page laid out each time: after a quarter of a
- * second of that in a second, it is told where things were until the second is over.) */
+ * second of that in a second, it is told where things were until the second is over; what went over
+ * the quarter is carried into the next second, so that layouts that each take longer than the second
+ * still take no more than a quarter of the time. Once the window is to close, nothing more is laid
+ * out.) */
+extern bool dukky_should_stop(void);
 static uint64_t cpu_ms(void)
 {
 	struct timespec ts;
@@ -2226,9 +2379,13 @@ static bool laid_out(struct page *p)
 	/* (The window is in wall-clock time, what is spent in the thread's own processor time: a machine
 	 * that is busy makes a layout slow to finish, not costly.) */
 	nsu_getmonotonic_ms(&t0);
-	if (t0 - p->layout_since > 1000) { p->layout_since = t0; p->layout_spent = 0; }
+	if (t0 - p->layout_since > 1000) {
+		uint64_t seconds = (t0 - p->layout_since) / 1000, allowed = 250 * seconds;
+		p->layout_since = t0;
+		p->layout_spent = p->layout_spent > allowed ? p->layout_spent - allowed : 0;
+	}
 	bool ok;
-	if (p->layout_spent > 250) {
+	if (p->layout_spent > 250 || dukky_should_stop()) {
 		ok = html_layout_usable(p->htmlc);
 	} else {
 		c0 = cpu_ms();
@@ -3721,7 +3878,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "realm", n_realm, 0 }, { "frameWindow", n_frame_window, 1 }, { "relative", n_relative, 2 }, { "frameList", n_frame_list, 1 },
 		{ "frameElement", n_frame_element, 0 }, { "srcdoc", n_srcdoc, 2 }, { "frameLoaded", n_frame_loaded, 0 }, { "windowFor", n_window_for, 1 }, { "windowAlive", n_window_alive, 1 },
 		{ "navigateWindow", n_navigate_window, 2 }, { "postMessage", n_post_message, 3 },
-		{ "css", n_css, 2 }, { "adopt", n_adopt, 4 },
+		{ "css", n_css, 2 }, { "adopt", n_adopt, 4 }, { "select", n_select, 4 },
 		{ "state", n_state, 3 },	/* (OSSys element state) */
 		{ "canvas", canvas2d_native, DUK_VARARGS },	/* (OSSys canvas) */
 		{ "image", image_native, DUK_VARARGS },	/* (OSSys images) */

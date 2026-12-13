@@ -41,6 +41,7 @@ dom.querySelector
 dom.querySelectorAll
 dom.querySelector-attr
 dom.element-querySelector
+dom.select-sifted
 dom.matches-closest
 dom.classList
 dom.dataset

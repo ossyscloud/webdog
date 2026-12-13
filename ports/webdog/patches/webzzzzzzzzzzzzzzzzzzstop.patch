@@ -1,0 +1,221 @@
+diff -ru a/content/handlers/javascript/duktape/dukky.c b/content/handlers/javascript/duktape/dukky.c
+--- a/content/handlers/javascript/duktape/dukky.c	2026-12-13 10:14:51.000000000 +0000
++++ b/content/handlers/javascript/duktape/dukky.c	2026-12-13 11:19:36.664642017 +0000
+@@ -897,6 +897,59 @@
+ 	}
+ }
+ 
++#if defined(NETSURF_USE_QUICKJS)
++/* (OSSys) A script is not cut short for taking its time, as browsers do not:
++ * it is stopped when the window has been asked to close, which the front end
++ * tells through dukky_stop_probe (looked at once the task has run for a
++ * tenth of a second, and then every tenth of a second), and otherwise only
++ * after JS_EXEC_BACKSTOP_MS, so that a page that never ends a task cannot
++ * hold the browser for ever. The time is the task's: from the outermost
++ * call into JavaScript, whatever it calls (listeners of the events it causes
++ * among them). Once a close is seen, every script is stopped at once, so
++ * that the browser can get back to its window. */
++int (*dukky_stop_probe)(void);
++static bool dukky_stopping;
++#define JS_EXEC_PROBE_MS 100
++#define JS_EXEC_BACKSTOP_MS 30000
++
++/* Whether the task under way is to be stopped because the window is to
++ * close (also asked by long operations of the page's that scripts call,
++ * which give way then). */
++bool dukky_should_stop(void);
++bool dukky_should_stop(void)
++{
++	static uint64_t probed;
++	uint64_t now, start;
++
++	if (dukky_stopping)
++		return true;
++	if (dukky_stop_probe == NULL)
++		return false;
++	(void) nsu_getmonotonic_ms(&now);
++	start = duk_quickjs_task_start(now);
++	if (now >= start + JS_EXEC_PROBE_MS &&
++	    now >= probed + JS_EXEC_PROBE_MS) {
++		probed = now;
++		if (dukky_stop_probe())
++			dukky_stopping = true;
++	}
++	return dukky_stopping;
++}
++
++duk_bool_t dukky_check_timeout(void *udata)
++{
++	jsheap *heap = (jsheap *) udata;
++	uint64_t now;
++
++	/* (called while the heap is made: nothing to stop) */
++	if (heap->exec_start_time == 0)
++		return false;
++	if (dukky_should_stop())
++		return true;
++	(void) nsu_getmonotonic_ms(&now);
++	return now > duk_quickjs_task_start(now) + JS_EXEC_BACKSTOP_MS;
++}
++#else
+ duk_bool_t dukky_check_timeout(void *udata)
+ {
+ #define JS_EXEC_TIMEOUT_MS 5000 /* 5 seconds (OSSys) */
+@@ -912,9 +965,16 @@
+ 	return heap->exec_start_time != 0 &&
+ 			now > (heap->exec_start_time + JS_EXEC_TIMEOUT_MS);
+ }
++#endif
+ 
+ static void dukky_dump_error(duk_context *ctx)
+ {
++#if defined(NETSURF_USE_QUICKJS)
++	/* (OSSys) scripts stopped because the window is to close are not
++	 * at fault: nothing is said of them */
++	if (dukky_stopping)
++		return;
++#endif
+ 	/* stack is ..., errobj */
+ 	duk_dup_top(ctx);
+ 	/* ..., errobj, errobj */
+diff -ru a/desktop/netsurf.c b/desktop/netsurf.c
+--- a/desktop/netsurf.c	2023-12-28 00:57:22.000000000 +0000
++++ b/desktop/netsurf.c	2026-12-13 11:30:39.429540267 +0000
+@@ -99,8 +99,9 @@
+ 
+ static void netsurf_lwc_iterator(lwc_string *str, void *pw)
+ {
+-	NSLOG(netsurf, WARNING, "[%3"PRIu32"] %.*s", str->refcnt,
+-	      (int)lwc_string_length(str), lwc_string_data(str));
++	/* (OSSys) counted, not listed: a line for each of thousands made
++	 * quitting take seconds */
++	(*(unsigned *)pw)++;
+ }
+ 
+ /* exported interface documented in netsurf/netsurf.h */
+@@ -275,8 +276,11 @@
+ 	if (dom_namespace_finalise() != DOM_NO_ERR) {
+ 		NSLOG(netsurf, WARNING, "Unable to finalise DOM namespace strings");
+ 	}
+-	NSLOG(netsurf, INFO, "Remaining lwc strings:");
+-	lwc_iterate_strings(netsurf_lwc_iterator, NULL);
++	{
++		unsigned remaining = 0;
++		lwc_iterate_strings(netsurf_lwc_iterator, &remaining);
++		NSLOG(netsurf, INFO, "Remaining lwc strings: %u", remaining);
++	}
+ 
+ 	NSLOG(netsurf, INFO, "Exited successfully");
+ }
+diff -ru a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+--- a/frontends/framebuffer/gui.c	2026-12-13 10:14:51.000000000 +0000
++++ b/frontends/framebuffer/gui.c	2026-12-13 13:01:23.367907985 +0000
+@@ -706,8 +706,10 @@
+  */
+ static bool nslog_stream_configure(FILE *fptr)
+ {
+-        /* set log stream to be non-buffering */
+-	setbuf(fptr, NULL);
++	/* (OSSys) set log stream to be line buffered: each line is still
++	 * written as it is made, in one write rather than several */
++	static char line[4096];
++	setvbuf(fptr, line, _IOLBF, sizeof line);
+ 
+ 	return true;
+ }
+@@ -745,17 +747,27 @@
+ 		browser_window_media_changed(gw->bw);
+ }
+ 
++/* OSSys: a script that runs long is stopped once the window has been asked to
++ * close (libnsfb's SDL surface looks without taking any event from the queue),
++ * and once it has seen that, no more scheduled work is done: the window's
++ * events are read until the close. */
++extern int nsfb_sdl2_close_pending(void);
++extern int nsfb_sdl2_closing;
++extern int (*dukky_stop_probe)(void);
++
+ static void framebuffer_run(void)
+ {
+ 	nsfb_event_t event;
+ 	int timeout; /* timeout in miliseconds */
+ 	unsigned int focus_seen = nsfb_sdl2_focus_gained;
+ 
++	dukky_stop_probe = nsfb_sdl2_close_pending;
++
+ 	while (fb_complete != true) {
+ 		/* run the scheduler and discover how long to wait for
+ 		 * the next event.
+ 		 */
+-		timeout = schedule_run();
++		timeout = nsfb_sdl2_closing ? 0 : schedule_run();
+ 
+ 		/* if redraws are pending do not wait for event,
+ 		 * return immediately
+diff -ru a/frontends/framebuffer/schedule.c b/frontends/framebuffer/schedule.c
+--- a/frontends/framebuffer/schedule.c	2026-12-13 11:19:36.647648212 +0000
++++ b/frontends/framebuffer/schedule.c	2026-12-13 13:01:23.366904526 +0000
+@@ -18,6 +18,7 @@
+ 
+ #include <time.h>
+ #include <stdlib.h>
++#include <stdbool.h>
+ 
+ #include "utils/sys_time.h"
+ #include "utils/log.h"
+@@ -124,9 +125,33 @@
+ 	return NSERROR_OK;
+ }
+ 
++/* OSSys: a pass that has run long gives way once the window has been asked
++ * to close (libnsfb's SDL surface looks, taking nothing from the queue, and
++ * from then on the front end runs no more passes), so that the close is read
++ * at once; looked at after every fourth callback and at the end of a pass,
++ * at most every tenth of a second. */
++extern int nsfb_sdl2_close_pending(void);
++
++static bool schedule_close_pending(const struct timeval *start)
++{
++	static struct timeval probed;
++	struct timeval now, d;
++
++	gettimeofday(&now, NULL);
++	timersub(&now, start, &d);
++	if (d.tv_sec == 0 && d.tv_usec < 100000)
++		return false;
++	timersub(&now, &probed, &d);
++	if (d.tv_sec == 0 && d.tv_usec < 100000)
++		return false;
++	probed = now;
++	return nsfb_sdl2_close_pending() != 0;
++}
++
+ /* exported function documented in framebuffer/schedule.h */
+ int schedule_run(void)
+ {
++	unsigned ran = 0;
+ 	struct timeval tv;
+ 	struct timeval nexttime;
+ 	struct timeval rettime;
+@@ -164,6 +189,10 @@
+                         /* need to deal with callback modifying the list. */
+ 			if (schedule_list == NULL)
+ 				return -1; /* no more callbacks scheduled */
++
++			/* (OSSys) the window is to close: back to its events */
++			if ((++ran & 3) == 0 && schedule_close_pending(&tv))
++				return 0;
+ 			
+                         /* reset enumeration to the start of the list */
+                         cur_nscb = schedule_list;
+@@ -182,6 +211,10 @@
+                 }
+         }
+ 
++	/* (OSSys) */
++	if (ran > 0 && schedule_close_pending(&tv))
++		return 0;
++
+ 	/* make rettime relative to now */
+ 	timersub(&nexttime, &tv, &rettime);
+ 

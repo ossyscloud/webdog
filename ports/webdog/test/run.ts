@@ -174,7 +174,8 @@ async function webdog(args: string, watch: (since: number, out: () => string) =>
   if (result.status === "timeout") await reap(lastPid);
   const problems = await user.catch((e: Error) => [e.message]);
   if (result.status !== "pass") problems.push(`${result.status}, exit ${result.exit}`);
-  return { problems, ms: result.ms, output: result.output };
+  // (Its whole output, to the end: the runner's own is cut short.)
+  return { problems, ms: result.ms, output: s.host.output().slice(from) };
 }
 
 // The smoke test.
@@ -1003,7 +1004,7 @@ async function sites(urls: string[]): Promise<void> {
     const u = new URL(url);
     const name = (given.startsWith("/") ? given.slice(1) : u.hostname.replace(/^www\./, "") + (u.pathname === "/" ? "" : u.pathname)).replace(/\W+/g, "-").replace(/-$/, "");
     const t0 = performance.now();
-    let doneMs = -1, settled = false, crashed = false, begun = 0, ended = 0, pictures = 0, full = "";
+    let doneMs = -1, settled = false, crashed = false, begun = 0, ended = 0, pictures = 0, full = "", closedAt = 0;
     // (-v: its log, from which the fetches are counted; WEBDOG_ARGS: more of its options.)
     const r = await webdog(`-v ${process.env.WEBDOG_ARGS ?? ""} ${url}`.trim(), async (since, out) => {
       const id = await windowOf(since);
@@ -1068,9 +1069,11 @@ async function sites(urls: string[]): Promise<void> {
           await shoot(n);
         }
       }
-      if (!crashed) s.host.user({ type: "window-close-request", id });
+      if (!crashed) { s.host.user({ type: "window-close-request", id }); closedAt = performance.now(); }
       return [];
     });
+    // (How long it took to quit once its window was asked to close.)
+    const quitMs = closedAt ? Math.round(performance.now() - closedAt) : -1;
     const out = full.length > r.output.length ? full : r.output;
     writeFileSync(new URL(`${name}${tag}.log`, dir), out);
     const groups = new Map<string, number>();
@@ -1079,9 +1082,9 @@ async function sites(urls: string[]): Promise<void> {
     const exit = /Return code (\d+)/.exec(out)?.[1];
     const status = crashed || (exit && exit !== "0" && r.problems.some((p) => /crash|fail/.test(p))) ? "crash" : doneMs < 0 ? "nowindow" : settled ? "done" : "fetching";
     results[name] = { url, name, status, exit: exit === undefined ? null : Number(exit), doneMs, started: begun, finished: ended, pictures,
-      errors: [...groups].map(([message, count]) => ({ message, count })).sort((a, b) => b.count - a.count), missing, ms: Math.round(performance.now() - t0), tag };
+      errors: [...groups].map(([message, count]) => ({ message, count })).sort((a, b) => b.count - a.count), missing, ms: Math.round(performance.now() - t0), quitMs, tag };
     writeFileSync(resultsFile, JSON.stringify(results, null, 1));
-    console.log(`${name}: ${status}${status === "crash" ? ` (exit ${exit})` : ""}, settled in ${doneMs} ms (${begun} fetches begun, ${ended} finished); ${[...groups.values()].reduce((a, b) => a + b, 0)} script errors in ${groups.size} kinds${missing.length ? `; ${missing.length} missing names` : ""}`);
+    console.log(`${name}: ${status}${status === "crash" ? ` (exit ${exit})` : ""}, settled in ${doneMs} ms (${begun} fetches begun, ${ended} finished); ${[...groups.values()].reduce((a, b) => a + b, 0)} script errors in ${groups.size} kinds; quit ${quitMs} ms after the close${missing.length ? `; ${missing.length} missing names` : ""}`);
   }
   if (!argv.includes("--no-report")) {
     const { spawnSync } = await import("node:child_process");

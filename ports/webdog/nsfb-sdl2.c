@@ -52,6 +52,29 @@ unsigned int nsfb_sdl2_focus_gained;
 /* The window's pixels to each of its points (1 but on a dense screen). */
 static float density = 1;
 
+/* Whether the window has been asked to close or the program to quit: asked by the front end while a script, or a pass
+ * of its scheduler, has run long, which then gives way. Nothing is taken from the queue: the desktop's events are only
+ * moved into SDL's, where they are read in their order later, and nothing of the front end's runs meanwhile. */
+int nsfb_sdl2_closing; /* (once it has said so) */
+int nsfb_sdl2_close_pending(void)
+{
+	SDL_Event e[32];
+	int n, i;
+
+	if (nsfb_sdl2_closing)
+		return 1;
+	if (window == NULL)
+		return 0;
+	SDL_PumpEvents();
+	if (SDL_PeepEvents(NULL, 0, SDL_PEEKEVENT, SDL_QUIT, SDL_QUIT) > 0)
+		return nsfb_sdl2_closing = 1;
+	n = SDL_PeepEvents(e, 32, SDL_PEEKEVENT, SDL_WINDOWEVENT, SDL_WINDOWEVENT);
+	for (i = 0; i < n; i++)
+		if (e[i].window.event == SDL_WINDOWEVENT_CLOSE)
+			return nsfb_sdl2_closing = 1;
+	return 0;
+}
+
 /* (WebDog's workers) A function to call on the main thread: any thread may ask, through SDL's event queue,
  * which wakes the main thread's wait; it is called when that thread next looks for events, and the wait
  * returns at once (as a timeout), so the front end runs what the function scheduled. 0 if asked. */
