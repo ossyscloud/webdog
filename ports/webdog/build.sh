@@ -131,7 +131,9 @@
 # (declarations held to what libcss reads, not, and, or, selector()), @property (its initial value, given to
 # every element when it is not inherited, outranked by any declaration), @media and these inside one another,
 # inset and its logical forms, and pseudo-classes and -elements browsers know that never match here (:host,
-# :focus-visible, ::backdrop, ::placeholder...) no longer making a whole rule invalid. Fonts:
+# :focus-visible, ::backdrop, ::placeholder...) no longer making a whole rule invalid. Container queries
+# (patches/libcss-webzzzzz4container.patch and webzzzzzzzzzzzzzzzzzzcontainer.patch, with css/cq.c and .h copied
+# into content/handlers/html): container-type, container-name, container, @container and the container units. Fonts:
 # FreeType (built here again, as toolchains/ports/sjlj-libs builds it but with Brotli 1.1.0's decoder, MIT, for
 # WOFF2), with the DejaVu fonts in /usr/share/fonts/dejavu and the four faces the image lacks (serif and
 # oblique) in the application's Fonts directory. Loaders of chunks (webpack's, Vite's, Next.js's Turbopack)

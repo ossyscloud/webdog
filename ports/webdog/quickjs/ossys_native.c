@@ -2796,6 +2796,12 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 	PUT_ENUM("object-fit", boxed ? css_computed_object_fit(s) : CSS_OBJECT_FIT_FILL, "", "fill", "contain", "cover", "none",
 		 "scale-down");
 	PUT_ENUM("scrollbar-width", css_computed_scrollbar_width(s), "", "auto", "thin", "none");	/* (OSSys) */
+	PUT_ENUM("container-type", css_computed_container_type(s), "", "normal", "inline-size", "size");	/* (OSSys) */
+	{
+		lwc_string *names = NULL;
+		css_computed_container_name(s, &names);
+		put(ctx, "container-name", names != NULL ? lwc_string_data(names) : "none");
+	}
 	{
 		css_fixed r = 0;
 		char buf[32];

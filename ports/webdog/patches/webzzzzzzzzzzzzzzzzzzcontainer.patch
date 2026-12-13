@@ -1,0 +1,200 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 5f4f357..a773cd6 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -33,6 +33,7 @@
+ #include "css/select.h"
+ #include "html/shadow.h"
+ #include "html/webstate.h"
++#include "html/cq.h"
+ 
+ /* OSSys: the parent for selection, an element or NULL (no reference kept): in a shadow tree, the
+  * shadow root's children have its host (html/shadow.h). */
+@@ -114,6 +115,9 @@ static css_error node_parent_style(void *pw, void *node,
+ 		const css_computed_style **style);
+ static css_error node_first_child(void *pw, void *node, void **child);
+ static css_error node_next_sibling(void *pw, void *node, void **sibling);
++static css_error node_container(void *pw, void *node, bool self,
++		lwc_string *name, uint8_t type, css_fixed *width,
++		css_fixed *height, bool *found);
+ 
+ static css_select_handler selection_handler = {
+ 	CSS_SELECT_HANDLER_VERSION_1,
+@@ -158,8 +162,19 @@ static css_select_handler selection_handler = {
+ 	node_first_child,
+ 	node_next_sibling,
+ 	html_state_node_has,	/* (OSSys) */
++	node_container,		/* (OSSys) */
+ };
+ 
++/* (OSSys) A node's query container, for @container (html/cq.c). */
++static css_error node_container(void *pw, void *node, bool self,
++		lwc_string *name, uint8_t type, css_fixed *width,
++		css_fixed *height, bool *found)
++{
++	(void) pw;
++	*found = html_cq_container(node, self, name, type, width, height);
++	return CSS_OK;
++}
++
+ /* (OSSys, for :has()) An element at n or the first after it among its
+  * siblings; the reference held for n is given up. */
+ static dom_node *element_from(dom_node *n)
+@@ -331,9 +346,16 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 	css_select_results *styles;
+ 	int pseudo_element;
+ 	css_error error;
++	/* (OSSys) with the sizes of its query containers, where the sheets
++	 * use container units (html/cq.c) */
++	css_unit_ctx cq_space, cq_pseudo_space;
++	const css_unit_ctx *own_ctx = html_cq_unit_ctx(n, NULL, ctx->ctx,
++			inline_style, unit_len_ctx, &cq_space);
++	const css_unit_ctx *pseudo_ctx = own_ctx;
++	bool pseudos = false;
+ 
+ 	/* Select style for node */
+-	error = css_select_style(ctx->ctx, n, unit_len_ctx, media, inline_style,
++	error = css_select_style(ctx->ctx, n, own_ctx, media, inline_style,
+ 			&selection_handler, ctx, &styles);
+ 
+ 	if (error != CSS_OK || styles == NULL) {
+@@ -348,7 +370,7 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 		 * element's style */
+ 		error = css_computed_style_compose(ctx->parent_style,
+ 				styles->styles[CSS_PSEUDO_ELEMENT_NONE],
+-				unit_len_ctx, &composed);
++				own_ctx, &composed);
+ 		if (error != CSS_OK) {
+ 			css_select_results_destroy(styles);
+ 			return NULL;
+@@ -374,12 +396,25 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 			/* There were no rules concerning this pseudo element */
+ 			continue;
+ 
++		/* (OSSys) the element may be its query container */
++		if (!pseudos) {
++			pseudos = true;
++			if (css_select_ctx_containers(ctx->ctx) != 0) {
++				html_cq_note(n,
++					styles->styles[CSS_PSEUDO_ELEMENT_NONE]);
++				pseudo_ctx = html_cq_unit_ctx(n,
++					styles->styles[CSS_PSEUDO_ELEMENT_NONE],
++					ctx->ctx, inline_style, unit_len_ctx,
++					&cq_pseudo_space);
++			}
++		}
++
+ 		/* Complete the pseudo element's computed style, by composing
+ 		 * with the base element's style */
+ 		error = css_computed_style_compose(
+ 				styles->styles[CSS_PSEUDO_ELEMENT_NONE],
+ 				styles->styles[pseudo_element],
+-				unit_len_ctx, &composed);
++				pseudo_ctx, &composed);
+ 		if (error != CSS_OK) {
+ 			/* TODO: perhaps this shouldn't be quite so
+ 			 * catastrophic? */
+diff --git a/content/handlers/html/Makefile b/content/handlers/html/Makefile
+index 427ec5c..f598bef 100644
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -18,6 +18,7 @@ S_HTML := box_construct.c	\
+ 	webfont.c		\
+ 	transform.c		\
+ 	anim.c			\
++	cq.c			\
+ 	img_choose.c		\
+ 	restyle.c		\
+ 	webinput.c		\
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 4bccc48..19284f9 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -84,6 +84,7 @@
+ #include "css/select.h"
+ #include "html/shadow.h"
+ #include "html/restyle.h"
++#include "html/cq.h"
+ 
+ #define CHUNK 4096
+ 
+@@ -1150,6 +1151,10 @@ static void html_reformat(struct content *c, int width, int height)
+ 	htmlc->reflowing = false;
+ 	htmlc->had_initial_layout = true;
+ 
++	/* (OSSys) containers whose size changed: their insides styled again */
++	if (htmlc->cq != NULL)
++		html_cq_laid_out(htmlc);
++
+ 	/* calculate next reflow time at three times what it took to reflow */
+ 	nsu_getmonotonic_ms(&ms_after);
+ 
+@@ -1688,6 +1693,7 @@ static void html_destroy(struct content *c)
+ 		html->rebuild_pending = false;
+ 	}
+ 	html_restyle_destroy(html);
++	html_cq_destroy(html);
+ 
+ 	/* (OSSys: a provisional tree, and a script held up by style sheets) */
+ 	html_provisional_drop(html);
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 9cdd905..bf83ba2 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1265,6 +1265,11 @@ static void layout_minmax_block(
+ 					min += gaps;
+ 			}
+ 		}
++		/* (OSSys) A query container's widths are those it would
++		 * have if it were empty (size containment). */
++		if (block->style != NULL && css_computed_container_type(
++				block->style) >= CSS_CONTAINER_TYPE_INLINE_SIZE)
++			min = max = 0;
+ 	}
+ 
+ 	if (max < min) {
+@@ -4320,7 +4325,16 @@ bool layout_block_context(
+ 					max_pos_margin = max_neg_margin = 0;
+ 				}
+ 
+-				if (box->height == AUTO) {
++				if (box->height == AUTO && box->style != NULL &&
++						css_computed_container_type(
++							box->style) ==
++						CSS_CONTAINER_TYPE_SIZE) {
++					/* (OSSys) a container of its size:
++					 * as high as if it were empty */
++					box->height = 0;
++					cy += box->height -
++							(y - box->padding[TOP]);
++				} else if (box->height == AUTO) {
+ 					box->height = y - box->padding[TOP];
+ 
+ 					if (box->type == BOX_BLOCK)
+@@ -4386,6 +4400,11 @@ bool layout_block_context(
+ 
+ 	if (block->height == AUTO) {
+ 		block->height = cy - block->padding[TOP];
++		/* (OSSys) a container of its size: as high as if it were
++		 * empty */
++		if (block->style != NULL && css_computed_container_type(
++				block->style) == CSS_CONTAINER_TYPE_SIZE)
++			block->height = 0;
+ 		if (block->type == BOX_BLOCK)
+ 			layout_block_add_scrollbar(block, BOTTOM);
+ 	}
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 8ca49af..b48c830 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -267,6 +267,10 @@ typedef struct html_content {
+ 	 * (html/restyle.c), or NULL */
+ 	struct html_restyle *restyle;
+ 
++	/** (OSSys) The query containers selection has asked about
++	 * (html/cq.c), or NULL */
++	struct html_cq *cq;
++
+ 	/** (OSSys) An object has come, or failed, since the last layout, in
+ 	 * a way that may change it (not a picture of the size its box was
+ 	 * laid out for). */

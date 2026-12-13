@@ -36,6 +36,7 @@ body { margin: 0; background: #ffffff; }
 @media screen and (max-width: 99999px) { #mm4 { width: 190px; } }
 @media (prefers-color-scheme: dark) { #mm5 { width: 190px; } }
 @media (min-width: 30em), (max-width: 1px) { #mm6 { width: 190px; } }
+@media (width < 99999px) and (1px <= height) { #mm7 { width: 190px; } }
 /* selectors: pseudo-classes and pseudo-elements that are known and never match, in lists */
 #sel-list, ::backdrop, ::file-selector-button { width: 180px; }
 #sel-host, :host { width: 181px; }
@@ -66,6 +67,26 @@ body { margin: 0; background: #ffffff; }
 #p-inherit-initial { width: var(--pi); }
 #p-inherited { width: var(--pi); }
 #p-no-initial { width: 91px; width: var(--none, 92px); }
+/* container queries: a query of the nearest container, by width, by name, by height; units; nested containers */
+.cq { container-type: inline-size; }
+#cq-wide { width: 400px; } #cq-narrow, #cq-nest-inner { width: 200px; }
+@container (min-width: 300px) { .cq-in { width: 111px; } }
+@container (width < 300px) { .cq-in { width: 112px; } }
+#cq-named { container: card / inline-size; width: 350px; }
+@container card (min-width: 340px) { #cq-named-in { width: 113px; } }
+@container nosuch (min-width: 1px) { #cq-unnamed-in { width: 119px; } }
+#cq-nest { container-name: outer; width: 500px; }
+@container outer (min-width: 450px) { #cq-nest-in { height: 7px; } }
+@container (max-width: 250px) { #cq-nest-in { width: 114px; } }
+#cq-size { container-type: size; width: 300px; height: 100px; }
+@container (height: 100px) and (orientation: landscape) { #cq-size-in { width: 115px; } }
+@container (min-height: 1px) { #cq-inline-in { width: 118px; } }
+@container style(--cq: 1) { #cq-style-in { width: 116px; } }
+@supports (container-type: size) { #cq-sup { width: 117px; } }
+#cq-u1 { width: 25cqw; } #cq-u2 { width: calc(10cqi + 5px); } #cq-u3 { width: 50cqmin; height: 10cqh; } #cq-u4 { width: max(20px, 10cqmax); }
+#cq-script { width: 400px; }
+#cq-frame { width: 400px; height: 20px; border: 0; }
+#cq-shrink { display: inline-block; container-type: inline-size; } #cq-shrink > div { width: 100px; height: 4px; }
 </style></head>
 <body>
 <div id="layer" class="b"></div>
@@ -90,7 +111,7 @@ body { margin: 0; background: #ffffff; }
 <div id="sup-layer-no" class="b"></div>
 <div id="sup-bad" class="b"></div>
 <div id="mm0" class="b"></div><div id="mm1" class="b"></div><div id="mm2" class="b"></div><div id="mm3" class="b"></div>
-<div id="mm4" class="b"></div><div id="mm5" class="b"></div><div id="mm6" class="b"></div>
+<div id="mm4" class="b"></div><div id="mm5" class="b"></div><div id="mm6" class="b"></div><div id="mm7" class="b"></div>
 <div id="p-initial" class="b"></div>
 <div id="p-parent"><div id="p-own" class="b"></div><div id="p-not-inherited" class="b"></div><div id="p-inherited" class="b"></div></div>
 <div id="p-inherit-initial" class="b"></div>
@@ -102,6 +123,17 @@ body { margin: 0; background: #ffffff; }
 <a id="sel-any" class="b" href="#x"></a>
 <div id="sel-moz" class="b"></div>
 <div id="sel-fn" class="b"></div>
+<div class="cq" id="cq-wide"><div class="b cq-in" id="cq-wide-in"></div></div>
+<div class="cq" id="cq-narrow"><div class="b cq-in" id="cq-narrow-in"></div></div>
+<div id="cq-named"><div class="cq"><div class="b" id="cq-named-in"></div><div class="b" id="cq-unnamed-in"></div></div></div>
+<div class="cq" id="cq-nest"><div class="cq" id="cq-nest-inner"><div class="b" id="cq-nest-in"></div></div></div>
+<div id="cq-size"><div class="b" id="cq-size-in"></div><div class="b" id="cq-u3"></div><div class="b" id="cq-u4"></div></div>
+<div class="cq" id="cq-wide2" style="width: 400px"><div class="b" id="cq-inline-in"></div><div class="b" id="cq-style-in"></div>
+<div class="b" id="cq-u1"></div><div class="b" id="cq-u2"></div></div>
+<div class="b" id="cq-sup"></div>
+<div class="cq" id="cq-script"><div class="b cq-in" id="cq-script-in"></div></div>
+<div><span id="cq-shrink"><div></div></span></div>
+<iframe id="cq-frame" srcdoc="<style>body { margin: 0 } .c { container-type: inline-size } #t { width: 10px; height: 4px } @container (min-width: 300px) { #t { width: 50px } }</style><div class=c><div id=t></div></div>"></iframe>
 <div class="box" id="box">
 <div id="inset4"></div><div id="inset1"></div><div id="inset-center"></div><div id="inset-block"></div>
 <div id="inset-inline"></div><div id="inset-start"></div><div id="inset-var"></div><div id="inset-pct"></div>
@@ -150,7 +182,8 @@ window.addEventListener("load", function () { setTimeout(function () {
   });
   T("media.script-agrees", function () {
     var q = ["(orientation: landscape)", "(hover: hover)", "(min-width: 1px) and (pointer: fine)", "print",
-      "screen and (max-width: 99999px)", "(prefers-color-scheme: dark)", "(min-width: 30em), (max-width: 1px)"];
+      "screen and (max-width: 99999px)", "(prefers-color-scheme: dark)", "(min-width: 30em), (max-width: 1px)",
+      "(width < 99999px) and (1px <= height)"];
     for (var i = 0; i < q.length; i++) if (matchMedia(q[i]).matches !== (w("mm" + i) === 190)) return q[i];
     return matchMedia("").matches === true && matchMedia("(nonsense)").matches === false || "empty or nonsense";
   });
@@ -184,6 +217,47 @@ window.addEventListener("load", function () { setTimeout(function () {
   T("inset.start", function () { return at("inset-start", 4, 3, 10, 10); });
   T("inset.var", function () { return at("inset-var", 12, 12, 376, 276); });
   T("inset.percent", function () { return at("inset-pct", 100, 30, 10, 10); });
+  T("container.width", function () { return wantw("cq-wide-in", 111); });
+  T("container.width-range", function () { return wantw("cq-narrow-in", 112); });
+  T("container.named", function () { return wantw("cq-named-in", 113); });
+  T("container.name-not-found", function () { return wantw("cq-unnamed-in", 10); });
+  T("container.nested", function () {
+    var e = document.getElementById("cq-nest-in"), r = e.getBoundingClientRect();
+    return r.width === 114 && r.height === 7 || r.width + "x" + r.height;
+  });
+  T("container.height", function () { return wantw("cq-size-in", 115); });
+  T("container.height-needs-size", function () { return wantw("cq-inline-in", 10); });
+  T("container.style-query", function () { return wantw("cq-style-in", 10); });
+  T("container.supports", function () {
+    if (w("cq-sup") !== 117) return "@supports";
+    var c = [["container-type: inline-size", true], ["container-type: bogus", false], ["container: card / size", true],
+      ["container-name: a b", true], ["container-name: none", true], ["container-name: and", false]];
+    for (var i = 0; i < c.length; i++) if (CSS.supports(c[i][0]) !== c[i][1]) return c[i].join(" ");
+    return true;
+  });
+  T("container.units", function () {
+    var g = [w("cq-u1"), w("cq-u2"), w("cq-u3"), document.getElementById("cq-u3").getBoundingClientRect().height, w("cq-u4")];
+    return g.join(",") === "100,45,50,10,30" || g.join(",");
+  });
+  T("container.shrink-to-fit", function () { return w("cq-shrink") === 0 || "width " + w("cq-shrink"); });
+  T("container.computed", function () {
+    var s = getComputedStyle(document.getElementById("cq-named"));
+    return s.getPropertyValue("container-type") + "|" + s.getPropertyValue("container-name") === "inline-size|card" ||
+      s.getPropertyValue("container-type") + "|" + s.getPropertyValue("container-name");
+  });
+  document.getElementById("cq-script").style.width = "200px";
+  setTimeout(function () {
+    T("container.script-resized", function () { return wantw("cq-script-in", 112); });
+    var fd = document.getElementById("cq-frame").contentDocument;
+    var frameBefore = fd && fd.getElementById("t") ? fd.getElementById("t").getBoundingClientRect().width : -1;
+    document.getElementById("cq-frame").style.width = "200px";
+    setTimeout(function () {
+      T("container.window-resized", function () {
+        var t = document.getElementById("cq-frame").contentDocument.getElementById("t"), after = t.getBoundingClientRect().width;
+        return frameBefore === 50 && after === 10 || frameBefore + " then " + after;
+      });
+    }, 600);
+  }, 600);
 }, 200); });
 </script>
 </body></html>
