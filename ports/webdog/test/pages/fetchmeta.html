@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html><head><title>Fetch metadata</title><script src="check.js"></script>
+<link rel="stylesheet" href="/sfm/sheet.css">
+<link rel="stylesheet" crossorigin href="/sfm/sheetc.css">
+<script src="/sfm/plain.js"></script>
+<script crossorigin src="/sfm/corsjs.js"></script>
+<style>@font-face { font-family: sfmfont; src: url(/sfm/font.woff); } p { font-family: sfmfont, sans-serif; }</style>
+</head>
+<body><h1>Fetch metadata request headers</h1>
+<p>Text in a web font.</p>
+<img src="/sfm/img.png"><iframe src="/sfm/frame.html"></iframe>
+<script>
+// The runner serves this page with ?other=<port> (the same server on another port) and, if this computer has an address that is not its own
+// (loopback), ?lan=<host:port>: a server there. /sfm/<key>.<ext> keeps the Sec-Fetch headers it was sent, as "dest mode site user"
+// (- for one not sent) and /sfm-seen?key= says them. The runner opened this page itself, as a user does (a typed address).
+var port = /other=(\d+)/.exec(location.search)[1];
+var other = "http://127.0.0.1:" + port, cross = "http://localhost:" + port, here = location.origin;
+var lan = /lan=([^&]+)/.exec(location.search);
+function seen(key, tries) {
+  return fetch("/sfm-seen?key=" + key).then(function (r) { return r.text(); }).then(function (t) {
+    if (t !== "" || (tries || 0) > 40) return t;
+    return new Promise(function (res) { setTimeout(res, 150); }).then(function () { return seen(key, (tries || 0) + 1); });
+  });
+}
+function C(name, p, want) {
+  p.then(function (t) { R(name, t === want, t === want ? "" : "got '" + t + "', wanted '" + want + "'"); }, function (e) { R(name, false, "threw " + e); });
+}
+function get(path, init) { return fetch(path, init).then(function (r) { return r.text(); }); }
+var enc = encodeURIComponent;
+window.onload = function () {
+  C("fetchmeta.navigation", seen("page"), "document navigate none ?1");
+  C("fetchmeta.image", seen("img"), "image no-cors same-origin -");
+  C("fetchmeta.style", seen("sheet"), "style no-cors same-origin -");
+  C("fetchmeta.style-crossorigin", seen("sheetc"), "style cors same-origin -");
+  C("fetchmeta.script", seen("plain"), "script no-cors same-origin -");
+  C("fetchmeta.script-crossorigin", seen("corsjs"), "script cors same-origin -");
+  C("fetchmeta.font", seen("font"), "font cors same-origin -");
+  C("fetchmeta.iframe", seen("frame"), "iframe navigate same-origin -");
+  C("fetchmeta.fetch", get("/sfm/f1.json").then(function () { return seen("f1"); }), "empty cors same-origin -");
+  C("fetchmeta.fetch-same-origin-mode", get("/sfm/f2.json", { mode: "same-origin" }).then(function () { return seen("f2"); }), "empty same-origin same-origin -");
+  var x = new XMLHttpRequest();
+  x.open("GET", "/sfm/x1.json");
+  x.setRequestHeader("Sec-Fetch-Dest", "document"); // (forbidden: dropped)
+  x.onload = function () { C("fetchmeta.xhr", seen("x1"), "empty cors same-origin -"); };
+  x.send();
+  C("fetchmeta.not-forged", get("/sfm/forge.json", { headers: { "Sec-Fetch-Site": "none", "sec-fetch-dest": "document", "Sec-Fetch-User": "?1", "Sec-Foo": "1" } }).then(function () { return seen("forge"); }), "empty cors same-origin -");
+  C("fetchmeta.same-site", get(other + "/sfm/f3.json").then(function () { return fetch(other + "/sfm-seen?key=f3").then(function (r) { return r.text(); }); }), "empty cors same-site -");
+  C("fetchmeta.cross-site", get(cross + "/sfm/f4.json").then(function () { return fetch(cross + "/sfm-seen?key=f4").then(function (r) { return r.text(); }); }), "empty cors cross-site -");
+  // A redirect chain: here, then another site, then here again: the last request is cross-site; through the same site, same-site.
+  C("fetchmeta.redirect-cross-site", get("/sfm-redirect?key=r1&to=" + enc(cross + "/sfm-redirect?key=r2&to=" + enc(here + "/sfm/r3.json"))).then(function () { return Promise.all([seen("r1"), seen("r2"), seen("r3")]); }).then(function (a) { return a.join(" | "); }),
+    "empty cors same-origin - | empty cors cross-site - | empty cors cross-site -");
+  C("fetchmeta.redirect-same-site", get("/sfm-redirect?key=s1&to=" + enc(other + "/sfm-redirect?key=s2&to=" + enc(here + "/sfm/s3.json"))).then(function () { return Promise.all([seen("s2"), seen("s3")]); }).then(function (a) { return a.join(" | "); }),
+    "empty cors same-site - | empty cors same-site -");
+  var w = new Worker("/sfm/worker.js");
+  w.onmessage = function () {
+    Promise.all([seen("worker"), seen("import"), seen("inworker")]).then(function (a) {
+      R("fetchmeta.worker", a[0] === "worker same-origin same-origin -", a[0]);
+      R("fetchmeta.worker-import-scripts", a[1] === "script no-cors same-origin -", a[1]);
+      R("fetchmeta.worker-fetch", a[2] === "empty cors same-origin -", a[2]);
+    });
+  };
+  // Not to a name that is not this computer's: nothing is sent (http to another host is not a place to tell what a request is).
+  if (!lan) R("fetchmeta.untrustworthy-bare", true, "skipped: no address but the loopback");
+  else C("fetchmeta.untrustworthy-bare", get("http://" + lan[1] + "/sfm/lan.json").then(function () { return get("http://" + lan[1] + "/sfm-seen?key=lan"); }), "- - - -");
+};
+</script>
+</body></html>

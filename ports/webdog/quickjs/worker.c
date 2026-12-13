@@ -309,6 +309,17 @@ static struct wk_item *wk_wait_reply(struct wk *w, int id)
 	return got;
 }
 
+/* The headers of a request of the worker's own, that say what it is for (Fetch metadata): "dest=worker; mode=cors". */
+static char **wk_kind(const char *kind)
+{
+	char **h = calloc(2, sizeof *h);
+	if (h == NULL) return NULL;
+	char line[64];
+	snprintf(line, sizeof line, "X-NetSurf-Fetch: %s", kind);
+	h[0] = strdup(line);
+	return h;
+}
+
 /* Asks the page for a URL and waits: the reply, or NULL (stopped). */
 static struct wk_item *wk_fetch_sync(struct wk *w, const char *method, const char *url, char **headers, const char *body, uint8_t *bb, size_t bl)
 {
@@ -633,7 +644,7 @@ static JSModuleDef *wk_module_load(JSContext *qc, const char *name, void *opaque
 {
 	(void)attributes;
 	struct wk *w = opaque;
-	struct wk_item *r = wk_fetch_sync(w, "GET", name, NULL, NULL, NULL, 0);
+	struct wk_item *r = wk_fetch_sync(w, "GET", name, wk_kind("dest=script; mode=cors"), NULL, NULL, 0);
 	if (r == NULL) { JS_ThrowInternalError(qc, "the worker was stopped"); return NULL; }
 	JSModuleDef *m = NULL;
 	if (r->s3 != NULL || r->status < 200 || r->status > 299)
@@ -751,7 +762,7 @@ static bool wk_start_script(struct wk *w)
 	size_t len = w->srclen;
 	struct wk_item *r = NULL;
 	if (src == NULL) {
-		r = wk_fetch_sync(w, "GET", w->url, NULL, NULL, NULL, 0);
+		r = wk_fetch_sync(w, "GET", w->url, wk_kind(w->module ? "dest=worker; mode=cors" : "dest=worker; mode=same-origin"), NULL, NULL, 0);
 		if (r == NULL) return false;
 		if (r->s3 != NULL || r->status < 200 || r->status > 299) { wk_item_free(r); return false; }
 		src = (char *)(r->m.data ? r->m.data : (uint8_t *)"");

@@ -824,6 +824,11 @@ class Response extends Body {
 	static json(v, init) { return new Response(JSON.stringify(v), Object.assign({ headers: { "content-type": "application/json" } }, init)); }
 	static error() { return new Response(null, { status: 0, type: "error" }); }
 }
+/* (OSSys) Fetch metadata: a request header a script may not set is dropped, as the Fetch standard says (the ones that name
+ * the request's own, among them every Sec- and Proxy- one); what a request is for goes to the fetcher as a header of ours. */
+const FORBIDDEN = new Set(["accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive", "origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via"]);
+const forbiddenHeader = (k) => { k = String(k).toLowerCase(); return FORBIDDEN.has(k) || /^(sec-|proxy-|x-netsurf-)/.test(k); };
+const dropForbidden = (h) => { for (const k of [...h._h.keys()]) if (forbiddenHeader(k)) h._h.delete(k); return h; };
 class Request extends Body {
 	constructor(input, init) {
 		super();
@@ -831,10 +836,10 @@ class Request extends Body {
 		const from = input instanceof Request ? input : null;
 		this.url = from ? from.url : resolve(input);
 		this.method = String(init.method || (from ? from.method : "GET")).toUpperCase();
-		this.headers = new Headers(init.headers || (from ? from.headers : undefined));
+		this.headers = dropForbidden(new Headers(init.headers || (from ? from.headers : undefined)));
 		this.signal = init.signal || (from ? from.signal : null);
 		this.credentials = init.credentials || "same-origin";
-		this.mode = init.mode || "cors";
+		this.mode = init.mode || (from ? from.mode : "cors");
 		this.cache = init.cache || "default";
 		this.redirect = init.redirect || "follow";
 		def(this, "_body", init.body !== undefined ? init.body : from ? from._body : null);
@@ -846,7 +851,7 @@ def(G, "Headers", Headers);
 def(G, "Response", Response);
 def(G, "Request", Request);
 
-const lines = (h) => { const l = []; h.forEach((v, k) => l.push(`${k}: ${v}`)); return l; };
+const lines = (h, kind) => { const l = []; h.forEach((v, k) => l.push(`${k}: ${v}`)); if (kind) l.push(`X-NetSurf-Fetch: ${kind}`); return l; }; // (kind: what the request is for, Fetch metadata)
 /* What a blob: URL made in this worker holds, as an answer: [status, headers, bytes, url, error]. */
 function local(url) {
 	const b = blobURLs.get(url);
@@ -855,15 +860,15 @@ function local(url) {
 /* Requests go to the page, which makes them with its fetchers; done(status, head, buffer, url, error). */
 const pending = new Map();
 let requestSeq = 0;
-function request(method, url, headers, body, done) {
+function request(method, url, headers, body, done, mode) {
 	const id = ++requestSeq;
 	const mine = local(url);
 	if (mine) { Promise.resolve().then(() => done(...mine)); return id; }
 	pending.set(id, done);
-	W.fetch(id, method, url, lines(headers), body);
+	W.fetch(id, method, url, lines(headers, mode && mode !== "cors" ? `mode=${mode}` : ""), body);
 	return id;
 }
-function requestSync(method, url, headers, body) { return local(url) || W.fetchSync(method, url, lines(headers), body); }
+function requestSync(method, url, headers, body, kind) { return local(url) || W.fetchSync(method, url, lines(headers, kind), body); }
 
 def(G, "fetch", function fetch(input, init) {
 	return new Promise((resolve, reject) => {
@@ -878,7 +883,7 @@ def(G, "fetch", function fetch(input, init) {
 			over = true;
 			if (error !== null) { reject(new TypeError(`NetworkError: ${error}`)); return; }
 			resolve(new Response(req.method === "HEAD" ? null : buf, { status, headers: headersFrom(head), url, redirected: url !== req.url }));
-		});
+		}, req.mode);
 		if (req.signal) req.signal.addEventListener("abort", () => { if (!over) { over = true; pending.delete(id); reject(req.signal.reason); } });
 	});
 });
@@ -896,7 +901,7 @@ class XMLHttpRequest extends EventTarget {
 		this.readyState = 1; this.status = 0; this.responseText = ""; this.response = "";
 		this._fire("readystatechange");
 	}
-	setRequestHeader(k, v) { if (!this._req) throw new DOMException("not opened", "InvalidStateError"); this._req.headers.append(k, v); }
+	setRequestHeader(k, v) { if (!this._req) throw new DOMException("not opened", "InvalidStateError"); if (!forbiddenHeader(k)) this._req.headers.append(k, v); }
 	overrideMimeType() { }
 	getResponseHeader(k) { return this.readyState >= 2 ? headersFrom(this._req.head).get(k) : null; }
 	getAllResponseHeaders() { return this.readyState >= 2 ? this._req.head.split("\n").filter(Boolean).map((l) => l.replace(/^([^:]*):/, (m, n) => n.toLowerCase() + ":")).join("\r\n") + "\r\n" : ""; }
@@ -952,7 +957,7 @@ def(G, "WebSocket", class WebSocket extends EventTarget { constructor(url) { sup
 def(G, "importScripts", function importScripts(...urls) {
 	const all = urls.map((u) => resolve(u));
 	for (const u of all) {
-		const [status, , buf, url, error] = requestSync("GET", u, new Headers(), null);
+		const [status, , buf, url, error] = requestSync("GET", u, new Headers(), null, "dest=script; mode=no-cors");
 		if (error !== null || status < 200 || status > 299) throw new DOMException(`Failed to execute 'importScripts': the script at '${u}' failed to load.`, "NetworkError");
 		W.evalScript(W.decode(buf), url || u);
 	}

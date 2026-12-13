@@ -292,6 +292,9 @@ struct request {
 	bool binary;
 	char **headers;
 	char *origin; /* the document's, when the request is to another */
+	/* what the request says of itself (Sec-Fetch-Dest and -Mode), and how far the page is from the URLs it has had */
+	const char *dest, *mode;
+	unsigned site;
 	char *head; /* the headers received, a line each */
 	size_t head_len;
 	uint8_t *data;
@@ -460,6 +463,12 @@ static void request_callback(const fetch_msg *msg, void *pw)
 			break;
 		}
 		long code = fetch_http_code(r->f);
+		/* (Once a URL of the chain is farther from the page, the request stays so.) */
+		nsurl *from = doc_url(r->page);
+		if (from != NULL) {
+			unsigned site = llcache_site_of(to, from);
+			if (site > r->site) r->site = site;
+		}
 		nsurl_unref(r->url);
 		r->url = to;
 		r->f = NULL;
@@ -501,6 +510,42 @@ static bool header_named(const char *h, const char *name)
 	return strncasecmp(h, name, l) == 0 && h[l] == ':';
 }
 
+/* A header a page may not set (Fetch's forbidden request headers; those that name the request's own, Sec- ones and
+ * Proxy- ones, among them): ignored, as a browser does. Cookie and its kin, Host, Origin, Referer and what this
+ * program uses for itself were never taken. */
+static bool forbidden_header(const char *h)
+{
+	static const char *const names[] = { "Accept-Charset", "Accept-Encoding", "Access-Control-Request-Headers",
+		"Access-Control-Request-Method", "Connection", "Content-Length", "Cookie", "Cookie2", "Date", "DNT", "Expect",
+		"Host", "Keep-Alive", "Origin", "Referer", "Set-Cookie", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Via" };
+	if (strncasecmp(h, "Sec-", 4) == 0 || strncasecmp(h, "Proxy-", 6) == 0 || strncasecmp(h, "X-NetSurf-", 10) == 0 ||
+	    strncasecmp(h, "Access-Control-", 15) == 0)
+		return true;
+	for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) if (header_named(h, names[i])) return true;
+	return false;
+}
+
+/* The line a program's own request carries to say what it is for ("X-NetSurf-Fetch: dest=script; mode=cors"): a
+ * destination and a mode it names, if they are ones Fetch has. */
+static void request_kind(struct request *r, const char *line)
+{
+	static const char *const dests[] = { "empty", "script", "worker", "style", "image", "font" };
+	static const char *const modes[] = { "cors", "no-cors", "same-origin" };
+	for (const char *s = line + 16; *s; ) {
+		while (*s == ' ' || *s == ';') s++;
+		const char *e = s;
+		while (*e && *e != ';') e++;
+		if (strncmp(s, "dest=", 5) == 0) {
+			for (size_t i = 0; i < sizeof dests / sizeof dests[0]; i++)
+				if (strlen(dests[i]) == (size_t)(e - s - 5) && strncmp(s + 5, dests[i], e - s - 5) == 0) r->dest = dests[i];
+		} else if (strncmp(s, "mode=", 5) == 0) {
+			for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++)
+				if (strlen(modes[i]) == (size_t)(e - s - 5) && strncmp(s + 5, modes[i], e - s - 5) == 0) r->mode = modes[i];
+		}
+		s = e;
+	}
+}
+
 static nserror request_start(struct request *r)
 {
 	nsurl *ref = doc_url(r->page);
@@ -509,8 +554,9 @@ static nserror request_start(struct request *r)
 	 * Content-Type of the page's is sent with none (libcurl would say it is a form's). */
 	size_t n = 0;
 	while (r->headers[n] != NULL) n++;
-	const char **h = calloc(n + 5, sizeof *h);
-	char method_line[64], asked_method[64], *asked = NULL;
+	const char **h = calloc(n + 9, sizeof *h);
+	char method_line[64], asked_method[64], *asked = NULL, *meta[4];
+	int nmeta;
 	size_t k = 0;
 	const char *method = r->preflight ? "OPTIONS" : r->method;
 	const char *body = NULL;
@@ -535,12 +581,16 @@ static nserror request_start(struct request *r)
 		snprintf(method_line, sizeof method_line, "X-NetSurf-Method: %s", method);
 		h[k++] = method_line;
 	}
+	/* (What the request is, as the Fetch Metadata headers say: a preflight is a request for nothing in particular.) */
+	nmeta = llcache_fetch_metadata(r->url, ref, r->site, r->preflight ? "empty" : r->dest, r->preflight ? "cors" : r->mode, false, meta);
+	for (int i = 0; i < nmeta; i++) h[k++] = meta[i];
 	h[k] = NULL;
 	/* (A body of bytes: curl.c is told its length, since it may hold zeros.) */
 	ossys_post_len = r->binary && body == r->body ? r->blen : (size_t)-1;
 	nserror e = fetch_start(r->url, ref, request_callback, r, false, body, NULL, r->origin == NULL, false, h, &r->f);
 	ossys_post_len = (size_t)-1;
 	free(asked);
+	for (int i = 0; i < nmeta; i++) free(meta[i]);
 	free(h);
 	return e;
 }
@@ -736,10 +786,9 @@ static duk_ret_t n_fetch(duk_context *ctx)
 		duk_get_prop_index(ctx, 2, i);
 		const char *h = duk_safe_to_string(ctx, -1);
 		/* (Never a header that would let a page change what NetSurf says of itself or its cookies, nor one
-		 * that names the method to the fetcher.) */
-		if (strncasecmp(h, "Cookie", 6) != 0 && strncasecmp(h, "Host:", 5) != 0 && strncasecmp(h, "Origin:", 7) != 0 &&
-		    strncasecmp(h, "Referer:", 8) != 0 && strncasecmp(h, "X-NetSurf-", 10) != 0 &&
-		    strncasecmp(h, "Access-Control-", 15) != 0 && strchr(h, '\n') == NULL && strchr(h, '\r') == NULL) {
+		 * that names the method to the fetcher; the one that says what a request is for is read.) */
+		if (header_named(h, "X-NetSurf-Fetch")) request_kind(r, h);
+		if (!forbidden_header(h) && strchr(h, '\n') == NULL && strchr(h, '\r') == NULL) {
 			r->headers[k++] = strdup(h);
 			if (!safelisted(h)) {
 				simple = false;
@@ -755,6 +804,9 @@ static duk_ret_t n_fetch(duk_context *ctx)
 	}
 	r->callback = JS_DupValue(duk_quickjs_context(ctx), duk_quickjs_value(ctx, 4));
 	nsurl *doc = doc_url(p);
+	if (r->dest == NULL) r->dest = "empty";
+	if (r->mode == NULL) r->mode = "cors";
+	if (doc != NULL) r->site = llcache_site_of(url, doc);
 	if (doc != NULL && !nsurl_compare(doc, url, NSURL_SCHEME | NSURL_HOST | NSURL_PORT)) {
 		r->origin = origin_of(doc);
 		if (r->origin == NULL) r->origin = strdup("null");
@@ -1425,6 +1477,9 @@ static struct module *module_want(struct page *p, const char *url)
 	r->pw = m;
 	r->headers = calloc(2, sizeof(char *));
 	nsurl *doc = doc_url(p);
+	r->dest = "script";
+	r->mode = "cors";
+	if (doc != NULL) r->site = llcache_site_of(u, doc);
 	if (doc != NULL && !nsurl_compare(doc, u, NSURL_SCHEME | NSURL_HOST | NSURL_PORT)) {
 		/* (A module from another origin is read only if its server allows it: CORS.) */
 		r->origin = origin_of(doc);
@@ -3437,7 +3492,7 @@ static void form_job_run(void *pw)
 		if (f != NULL) {
 			struct dom_node *got[256];
 			int adopted = form_adopt(j->node, (dom_html_form_element *)j->node, got, 256, 0);
-			nserror e = form_submit(doc_url(p), bw, f, NULL);
+			nserror e = form_submit_script(doc_url(p), bw, f);
 			form_unadopt(got, adopted);
 			if (e != NSERROR_OK) NSLOG(netsurf, INFO, "form submit by script: %d", e);
 			form_free(f);

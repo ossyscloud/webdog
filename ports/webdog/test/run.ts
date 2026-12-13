@@ -55,6 +55,7 @@
 // The server also makes fonts (/font/: DejaVu as TrueType, WOFF and WOFF2) and pictures (/img/rrggbb.png).
 // The checks named in pages/expected.txt must pass, or the run fails.
 import { createServer, type Server } from "node:http";
+import { networkInterfaces } from "node:os";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { brotliCompressSync, constants as zlibConstants, deflateSync, crc32 } from "node:zlib";
 import { bootStack, install, NodeRelay, root, runProgram, surfaceOf } from "@ossys/test-kit";
@@ -252,8 +253,28 @@ fontFiles["broken.woff2"] = Buffer.from("Sorry: what you asked for is not here (
 // The suite's server: the pages, and what the network checks ask for. It listens on two ports, two origins
 // (cors.html asks the other one).
 const preflights = new Map<string, number>();
+// (Fetch metadata, fetchmeta.html: /sfm/<key>.<ext> and /sfm-redirect?key=&to= keep the Sec-Fetch headers of the requests to them
+// ("dest mode site user", - for a header that was not sent) under their key (each different set once), and /sfm-seen?key= says what was kept.)
+const metaSeen = new Map<string, string[]>();
+const metaKept = (req: import("node:http").IncomingMessage, key: string) =>
+  metaSeen.set(key, [...new Set([...(metaSeen.get(key) ?? []), ["dest", "mode", "site", "user"].map((n) => req.headers[`sec-fetch-${n}`] ?? "-").join(" ")])]);
 const handler = (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => {
   const url = new URL(req.url ?? "/", "http://x");
+  const sfm = /^\/sfm\/([a-z0-9]+)\.(png|css|js|html|json|woff)$/.exec(url.pathname);
+  if (sfm || url.pathname === "/sfm-redirect" || url.pathname === "/sfm-seen" || (url.pathname === "/fetchmeta.html" && !metaSeen.has("page"))) {
+    const cors = { "access-control-allow-origin": "*" };
+    if (url.pathname === "/fetchmeta.html") metaKept(req, "page");
+    else if (url.pathname === "/sfm-seen") { res.writeHead(200, { "content-type": "text/plain", ...cors }); res.end((metaSeen.get(url.searchParams.get("key") ?? "") ?? []).join("\n")); return; }
+    else if (url.pathname === "/sfm-redirect") { metaKept(req, url.searchParams.get("key") ?? ""); res.writeHead(302, { location: url.searchParams.get("to") ?? "/", ...cors }); res.end(); return; }
+    else {
+      metaKept(req, sfm![1]!);
+      const pixels = new Uint8Array(4 * 4 * 4).fill(255);
+      const [type, body] = ({ png: ["image/png", png({ pixels, width: 4, height: 4 })], css: ["text/css", "body { margin: 8px }"], html: ["text/html", "<p>frame</p>"],
+        json: ["application/json", "{}"], woff: ["font/woff", fontFiles["sans.woff"]!],
+        js: ["text/javascript", sfm![1] === "worker" ? "importScripts('/sfm/import.js'); fetch('/sfm/inworker.json').then(() => postMessage('done'));" : "/* a script */"] } as Record<string, [string, string | Buffer]>)[sfm![2]!]!;
+      res.writeHead(200, { "content-type": type, ...cors }); res.end(body); return;
+    }
+  }
   // (/method: the method, the type and the body it was sent; /cors/...: what cors.html asks of the other origin)
   if (url.pathname === "/method" || url.pathname.startsWith("/cors/")) {
     const parts: Buffer[] = [];
@@ -329,6 +350,11 @@ await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
 await new Promise<void>((r) => otherServer.listen(0, "127.0.0.1", r));
 const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
 const otherPort = (otherServer.address() as { port: number }).port;
+// (fetchmeta.html: a server on an address of this computer that is not the loopback's, if it has one: http to a host that is not this one)
+const lanAddress = Object.values(networkInterfaces()).flat().find((i) => i && i.family === "IPv4" && !i.internal)?.address;
+const lanServer: Server = createServer(handler);
+if (lanAddress) await new Promise<void>((r) => lanServer.listen(0, lanAddress, r));
+const lanHost = lanAddress ? `${lanAddress}:${(lanServer.address() as { port: number }).port}` : "";
 
 if (argv.includes("--idle")) {
   await idle(listAfter("--idle"));
@@ -371,7 +397,7 @@ const results: Results = {};
 const framesSeen: { a?: Map<number, number>; b?: Map<number, number> } = {};
 const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []]] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -397,7 +423,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped"]
     : page === "elements.html" ? ["ce.drawn", "ce.defined-css", "ce.not-defined-css", "shadow.shown", "shadow.host-styled", "shadow.style-own", "shadow.changed-shown", "shadow.fallback-shown", "shadow.unassigned-hidden", "shadow.adopted-shown", "dom.template-hidden"] : [];
   const t0 = performance.now();
-  const r = await webdog(`${process.env.WEBDOG_ARGS ?? ""} ${base}${page}${page === "cors.html" || page === "windows.html" ? `?other=${otherPort}` : ""}`.trim(), async (since, out) => {
+  const r = await webdog(`${process.env.WEBDOG_ARGS ?? ""} ${base}${page}${page === "cors.html" || page === "windows.html" ? `?other=${otherPort}` : page === "fetchmeta.html" ? `?other=${otherPort}${lanHost ? `&lan=${lanHost}` : ""}` : ""}`.trim(), async (since, out) => {
     const id = await windowOf(since);
     if (id < 0) return ["no window was opened"];
     const t1 = performance.now();

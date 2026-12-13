@@ -268,7 +268,9 @@ static struct wf_file *file_for(nsurl *url, nsurl *referer)
 	f->next = files;
 	files = f;
 	file_count++;
-	if (llcache_handle_retrieve(url, LLCACHE_RETRIEVE_NO_ERROR_PAGES,
+	/* (a font is read in CORS mode) */
+	if (llcache_handle_retrieve(url, LLCACHE_RETRIEVE_NO_ERROR_PAGES |
+			LLCACHE_RETRIEVE_CORS | LLCACHE_DEST(LLCACHE_DEST_FONT),
 			referer, NULL, file_callback, f, &f->llc) != NSERROR_OK) {
 		f->llc = NULL;
 		f->state = WF_FAILED;

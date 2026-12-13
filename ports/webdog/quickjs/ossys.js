@@ -2403,6 +2403,11 @@ class Response extends Body {
 	static json(v, init) { return new Response(JSON.stringify(v), Object.assign({ headers: { "content-type": "application/json" } }, init)); }
 	static error() { return new Response(null, { status: 0, type: "error" }); }
 }
+/* (OSSys) Fetch metadata: a request header a script may not set is dropped, as the Fetch standard says (the ones that name
+ * the request's own, among them every Sec- and Proxy- one); what a request is for goes to the fetcher as a header of ours. */
+const FORBIDDEN = new Set(["accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive", "origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via"]);
+const forbiddenHeader = (k) => { k = String(k).toLowerCase(); return FORBIDDEN.has(k) || /^(sec-|proxy-|x-netsurf-)/.test(k); };
+const dropForbidden = (h) => { for (const k of [...h._h.keys()]) if (forbiddenHeader(k)) h._h.delete(k); return h; };
 class Request extends Body {
 	constructor(input, init) {
 		super();
@@ -2410,10 +2415,10 @@ class Request extends Body {
 		const from = input instanceof Request ? input : null;
 		this.url = from ? from.url : new URL(String(input), document.baseURI).href;
 		this.method = String(init.method || (from ? from.method : "GET")).toUpperCase();
-		this.headers = new Headers(init.headers || (from ? from.headers : undefined));
+		this.headers = dropForbidden(new Headers(init.headers || (from ? from.headers : undefined)));
 		this.signal = init.signal || (from ? from.signal : null);
 		this.credentials = init.credentials || "same-origin";
-		this.mode = init.mode || "cors";
+		this.mode = init.mode || (from ? from.mode : "cors");
 		this.cache = init.cache || "default";
 		this.redirect = init.redirect || "follow";
 		def(this, "_body", init.body !== undefined ? init.body : from ? from._body : null);
@@ -2663,7 +2668,7 @@ function bodyBytes(b) {
 def(G, "Headers", Headers);
 def(G, "Response", Response);
 def(G, "Request", Request);
-function request(method, url, headers, body, done) {
+function request(method, url, headers, body, done, mode) {
 	if (/^blob:/i.test(url)) {
 		/* (An object URL of this page: answered from its registry, a turn later.) */
 		const b = blobURLs.get(url);
@@ -2672,6 +2677,7 @@ function request(method, url, headers, body, done) {
 	}
 	const lines = [];
 	headers.forEach((v, k) => lines.push(`${k}: ${v}`));
+	if (mode && mode !== "cors") lines.push(`X-NetSurf-Fetch: mode=${mode}`); // (Fetch metadata)
 	return N.fetch(method, url, lines, body, done);
 }
 /* (The page's object URLs and the Blobs they name: known until revoked or the page goes; see "(OSSys) workers".) */
@@ -2690,7 +2696,7 @@ def(G, "fetch", function fetch(input, init) {
 				over = true;
 				if (error !== null) { reject(new TypeError(`NetworkError: ${error}`)); return; }
 				resolve(new Response(req.method === "HEAD" ? null : buf, { status, headers: headersFrom(head), url, redirected: url !== req.url }));
-			});
+			}, req.mode);
 		} catch (e) { reject(new TypeError(String(e.message || e))); return; }
 		if (req.signal) req.signal.addEventListener("abort", () => { if (!over) { over = true; N.abort(id); reject(req.signal.reason); } });
 	});
@@ -2710,7 +2716,7 @@ class XMLHttpRequest extends Target {
 		this.readyState = 1; this.status = 0; this.responseText = "";
 		this._fire("readystatechange");
 	}
-	setRequestHeader(k, v) { if (!this._req) throw new DOMException("not opened", "InvalidStateError"); this._req.headers.append(k, v); }
+	setRequestHeader(k, v) { if (!this._req) throw new DOMException("not opened", "InvalidStateError"); if (!forbiddenHeader(k)) this._req.headers.append(k, v); }
 	overrideMimeType() { }
 	getResponseHeader(k) { return this.readyState >= 2 ? headersFrom(this._req.head).get(k) : null; }
 	getAllResponseHeaders() { return this.readyState >= 2 ? this._req.head.split("\n").filter(Boolean).map((l) => l.replace(/^([^:]*):/, (m, n) => n.toLowerCase() + ":")).join("\r\n") + "\r\n" : ""; }

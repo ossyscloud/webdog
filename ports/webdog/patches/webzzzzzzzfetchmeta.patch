@@ -1,0 +1,830 @@
+diff -ruN a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -984,6 +984,7 @@
+ 
+ 	/* start fetch */
+ 	box->flags |= IS_REPLACED;
++	html_object_element(n);
+ 	return html_fetch_object(content, params->data, box, CONTENT_ANY, false);
+ }
+ 
+@@ -1266,6 +1267,7 @@
+ 
+ 	/* start fetch */
+ 	box->flags |= IS_REPLACED;
++	html_object_element(n);
+ 	ok = html_fetch_object(content, url, box, image_types, false);
+ 	nsurl_unref(url);
+ 
+@@ -1694,6 +1696,7 @@
+ 
+ 	/* start fetch (MIME type is ok or not specified) */
+ 	box->flags |= IS_REPLACED;
++	html_object_element(n);
+ 	if (!html_fetch_object(content,
+ 			       params->data ? params->data : params->classid,
+ 			       box,
+diff -ruN a/content/handlers/html/css.c b/content/handlers/html/css.c
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -44,6 +44,7 @@
+ #include "html/restyle.h"
+ #include "html/html.h"
+ #include "html/private.h"
++#include "html/object.h"
+ #include "html/css.h"
+ #include "html/shadow.h"
+ 
+@@ -581,7 +582,7 @@
+ 	child.charset = htmlc->encoding;
+ 	child.quirks = htmlc->base.quirks;
+ 
+-	ns_error = hlcache_handle_retrieve(joined, 0,
++	ns_error = hlcache_handle_retrieve(joined, html_crossorigin_flags(node),
+ 			content_get_url(&htmlc->base),
+ 			NULL, html_convert_css_callback,
+ 			htmlc, &child, CONTENT_CSS,
+diff -ruN a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -140,6 +140,7 @@
+ 	}
+ 
+ 	/* Speculatively fetch the image */
++	html_object_element(node);
+ 	success = html_fetch_object(htmlc, url, NULL, CONTENT_IMAGE, false);
+ 	nsurl_unref(url);
+ 
+diff -ruN a/content/handlers/html/form.c b/content/handlers/html/form.c
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -2028,6 +2028,9 @@
+ }
+ 
+ 
++/* (set while a script's submission is made: the user did not start it) */
++static bool form_submit_by_script;
++
+ /* private interface described in html/form_internal.h */
+ nserror
+ form_submit(nsurl *page_url,
+@@ -2040,6 +2043,8 @@
+ 	struct fetch_multipart_data *success = NULL; /* gcc is incapable of correctly reasoning about use and generates "maybe used uninitialised" warnings */
+ 	nsurl *action_url;
+ 	nsurl *query_url;
++	const enum browser_window_nav_flags submit_user =
++			form_submit_by_script ? BW_NAVIGATE_NONE : BW_NAVIGATE_USER;
+ 
+ 	assert(form != NULL);
+ 
+@@ -2066,7 +2071,7 @@
+ 				res = browser_window_navigate(target,
+ 							      query_url,
+ 							      page_url,
+-							      BW_NAVIGATE_HISTORY,
++							      BW_NAVIGATE_HISTORY | submit_user,
+ 							      NULL,
+ 							      NULL,
+ 							      NULL);
+@@ -2083,7 +2088,7 @@
+ 			res = browser_window_navigate(target,
+ 						      action_url,
+ 						      page_url,
+-						      BW_NAVIGATE_HISTORY,
++						      BW_NAVIGATE_HISTORY | submit_user,
+ 						      data,
+ 						      NULL,
+ 						      NULL);
+@@ -2095,7 +2100,7 @@
+ 		res = browser_window_navigate(target,
+ 					      action_url,
+ 					      page_url,
+-					      BW_NAVIGATE_HISTORY,
++					      BW_NAVIGATE_HISTORY | submit_user,
+ 					      NULL,
+ 					      success,
+ 					      NULL);
+@@ -2109,6 +2114,19 @@
+ 	return res;
+ }
+ 
++/* private interface described in html/form_internal.h */
++nserror
++form_submit_script(nsurl *page_url, struct browser_window *target,
++		   struct form *form)
++{
++	nserror res;
++
++	form_submit_by_script = true;
++	res = form_submit(page_url, target, form, NULL);
++	form_submit_by_script = false;
++	return res;
++}
++
+ 
+ /* exported interface documented in html/form_internal.h */
+ void form_gadget_update_value(struct form_control *control, char *value)
+diff -ruN a/content/handlers/html/form_internal.h b/content/handlers/html/form_internal.h
+--- a/content/handlers/html/form_internal.h
++++ b/content/handlers/html/form_internal.h
+@@ -336,6 +336,13 @@
+ nserror form_submit(struct nsurl *page_url, struct browser_window *target,
+ 		struct form *form, struct form_control *submit_button);
+ 
++/**
++ * Submit a form for a script (form.submit()): a navigation the user did not
++ * start, as far as the request says.
++ */
++nserror form_submit_script(struct nsurl *page_url, struct browser_window *target,
++		struct form *form);
++
+ 
+ /**
+  * Update gadget value.
+diff -ruN a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1186,7 +1186,7 @@
+ 		browser_window_navigate(bw,
+ 					mas->link.url,
+ 					content_get_url((struct content *)html),
+-					BW_NAVIGATE_DOWNLOAD,
++					BW_NAVIGATE_DOWNLOAD | BW_NAVIGATE_USER,
+ 					NULL,
+ 					NULL,
+ 					NULL);
+@@ -1476,7 +1476,7 @@
+ 		if (dl != NULL) {
+ 			if (dl[0] != 0) ossys_blob_download_name(nsurl_access(mas.link.url), dl);
+ 			free(dl);
+-			res = browser_window_navigate(bw, mas.link.url, content_get_url(c), BW_NAVIGATE_DOWNLOAD, NULL, NULL, NULL);
++			res = browser_window_navigate(bw, mas.link.url, content_get_url(c), BW_NAVIGATE_DOWNLOAD | BW_NAVIGATE_USER, NULL, NULL, NULL);
+ 			break;
+ 		}
+ 		res = browser_window_navigate(
+@@ -1485,7 +1485,7 @@
+ 							   mouse),
+ 				mas.link.url,
+ 				content_get_url(c),
+-				BW_NAVIGATE_HISTORY,
++				BW_NAVIGATE_HISTORY | BW_NAVIGATE_USER,
+ 				NULL,
+ 				NULL,
+ 				NULL);
+diff -ruN a/content/handlers/html/object.c b/content/handlers/html/object.c
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -844,6 +844,56 @@
+ }
+ 
+ /* exported interface documented in html/object.h */
++uint32_t html_crossorigin_flags(dom_node *node)
++{
++	dom_string *name = NULL;
++	bool has = false;
++
++	if (node == NULL || dom_string_create((const uint8_t *) "crossorigin", 11,
++					      &name) != DOM_NO_ERR)
++		return 0;
++	if (dom_element_has_attribute(node, name, &has) != DOM_NO_ERR)
++		has = false;
++	dom_string_unref(name);
++	return has ? LLCACHE_RETRIEVE_CORS : 0;
++}
++
++/* The element the next html_fetch_object() is for, if its caller named one */
++static dom_node *fetch_element;
++
++/* exported interface documented in html/object.h */
++void html_object_element(dom_node *node)
++{
++	fetch_element = node;
++}
++
++/**
++ * What an element's object is for, in the retrieval flags: an object or embed
++ * element's, or the mode of a picture an element asked for with crossorigin
++ */
++static uint32_t html_object_fetch_flags(dom_node *node,
++		content_type permitted_types, bool background)
++{
++	dom_string *name = NULL;
++	uint32_t flags = 0;
++
++	if (node == NULL || background)
++		return 0;
++	if (permitted_types == CONTENT_ANY) {
++		if (dom_node_get_node_name(node, &name) == DOM_NO_ERR &&
++		    name != NULL) {
++			if (strcasecmp(dom_string_data(name), "object") == 0)
++				flags = LLCACHE_DEST(LLCACHE_DEST_OBJECT);
++			else if (strcasecmp(dom_string_data(name), "embed") == 0)
++				flags = LLCACHE_DEST(LLCACHE_DEST_EMBED);
++			dom_string_unref(name);
++		}
++		return flags;
++	}
++	return html_crossorigin_flags(node);
++}
++
++/* exported interface documented in html/object.h */
+ bool
+ html_fetch_object(html_content *c,
+ 		  nsurl *url,
+@@ -855,6 +905,9 @@
+ 	hlcache_handle_callback object_callback;
+ 	hlcache_child_context child;
+ 	nserror error;
++	dom_node *element = fetch_element;
++
++	fetch_element = NULL;
+ 
+ 	/* If we've already been aborted, don't bother attempting the fetch */
+ 	if (c->aborted)
+@@ -886,7 +939,10 @@
+ 	object->background = background;
+ 
+ 	error = hlcache_handle_retrieve(url,
+-					HLCACHE_RETRIEVE_SNIFF_TYPE,
++					HLCACHE_RETRIEVE_SNIFF_TYPE |
++					html_object_fetch_flags(element,
++							permitted_types,
++							background),
+ 					content_get_url(&c->base),
+ 					NULL,
+ 					object_callback,
+diff -ruN a/content/handlers/html/object.h b/content/handlers/html/object.h
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -24,6 +24,9 @@
+ #ifndef NETSURF_HTML_OBJECT_H
+ #define NETSURF_HTML_OBJECT_H
+ 
++#include <stdint.h>
++
++struct dom_node;
+ struct html_content;
+ struct browser_window;
+ struct box;
+@@ -46,6 +49,23 @@
+ bool html_fetch_object(struct html_content *c, struct nsurl *url, struct box *box, content_type permitted_types, bool background);
+ 
+ /**
++ * The retrieval flags a crossorigin attribute on an element gives a request
++ * for what it names (Sec-Fetch-Mode: cors)
++ *
++ * \param node  The element
++ * \return LLCACHE_RETRIEVE_CORS if it has the attribute, else 0
++ */
++uint32_t html_crossorigin_flags(struct dom_node *node);
++
++/**
++ * Name the element the next html_fetch_object() is for (its box has no node
++ * yet): an object or embed, or an image that may be read with crossorigin
++ *
++ * \param node  The element
++ */
++void html_object_element(struct dom_node *node);
++
++/**
+  * release memory of content objects associated with a HTML content
+  *
+  * The content objects contents should have been previously closed
+diff -ruN a/content/handlers/html/script.c b/content/handlers/html/script.c
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -42,6 +42,7 @@
+ 
+ #include "html/html.h"
+ #include "html/private.h"
++#include "html/object.h"
+ 
+ #if defined(NETSURF_USE_QUICKJS)
+ /* OSSys: module scripts and import maps, document.currentScript, load and
+@@ -606,7 +607,7 @@
+ 	child.quirks = c->base.quirks;
+ 
+ 	ns_error = hlcache_handle_retrieve(joined,
+-					   0,
++					   html_crossorigin_flags(node),
+ 					   content_get_url(&c->base),
+ 					   NULL,
+ 					   script_cb,
+diff -ruN a/content/handlers/javascript/duktape/Location.bnd b/content/handlers/javascript/duktape/Location.bnd
+--- a/content/handlers/javascript/duktape/Location.bnd
++++ b/content/handlers/javascript/duktape/Location.bnd
+@@ -63,9 +63,10 @@
+ 	const char *url = duk_safe_to_lstring(ctx, 0, &slen);
+ 
+ 	nsurl_join(priv->url, url, &joined);
++	/* (OSSys: a script's navigation is made by its page) */
+ 	browser_window_navigate(priv_win->win,
+ 				joined,
+-				NULL,
++				priv->url,
+ 				BW_NAVIGATE_HISTORY,
+ 				NULL,
+ 				NULL,
+@@ -92,9 +93,10 @@
+ 	const char *url = duk_safe_to_lstring(ctx, 0, &slen);
+ 
+ 	nsurl_join(priv->url, url, &joined);
++	/* (OSSys: a script's navigation is made by its page) */
+ 	browser_window_navigate(priv_win->win,
+ 				joined,
+-				NULL,
++				priv->url,
+ 				BW_NAVIGATE_NONE,
+ 				NULL,
+ 				NULL,
+@@ -140,9 +142,10 @@
+ 	const char *url = duk_safe_to_lstring(ctx, 0, &slen);
+ 
+ 	nsurl_join(priv->url, url, &joined);
++	/* (OSSys: a script's navigation is made by its page) */
+ 	browser_window_navigate(priv_win->win,
+ 				joined,
+-				NULL,
++				priv->url,
+ 				BW_NAVIGATE_HISTORY,
+ 				NULL,
+ 				NULL,
+diff -ruN a/content/hlcache.c b/content/hlcache.c
+--- a/content/hlcache.c
++++ b/content/hlcache.c
+@@ -713,6 +713,17 @@
+ 		ctx->child.quirks = child->quirks;
+ 	}
+ 
++	/* A request for only style sheets, scripts or pictures is for one
++	 * (Sec-Fetch-Dest), unless its caller said what it is for */
++	if ((flags & (LLCACHE_RETRIEVE_DOCUMENT | LLCACHE_DEST_MASK)) == 0) {
++		if (accepted_types == CONTENT_CSS)
++			flags |= LLCACHE_DEST(LLCACHE_DEST_STYLE);
++		else if (accepted_types == CONTENT_SCRIPT)
++			flags |= LLCACHE_DEST(LLCACHE_DEST_SCRIPT);
++		else if (accepted_types == CONTENT_IMAGE)
++			flags |= LLCACHE_DEST(LLCACHE_DEST_IMAGE);
++	}
++
+ 	ctx->flags = flags;
+ 	ctx->accepted_types = accepted_types;
+ 
+diff -ruN a/content/llcache.c b/content/llcache.c
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -54,6 +54,9 @@
+ #include "content/fetch.h"
+ #include "content/backing_store.h"
+ #include "content/urldb.h"
++#ifdef WITH_NSPSL
++#include <nspsl.h>
++#endif
+ 
+ /**
+  * State of a low-level cache object fetch.
+@@ -889,6 +892,224 @@
+ }
+ 
+ /**
++ * Whether a host is an address and not a name
++ */
++static bool llcache_host_is_address(const char *host)
++{
++	if (strchr(host, ':') != NULL)
++		return true;
++	for (; *host != '\0'; host++)
++		if ((*host < '0' || *host > '9') && *host != '.')
++			return false;
++	return true;
++}
++
++/**
++ * Whether two hosts are of one site: the same host, or names with the same
++ * registrable domain (a public suffix and one label more)
++ */
++static bool llcache_hosts_same_site(const char *a, const char *b)
++{
++#ifdef WITH_NSPSL
++	const char *ra, *rb;
++#endif
++	if (strcasecmp(a, b) == 0)
++		return true;
++	if (llcache_host_is_address(a) || llcache_host_is_address(b))
++		return false;
++#ifdef WITH_NSPSL
++	ra = nspsl_getpublicsuffix(a);
++	rb = nspsl_getpublicsuffix(b);
++	return ra != NULL && rb != NULL && strcasecmp(ra, rb) == 0;
++#else
++	return false;
++#endif
++}
++
++/* (ossys_native.c: the markup of a frame's document of no address, and the page it is in) */
++extern const char *ossys_srcdoc_get(unsigned id, const char **base);
++
++/**
++ * A document with no address of its own (about:srcdoc/<n>, a frame's markup)
++ * is of the origin of the page it is in.
++ *
++ * \return a reference to the URL of the page whose origin it is
++ */
++static nsurl *llcache_initiator(nsurl *initiator)
++{
++	nsurl *u = nsurl_ref(initiator);
++	int i;
++
++	for (i = 0; i < 8; i++) {
++		const char *s = nsurl_access(u), *base = NULL;
++		nsurl *b;
++
++		if (strncmp(s, "about:srcdoc/", 13) != 0 ||
++				ossys_srcdoc_get(strtoul(s + 13, NULL, 10),
++						&base) == NULL ||
++				base == NULL ||
++				nsurl_create(base, &b) != NSERROR_OK)
++			break;
++		nsurl_unref(u);
++		u = b;
++	}
++	return u;
++}
++
++/* exported interface documented in content/llcache.h */
++unsigned llcache_site_of(nsurl *url, nsurl *initiator)
++{
++	lwc_string *sa, *sb, *ha, *hb;
++	bool same_scheme = false, same_site = false;
++	nsurl *page = llcache_initiator(initiator);
++
++	if (nsurl_compare(url, page, NSURL_SCHEME | NSURL_HOST | NSURL_PORT) &&
++			nsurl_has_component(url, NSURL_HOST)) {
++		nsurl_unref(page);
++		return LLCACHE_SITE_SAME_ORIGIN;
++	}
++
++	sa = nsurl_get_component(url, NSURL_SCHEME);
++	sb = nsurl_get_component(page, NSURL_SCHEME);
++	ha = nsurl_get_component(url, NSURL_HOST);
++	hb = nsurl_get_component(page, NSURL_HOST);
++	nsurl_unref(page);
++	if (sa != NULL && sb != NULL)
++		lwc_string_isequal(sa, sb, &same_scheme);
++	if (same_scheme && ha != NULL && hb != NULL)
++		same_site = llcache_hosts_same_site(lwc_string_data(ha),
++				lwc_string_data(hb));
++	if (sa != NULL)
++		lwc_string_unref(sa);
++	if (sb != NULL)
++		lwc_string_unref(sb);
++	if (ha != NULL)
++		lwc_string_unref(ha);
++	if (hb != NULL)
++		lwc_string_unref(hb);
++
++	return same_site ? LLCACHE_SITE_SAME_SITE : LLCACHE_SITE_CROSS_SITE;
++}
++
++/**
++ * Whether Fetch Metadata may be sent to a URL: https, and http to this
++ * computer
++ */
++static bool llcache_potentially_trustworthy(nsurl *url)
++{
++	lwc_string *scheme = nsurl_get_component(url, NSURL_SCHEME);
++	lwc_string *host;
++	const char *h;
++	size_t len;
++	bool ok = false;
++
++	if (scheme == NULL)
++		return false;
++	if (strcmp(lwc_string_data(scheme), "https") == 0) {
++		lwc_string_unref(scheme);
++		return true;
++	}
++	if (strcmp(lwc_string_data(scheme), "http") != 0) {
++		lwc_string_unref(scheme);
++		return false;
++	}
++	lwc_string_unref(scheme);
++
++	host = nsurl_get_component(url, NSURL_HOST);
++	if (host == NULL)
++		return false;
++	h = lwc_string_data(host);
++	len = strlen(h);
++	if (strcasecmp(h, "localhost") == 0 ||
++			(len > 10 && strcasecmp(h + len - 10, ".localhost") == 0) ||
++			strcmp(h, "::1") == 0 || strcmp(h, "[::1]") == 0)
++		ok = true;
++	else if (strncmp(h, "127.", 4) == 0 && llcache_host_is_address(h))
++		ok = true;
++	lwc_string_unref(host);
++	return ok;
++}
++
++/* exported interface documented in content/llcache.h */
++int llcache_fetch_metadata(nsurl *url, nsurl *initiator, unsigned site,
++		const char *dest, const char *mode, bool user, char *lines[4])
++{
++	static const char *const sites[] = { "same-origin", "same-site",
++			"cross-site" };
++	char line[64];
++	int i, n = 0;
++
++	if (!llcache_potentially_trustworthy(url))
++		return 0;
++
++	for (i = 0; i < 4; i++) {
++		switch (i) {
++		case 0:
++			snprintf(line, sizeof line, "Sec-Fetch-Dest: %s", dest);
++			break;
++		case 1:
++			snprintf(line, sizeof line, "Sec-Fetch-Mode: %s", mode);
++			break;
++		case 2:
++			/* (a request nothing on a page asked for: the user
++			 * or the browser itself) */
++			snprintf(line, sizeof line, "Sec-Fetch-Site: %s",
++					initiator == NULL ? "none" :
++					sites[site < 3 ? site : 2]);
++			break;
++		default:
++			if (!user)
++				continue;
++			snprintf(line, sizeof line, "Sec-Fetch-User: ?1");
++			break;
++		}
++		lines[n] = strdup(line);
++		if (lines[n] == NULL) {
++			while (--n >= 0)
++				free(lines[n]);
++			return -1;
++		}
++		n++;
++	}
++	return n;
++}
++
++/**
++ * Add the Fetch Metadata request headers of an object's request to its
++ * headers
++ *
++ * \param object   The object being fetched
++ * \param headers  Headers array, with room for four more
++ * \param idx      Index of the next free header, updated
++ * \return NSERROR_OK on success, NSERROR_NOMEM on failure
++ */
++static nserror llcache_add_fetch_metadata(llcache_object *object,
++		char **headers, int *idx)
++{
++	static const char *const dest[] = { "empty", "document", "iframe",
++			"frame", "image", "style", "script", "font", "worker",
++			"object", "embed" };
++	const uint32_t flags = object->fetch.flags;
++	const unsigned d = (flags & LLCACHE_DEST_MASK) >> LLCACHE_DEST_SHIFT;
++	const bool navigate = d == LLCACHE_DEST_DOCUMENT ||
++			d == LLCACHE_DEST_IFRAME || d == LLCACHE_DEST_FRAME ||
++			d == LLCACHE_DEST_OBJECT || d == LLCACHE_DEST_EMBED;
++	int n = llcache_fetch_metadata(object->url, object->fetch.referer,
++			(flags & LLCACHE_SITE_MASK) >> LLCACHE_SITE_SHIFT,
++			d < sizeof dest / sizeof dest[0] ? dest[d] : "empty",
++			navigate ? "navigate" :
++			(flags & LLCACHE_RETRIEVE_CORS) ? "cors" : "no-cors",
++			(flags & LLCACHE_RETRIEVE_DOCUMENT) &&
++			(flags & LLCACHE_RETRIEVE_USER),
++			headers + *idx);
++
++	if (n < 0)
++		return NSERROR_NOMEM;
++	*idx += n;
++	return NSERROR_OK;
++}
++
++/**
+  * (Re)fetch an object
+  *
+  * Sets up headers and attempts to start an actual fetch from the
+@@ -917,7 +1138,7 @@
+ 	}
+ 
+ 	/* Generate headers */
+-	headers = malloc(5 * sizeof(char *));
++	headers = malloc(9 * sizeof(char *));
+ 	if (headers == NULL) {
+ 		return NSERROR_NOMEM;
+ 	}
+@@ -972,6 +1193,15 @@
+ 		header_idx++;
+ 	}
+ 
++	/* What the request is, as the Fetch Metadata headers say */
++	if (llcache_add_fetch_metadata(object, headers, &header_idx) !=
++			NSERROR_OK) {
++		while (--header_idx >= 0)
++			free(headers[header_idx]);
++		free(headers);
++		return NSERROR_NOMEM;
++	}
++
+ 	/* Referer header */
+ 	if (object->fetch.referer != NULL) {
+ 		if (get_referer_header(object->url,
+@@ -1049,6 +1279,15 @@
+ 	if (referer != NULL)
+ 		referer_clone = nsurl_ref(referer);
+ 
++	/* The site of each URL of a redirect chain can only add to the
++	 * distance from the page that started it */
++	if (referer != NULL) {
++		const unsigned site = llcache_site_of(object->url, referer);
++		if (site > (flags & LLCACHE_SITE_MASK) >> LLCACHE_SITE_SHIFT)
++			flags = (flags & ~LLCACHE_SITE_MASK) |
++					(site << LLCACHE_SITE_SHIFT);
++	}
++
+ 	object->fetch.flags = flags;
+ 	object->fetch.referer = referer_clone;
+ 	object->fetch.post = post_clone;
+diff -ruN a/content/llcache.h b/content/llcache.h
+--- a/content/llcache.h
++++ b/content/llcache.h
+@@ -62,7 +62,42 @@
+ 	/**< Stream data (implies that object is not cacheable) */
+ 	LLCACHE_RETRIEVE_STREAM_DATA    = (1 << 3),
+ 	/**< A navigation to a document: Accept names the types a page is */
+-	LLCACHE_RETRIEVE_DOCUMENT       = (1 << 4)
++	LLCACHE_RETRIEVE_DOCUMENT       = (1 << 4),
++	/**< A navigation the user started (Sec-Fetch-User) */
++	LLCACHE_RETRIEVE_USER           = (1 << 5),
++	/**< A request made in CORS mode (else no-cors; navigations are neither) */
++	LLCACHE_RETRIEVE_CORS           = (1 << 6)
++	/* Bits 7 to 10 hold the request's destination (enum llcache_dest, for
++	 * Sec-Fetch-Dest) and bits 11 and 12 how far the sites of the URLs it
++	 * has been redirected through are from the page's (enum llcache_site),
++	 * which llcache itself keeps. */
++};
++
++/** What a request is for (Sec-Fetch-Dest), kept in the flags */
++#define LLCACHE_DEST_SHIFT 7
++#define LLCACHE_DEST_MASK (0xfu << LLCACHE_DEST_SHIFT)
++enum llcache_dest {
++	LLCACHE_DEST_EMPTY = 0,
++	LLCACHE_DEST_DOCUMENT,
++	LLCACHE_DEST_IFRAME,
++	LLCACHE_DEST_FRAME,
++	LLCACHE_DEST_IMAGE,
++	LLCACHE_DEST_STYLE,
++	LLCACHE_DEST_SCRIPT,
++	LLCACHE_DEST_FONT,
++	LLCACHE_DEST_WORKER,
++	LLCACHE_DEST_OBJECT,
++	LLCACHE_DEST_EMBED
++};
++#define LLCACHE_DEST(d) ((uint32_t)(d) << LLCACHE_DEST_SHIFT)
++
++/** The initiator's relation to the URLs of a request (Sec-Fetch-Site) */
++#define LLCACHE_SITE_SHIFT 11
++#define LLCACHE_SITE_MASK (3u << LLCACHE_SITE_SHIFT)
++enum llcache_site {
++	LLCACHE_SITE_SAME_ORIGIN = 0,
++	LLCACHE_SITE_SAME_SITE,
++	LLCACHE_SITE_CROSS_SITE
+ };
+ 
+ /** Low-level cache event types */
+@@ -293,4 +328,34 @@
+ bool llcache_handle_references_same_object(const llcache_handle *a,
+ 		const llcache_handle *b);
+ 
++/**
++ * How far a URL is from the page that asks for it: same origin, same site
++ * (the scheme and the registrable domain) or cross site. A page that has
++ * no host (data:, about:blank) is an origin of its own.
++ *
++ * \param url        The URL
++ * \param initiator  The page's URL
++ * \return an enum llcache_site
++ */
++unsigned llcache_site_of(nsurl *url, nsurl *initiator);
++
++/**
++ * Make the Fetch Metadata request headers (Sec-Fetch-Dest, -Mode, -Site and
++ * -User) for a request: none for a URL it is not safe to tell (https, and
++ * http to this computer, are)
++ *
++ * \param url        The URL requested
++ * \param initiator  The page that asks for it, NULL if the user (or the
++ *                   browser) does
++ * \param site       Its distance from the initiator over all the URLs of its
++ *                   redirect chain (an enum llcache_site)
++ * \param dest       The destination: "document", "script", "empty", ...
++ * \param mode       The mode: "navigate", "cors", "no-cors", "same-origin"
++ * \param user       Whether the user's action started it (a navigation)
++ * \param lines      Receives the headers, each to be freed
++ * \return how many were made, or -1 if memory ran out
++ */
++int llcache_fetch_metadata(nsurl *url, nsurl *initiator, unsigned site,
++		const char *dest, const char *mode, bool user, char *lines[4]);
++
+ #endif
+diff -ruN a/desktop/browser_history.c b/desktop/browser_history.c
+--- a/desktop/browser_history.c
++++ b/desktop/browser_history.c
+@@ -631,7 +631,8 @@
+ 		}
+ 		history->current = entry;
+ 		error = browser_window_navigate(bw, url, NULL,
+-				BW_NAVIGATE_NO_TERMINAL_HISTORY_UPDATE,
++				BW_NAVIGATE_NO_TERMINAL_HISTORY_UPDATE |
++				BW_NAVIGATE_USER,
+ 				NULL, NULL, NULL);
+ 	}
+ 
+diff -ruN a/desktop/browser_window.c b/desktop/browser_window.c
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -3155,6 +3155,9 @@
+ 		if (flags & BW_CREATE_HISTORY) {
+ 			nav_flags |= BW_NAVIGATE_HISTORY;
+ 		}
++		if (referrer == NULL && !(flags & BW_CREATE_UNVERIFIABLE)) {
++			nav_flags |= BW_NAVIGATE_USER;
++		}
+ 		browser_window_navigate(ret,
+ 					url,
+ 					referrer,
+@@ -3383,8 +3386,13 @@
+ 		referrer = nsurl_ref(referrer);
+ 	}
+ 
+-	/* Get download out of the way */
++	/* Get download out of the way (a link followed, as far as the server
++	 * can tell) */
+ 	if ((flags & BW_NAVIGATE_DOWNLOAD) != 0) {
++		fetch_flags |= LLCACHE_DEST(LLCACHE_DEST_DOCUMENT);
++		if (flags & BW_NAVIGATE_USER) {
++			fetch_flags |= LLCACHE_RETRIEVE_USER;
++		}
+ 		error = browser_window_download(bw,
+ 						url,
+ 						referrer,
+@@ -3549,6 +3557,16 @@
+ 		fetch_flags |= HLCACHE_RETRIEVE_MAY_DOWNLOAD;
+ 	}
+ 
++	/* What the request is, for Fetch Metadata: a window's own document, or
++	 * a frame's */
++	fetch_flags |= LLCACHE_DEST(bw->browser_window_type == BROWSER_WINDOW_IFRAME ?
++				    LLCACHE_DEST_IFRAME :
++				    bw->browser_window_type == BROWSER_WINDOW_FRAME ?
++				    LLCACHE_DEST_FRAME : LLCACHE_DEST_DOCUMENT);
++	if (params->flags & BW_NAVIGATE_USER) {
++		fetch_flags |= LLCACHE_RETRIEVE_USER;
++	}
++
+ 	res = hlcache_handle_retrieve(params->url,
+ 				      fetch_flags | HLCACHE_RETRIEVE_SNIFF_TYPE |
+ 				      LLCACHE_RETRIEVE_DOCUMENT,
+@@ -4160,7 +4178,7 @@
+ 	return browser_window_navigate(bw,
+ 				       reload_url,
+ 				       NULL,
+-				       BW_NAVIGATE_NONE,
++				       BW_NAVIGATE_USER,
+ 				       NULL,
+ 				       NULL,
+ 				       NULL);
+diff -ruN a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1391,7 +1391,8 @@
+ 	if (error != NSERROR_OK) {
+ 		fb_warn_user("Errorcode:", messages_get_errorcode(error));
+ 	} else {
+-		browser_window_navigate(bw, url, NULL, BW_NAVIGATE_HISTORY,
++		browser_window_navigate(bw, url, NULL,
++				BW_NAVIGATE_HISTORY | BW_NAVIGATE_USER,
+ 				NULL, NULL, NULL);
+ 		nsurl_unref(url);
+ 	}
+diff -ruN a/include/netsurf/browser_window.h b/include/netsurf/browser_window.h
+--- a/include/netsurf/browser_window.h
++++ b/include/netsurf/browser_window.h
+@@ -144,7 +144,11 @@
+ 	BW_NAVIGATE_NO_TERMINAL_HISTORY_UPDATE = (1 << 3),
+ 
+ 	/** Internal navigation (set only by core features using such) */
+-	BW_NAVIGATE_INTERNAL            = (1 << 4)
++	BW_NAVIGATE_INTERNAL            = (1 << 4),
++
++	/** The user started this navigation (a typed address, a click on a
++	 * link or a form's button, reload, history): Sec-Fetch-User */
++	BW_NAVIGATE_USER                = (1 << 5)
+ };
+ 
+ /**
