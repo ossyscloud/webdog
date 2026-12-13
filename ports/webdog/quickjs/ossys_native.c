@@ -94,6 +94,7 @@
 #include "html/webinput.h"
 #include "html/webstate.h"	/* (OSSys element state) */
 #include "html/restyle.h"
+#include "html/relayout.h"
 #include "html/html_layer.h"	/* (OSSys painting order) */
 #include "html/form_internal.h"	/* (OSSys platform: form submission) */
 #include "html/webfont.h"	/* (OSSys platform: document.fonts) */
@@ -2152,6 +2153,7 @@ static duk_ret_t n_ce_defined(duk_context *ctx)
 	struct dom_node *n = node_arg(ctx, 0);
 	if (n == NULL) return 0;
 	shadow_mark_defined(n);
+	html_relayout_why("custom element");
 	if (p != NULL && p->htmlc != NULL) html_dom_changed(p->htmlc);
 	return 0;
 }
@@ -2165,6 +2167,7 @@ static duk_ret_t n_shadow_adopted(duk_context *ctx)
 	const char *text = duk_safe_to_lstring(ctx, 1, &len);
 	if (root == NULL || text == NULL) return 0;
 	shadow_set_adopted(root, text, len);
+	html_relayout_why("adopted sheets");
 	if (p != NULL && p->htmlc != NULL) html_dom_changed(p->htmlc);
 	return 0;
 }
@@ -2369,7 +2372,8 @@ static uint64_t cpu_ms(void)
 	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
-static bool laid_out(struct page *p)
+static const char *laid_out_by;
+static bool laid_out_(struct page *p)
 {
 	uint64_t t0 = 0, c0, c1;
 	if (p == NULL || p->htmlc == NULL) return false;
@@ -2388,20 +2392,31 @@ static bool laid_out(struct page *p)
 	if (p->layout_spent > 250 || dukky_should_stop()) {
 		ok = html_layout_usable(p->htmlc);
 	} else {
+		double w0 = 0;
+		html_relayout_debug_init();
+		if (html_relayout_debug & RELAYOUT_TIMES) {
+			html_relayout_forced_begin(p->htmlc);
+			w0 = html_relayout_clock();
+		}
 		c0 = cpu_ms();
 		ok = html_layout_now(p->htmlc);
 		c1 = cpu_ms();
 		p->layout_spent += c1 - c0;
+		if (html_relayout_debug & RELAYOUT_TIMES)
+			html_relayout_forced_end(p->htmlc, html_relayout_clock() - w0, laid_out_by);
 	}
 	/* (While a box tree is being built, the elements' boxes are of no layout yet.) */
 	return ok && p->htmlc->box_conversion_context == NULL;
 }
 
-static struct box *box_of(struct page *p, struct dom_node *n)
+#define laid_out(p) (laid_out_by = __func__, laid_out_(p))
+
+static struct box *box_of_(struct page *p, struct dom_node *n)
 {
-	if (n == NULL || !laid_out(p)) return NULL;
+	if (n == NULL || !laid_out_(p)) return NULL;
 	return box_for_node(n);
 }
+#define box_of(p, n) (laid_out_by = __func__, box_of_(p, n))
 
 /* The border box (document coordinates). */
 static void border_box(struct box *b, int *x, int *y, int *w, int *h)
@@ -2626,15 +2641,17 @@ static void window_view(struct page *p, int *sx, int *sy, int *w, int *h)
 	*sx /= scale; *sy /= scale; *w /= scale; *h /= scale;
 }
 
-/* viewport() -> [innerWidth, innerHeight, scrollX, scrollY, document width, document height]. */
+/* viewport(layout) -> [innerWidth, innerHeight, scrollX, scrollY, document width, document height]. With layout
+ * false, only the window's size is wanted, which no layout changes: the page is not laid out first. */
 static duk_ret_t n_viewport(duk_context *ctx)
 {
 	struct page *p = page_of(ctx);
 	int v[6];
+	bool layout = !duk_is_boolean(ctx, 0) || duk_to_boolean(ctx, 0);
 	window_view(p, &v[2], &v[3], &v[0], &v[1]);
 	v[4] = v[0];
 	v[5] = v[1];
-	if (laid_out(p)) {
+	if (layout && laid_out(p)) {
 		v[4] = p->htmlc->base.width > v[0] ? p->htmlc->base.width : v[0];
 		v[5] = p->htmlc->base.height > v[1] ? p->htmlc->base.height : v[1];
 	}
@@ -2871,7 +2888,9 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 {
 	struct page *p = page_of(ctx);
 	struct dom_node *n = node_arg(ctx, 0);
-	if (n == NULL || !laid_out(p)) { duk_push_null(ctx); return 1; }
+	static char by[64];
+	snprintf(by, sizeof by, "computed_style:%s", duk_is_string(ctx, 1) ? duk_get_string(ctx, 1) : "*");
+	if (n == NULL || !(laid_out_by = by, laid_out_(p))) { duk_push_null(ctx); return 1; }
 	struct box *b = box_for_node(n);
 	const css_computed_style *s = b != NULL ? b->style : NULL;
 	bool boxed = s != NULL;
@@ -3871,8 +3890,8 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "decode", n_decode, 1 }, { "encode", n_encode, 1 }, { "now", n_now, 0 },
 		{ "random", n_random, 1 }, { "currentScript", n_current_script, 0 },
 		{ "scriptAsync", n_script_async, 2 }, { "geometry", n_geometry, 1 }, { "rects", n_rects, 1 }, { "elementAt", n_element_at, 2 },
-		{ "offsetParent", n_offset_parent, 1 }, { "viewport", n_viewport, 0 }, { "scrollWindow", n_scroll_window, 2 },
-		{ "scrollElement", n_scroll_element, 3 }, { "computedStyle", n_computed_style, 1 },
+		{ "offsetParent", n_offset_parent, 1 }, { "viewport", n_viewport, 1 }, { "scrollWindow", n_scroll_window, 2 },
+		{ "scrollElement", n_scroll_element, 3 }, { "computedStyle", n_computed_style, 2 },
 		{ "ceActive", n_ce_active, 1 }, { "ceDefined", n_ce_defined, 1 }, { "shadowAttach", n_shadow_attach, 2 },
 		{ "shadowAdopted", n_shadow_adopted, 2 }, { "inputDetails", n_input_details, 1 }, { "focused", n_focused, 0 },
 		{ "realm", n_realm, 0 }, { "frameWindow", n_frame_window, 1 }, { "relative", n_relative, 2 }, { "frameList", n_frame_list, 1 },

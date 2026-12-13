@@ -36,6 +36,22 @@ p.gen { width: 40px; height: 8px; margin: 0; background: #a0a0a0; }
 #trans.lit { background: #f0f0f0; }
 #tbl td { padding: 0; }
 #formbox input { width: 60px; } #formbox.wide input { width: 200px; }
+.w { width: 300px; display: flow-root; font: 14px sans-serif; }
+.w p { margin: 0 0 4px 0; }
+#rl-fixed { width: 200px; height: 60px; overflow: hidden; background: #e0e0e0; }
+#rl-abs-host { position: relative; height: 30px; }
+#rl-abs { position: absolute; left: 10px; top: 0; width: 150px; background: #d0e0f0; }
+.hi { color: #c01010; }
+#rl-flt { float: left; width: 80px; height: 40px; background: #c0c0c0; }
+#rl-cqbox { container-type: inline-size; width: 400px; }
+#rl-cqbox.narrow { width: 200px; }
+#rl-cqin { height: 10px; background: #a0a0a0; }
+@container (max-width: 300px) { #rl-cqin { height: 50px; } }
+#rl-tbl td { padding: 0; vertical-align: top; }
+#rl-ib { display: inline-block; width: 40px; height: 10px; background: #808080; }
+#rl-ib.big { width: 140px; }
+#rl-frame { width: 100px; height: 50px; border: 0; display: block; }
+#rl-frame.big { width: 200px; height: 120px; }
 </style></head>
 <body>
 <!-- Changes made after load, each touching a part of the page; the box tree is built again only where they
@@ -62,6 +78,22 @@ p.gen { width: 40px; height: 8px; margin: 0; background: #a0a0a0; }
 <div id="formbox"><input id="field" type="text" value="kept"></div>
 <table id="tbl"><tr><td id="cell">x</td><td id="cell2">y</td></tr></table>
 <div id="trans"></div>
+<!-- (relayout) A change after load lays out again only what it could have changed (html/relayout.c): what each check reads
+     after a change must be what a layout made from scratch gives, and each part of the page is compared at the
+     end with a copy of it built anew. -->
+<div class="w" id="rl-c-fixed"><div id="rl-fixed"><p id="rl-fixed-p">short</p></div><p id="rl-after-fixed">after</p></div>
+<div class="w" id="rl-c-abs"><div id="rl-abs-host"><div id="rl-abs"><p id="rl-abs-p">one line</p></div></div><p id="rl-after-abs">after</p></div>
+<div class="w" id="rl-c-lines"><p id="rl-lines">one line</p><p id="rl-after-lines">after</p><p id="rl-far">far below</p></div>
+<div class="w" id="rl-c-float"><div id="rl-float-host"><p id="rl-beside"><span id="rl-beside-s">text</span> beside where a float will be</p></div></div>
+<div class="w" id="rl-c-img"><div id="rl-img-host"></div><p id="rl-after-img">after</p></div>
+<div class="w" id="rl-c-colour"><p id="rl-colour">coloured text that wraps over two lines in a narrow column</p><p id="rl-after-colour">after</p></div>
+<div id="rl-c-cq" style="display: flow-root"><div id="rl-cqbox"><div id="rl-cqin"></div></div><p id="rl-after-cq">after</p></div>
+<div class="w" id="rl-c-none"><p id="rl-none-a">first</p><p id="rl-none-b">second, hidden and shown</p><p id="rl-none-c">third</p></div>
+<div class="w" id="rl-c-table"><table id="rl-tbl"><tr><td id="rl-cell">a</td><td>b</td></tr><tr><td id="rl-row2">c</td><td>d</td></tr></table><p id="rl-after-tbl">after</p></div>
+<div class="w" id="rl-c-ib"><p>before <span id="rl-ib"></span> <span id="rl-after-ib">after</span></p></div>
+<div class="w" id="rl-c-frame"><iframe id="rl-frame" srcdoc="<p>framed</p>"></iframe><p id="rl-after-frame">after</p></div>
+<div class="w" id="rl-c-repeat"><p id="rl-rep">one</p><p id="rl-after-rep">after</p></div>
+<div id="rl-copies"></div>
 <script>
 function $(id) { return document.getElementById(id); }
 function r(id) { return $(id).getBoundingClientRect(); }
@@ -185,5 +217,127 @@ window.addEventListener("load", function () { setTimeout(function () {
     }, 200);
   }, 300);
 }, 100); });
+</script>
+<script>
+// (relayout: the checks of laying out again only what changed, each agreeing with Chromium)
+function top_(id) { return $(id).getBoundingClientRect().top; }
+function left_(id) { return $(id).getBoundingClientRect().left; }
+var LONG = "a much longer text that runs over several lines in the narrow column it is in, and then some more of it";
+// Each part's elements, compared with a copy of the part built anew below the page: the same sizes, and the same
+// places relative to the part.
+function asFresh(id) {
+  var part = $(id), copy = part.cloneNode(true);
+  // (the copy keeps the ids, which the style sheet styles by: getElementById still finds the first)
+  $("rl-copies").appendChild(copy);
+  var a = part.querySelectorAll("*"), b = copy.querySelectorAll("*");
+  var pa = part.getBoundingClientRect(), pb = copy.getBoundingClientRect(), bad = "";
+  if (a.length !== b.length) bad = "count " + a.length + "/" + b.length;
+  for (var k = 0; !bad && k < a.length; k++) {
+    if (a[k].nodeName === "IFRAME") continue;
+    var ra = a[k].getBoundingClientRect(), rb = b[k].getBoundingClientRect();
+    if (ra.width !== rb.width || ra.height !== rb.height || ra.left - pa.left !== rb.left - pb.left ||
+        ra.top - pa.top !== rb.top - pb.top)
+      bad = a[k].nodeName + "#" + (a[k].id || k) + " " + [ra.left - pa.left, ra.top - pa.top, ra.width, ra.height].join(",") +
+        " fresh " + [rb.left - pb.left, rb.top - pb.top, rb.width, rb.height].join(",");
+  }
+  copy.parentNode.removeChild(copy);
+  return bad === "" || bad;
+}
+window.addEventListener("load", function () { setTimeout(function () {
+  T("partial.relayout-fixed-box", function () {
+    var y0 = top_("rl-after-fixed"), h0 = $("rl-fixed-p").offsetHeight;
+    $("rl-fixed-p").textContent = LONG;
+    var y1 = top_("rl-after-fixed"), h1 = $("rl-fixed-p").offsetHeight;
+    return (y1 === y0 && h1 > h0 && $("rl-fixed").offsetHeight === 60) || [y0, y1, h0, h1].join(",");
+  });
+  T("partial.relayout-absolute-box", function () {
+    var y0 = top_("rl-after-abs"), h0 = $("rl-abs").offsetHeight;
+    $("rl-abs-p").textContent = LONG;
+    var y1 = top_("rl-after-abs"), h1 = $("rl-abs").offsetHeight;
+    return (y1 === y0 && h1 > h0 + 20) || [y0, y1, h0, h1].join(",");
+  });
+  T("partial.relayout-lines-push", function () {
+    var y0 = top_("rl-after-lines"), f0 = top_("rl-far"), h0 = $("rl-lines").offsetHeight;
+    $("rl-lines").textContent = LONG;
+    var y1 = top_("rl-after-lines"), f1 = top_("rl-far"), h1 = $("rl-lines").offsetHeight;
+    return (h1 > h0 + 20 && y1 - y0 === h1 - h0 && f1 - f0 === h1 - h0) || [y0, y1, f0, f1, h0, h1].join(",");
+  });
+  T("partial.relayout-float-added", function () {
+    var x0 = left_("rl-beside");
+    var f = document.createElement("div"); f.id = "rl-flt";
+    $("rl-float-host").insertBefore(f, $("rl-beside"));
+    // (the line beside the float starts after it)
+    var x1 = $("rl-beside-s").getClientRects()[0].left;
+    return (x1 === x0 + 80 && asFresh("rl-c-float") === true) || [x0, x1, asFresh("rl-c-float")].join(",");
+  });
+  T("partial.relayout-colour-only", function () {
+    var y0 = top_("rl-after-colour"), h0 = $("rl-colour").offsetHeight, w0 = $("rl-colour").offsetWidth;
+    $("rl-colour").className = "hi";
+    var y1 = top_("rl-after-colour"), h1 = $("rl-colour").offsetHeight, w1 = $("rl-colour").offsetWidth;
+    var c = getComputedStyle($("rl-colour")).color;
+    return (y1 === y0 && h1 === h0 && w1 === w0 && /192, 16, 16/.test(c)) || [y0, y1, h0, h1, c].join(",");
+  });
+  T("partial.relayout-container-query", function () {
+    var y0 = top_("rl-after-cq") - top_("rl-cqbox"), h0 = $("rl-cqin").offsetHeight;
+    $("rl-cqbox").className = "narrow";
+    var h1 = $("rl-cqin").offsetHeight;
+    // (the query is answered after the container is laid out: WebDog may take a layout more)
+    setTimeout(function () {
+      var h2 = $("rl-cqin").offsetHeight, y2 = top_("rl-after-cq") - top_("rl-cqbox");
+      R("partial.relayout-container-query-after", h2 === 50 && y2 === y0 + 40, [h0, h1, h2, y0, y2].join(","));
+    }, 300);
+    return h0 === 10 || h0 + "," + h1;
+  });
+  T("partial.relayout-display-none", function () {
+    var y0 = top_("rl-none-c"), hb = $("rl-none-b").offsetHeight;
+    $("rl-none-b").className = "hid";
+    var y1 = top_("rl-none-c");
+    $("rl-none-b").className = "";
+    var y2 = top_("rl-none-c");
+    return (hb > 0 && y1 === y0 - hb - 4 && y2 === y0) || [y0, y1, y2, hb].join(",");
+  });
+  T("partial.relayout-table-cell", function () {
+    var y0 = top_("rl-row2"), a0 = top_("rl-after-tbl"), h0 = $("rl-cell").offsetHeight;
+    $("rl-cell").textContent = LONG;
+    var y1 = top_("rl-row2"), a1 = top_("rl-after-tbl"), h1 = $("rl-cell").offsetHeight;
+    return (h1 > h0 + 20 && y1 - y0 === h1 - h0 && a1 - a0 === h1 - h0 && asFresh("rl-c-table") === true) || [y0, y1, a0, a1, h0, h1, asFresh("rl-c-table")].join(",");
+  });
+  T("partial.relayout-inline-block", function () {
+    var x0 = left_("rl-after-ib");
+    $("rl-ib").className = "big";
+    var x1 = left_("rl-after-ib");
+    return (x1 - x0 === 100) || x0 + "," + x1;
+  });
+  T("partial.relayout-iframe", function () {
+    var y0 = top_("rl-after-frame");
+    $("rl-frame").className = "big";
+    var y1 = top_("rl-after-frame");
+    return (y1 - y0 === 70 && $("rl-frame").offsetWidth === 200) || y0 + "," + y1;
+  });
+  T("partial.relayout-repeated", function () {
+    var seen = [];
+    for (var i = 0; i < 20; i++) {
+      $("rl-rep").textContent = i % 2 ? LONG : "one";
+      seen.push($("rl-rep").offsetHeight + "/" + top_("rl-after-rep"));
+    }
+    for (var k = 2; k < seen.length; k++) if (seen[k] !== seen[k - 2]) return seen.join(" ");
+    return seen[0] !== seen[1] || seen.join(" ");
+  });
+  T("partial.relayout-as-fresh", function () {
+    var parts = ["rl-c-fixed", "rl-c-abs", "rl-c-lines", "rl-c-colour", "rl-c-none", "rl-c-ib", "rl-c-repeat"];
+    for (var i = 0; i < parts.length; i++) { var s = asFresh(parts[i]); if (s !== true) return parts[i] + ": " + s; }
+    return true;
+  });
+  // (a picture that arrives: the block after it moves down by its height)
+  var y0 = top_("rl-after-img") - top_("rl-c-img"), img = document.createElement("img");
+  img.onload = function () { setTimeout(function () {
+    var y1 = top_("rl-after-img") - top_("rl-c-img");
+    R("partial.relayout-picture-arrives", y1 - y0 === 40 && asFresh("rl-c-img") === true, [y0, y1, asFresh("rl-c-img")].join(","));
+  }, 100); };
+  img.onerror = function () { R("partial.relayout-picture-arrives", false, "no picture"); };
+  img.style.display = "block";
+  img.src = "/img/20a0e0.png";
+  $("rl-img-host").appendChild(img);
+}, 50); });
 </script>
 </body></html>

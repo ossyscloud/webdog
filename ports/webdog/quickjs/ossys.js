@@ -779,7 +779,9 @@ class DOMRect extends DOMRectReadOnly {
 }
 def(G, "DOMRectReadOnly", DOMRectReadOnly);
 def(G, "DOMRect", DOMRect);
-const view = () => N.viewport(); /* [innerWidth, innerHeight, scrollX, scrollY, document width, height] */
+const view = () => N.viewport(true); /* [innerWidth, innerHeight, scrollX, scrollY, document width, height] */
+/* (The window's own size, [innerWidth, innerHeight], which no layout changes: the page is not laid out for it.) */
+const windowSize = () => N.viewport(false);
 /* The element's boxes (document coordinates), as [[x, y, w, h], ...]. */
 function boxesOf(el) {
 	const r = N.rects(el), out = [];
@@ -817,8 +819,8 @@ function offsets(el) {
 }
 getter(HTMLElementP, "offsetLeft", function () { return offsets(this)[0]; });
 getter(HTMLElementP, "offsetTop", function () { return offsets(this)[1]; });
-getter(ElementP, "clientWidth", function () { if (isViewport(this)) return view()[0]; const g = N.geometry(this); return g ? g[6] : 0; });
-getter(ElementP, "clientHeight", function () { if (isViewport(this)) return view()[1]; const g = N.geometry(this); return g ? g[7] : 0; });
+getter(ElementP, "clientWidth", function () { if (isViewport(this)) return windowSize()[0]; const g = N.geometry(this); return g ? g[6] : 0; });
+getter(ElementP, "clientHeight", function () { if (isViewport(this)) return windowSize()[1]; const g = N.geometry(this); return g ? g[7] : 0; });
 getter(ElementP, "clientLeft", function () { const g = N.geometry(this); return g ? g[4] : 0; });
 getter(ElementP, "clientTop", function () { const g = N.geometry(this); return g ? g[5] : 0; });
 const scrollsWindow = (el) => el === document.documentElement || el === document.body;
@@ -963,16 +965,16 @@ const shorthands = {
 };
 function computedOf(el) {
 	let snap = null;
-	const read = () => {
+	const read = (name) => {
 		if (snap === null) {
-			snap = (el && el.nodeType === ELEMENT && N.computedStyle(el)) || false;
+			snap = (el && el.nodeType === ELEMENT && N.computedStyle(el, name)) || false;
 			queueMicrotask(() => { snap = null; });
 		}
 		return snap;
 	};
 	const value = (name) => {
 		name = String(name);
-		const c = read();
+		const c = read(name);
 		if (!c) {
 			const own = el && el.style;
 			return (own ? own.getPropertyValue(name) : "") || (name === "display" ? defaultDisplay(el) : "");
@@ -1390,12 +1392,12 @@ def(N, "mediaChanged", function () {
 });
 /* The viewport, as NetSurf's window has it. */
 for (const [k, i] of [["innerWidth", 0], ["innerHeight", 1], ["outerWidth", 0], ["outerHeight", 1], ["scrollX", 2], ["scrollY", 3], ["pageXOffset", 2], ["pageYOffset", 3]])
-	Object.defineProperty(G, k, { get: () => view()[i], set: () => { }, configurable: true, enumerable: true });
+	Object.defineProperty(G, k, { get: () => (i < 2 ? windowSize() : view())[i], set: () => { }, configurable: true, enumerable: true });
 for (const [k, v] of Object.entries({ devicePixelRatio: 1, screenX: 0, screenY: 0, screenLeft: 0, screenTop: 0 }))
 	if (!(k in G)) def(G, k, v);
 if (!("screen" in G)) {
 	const screen = { colorDepth: 24, pixelDepth: 24, orientation: { type: "landscape-primary", angle: 0 } };
-	for (const [k, i] of [["width", 0], ["height", 1], ["availWidth", 0], ["availHeight", 1]]) Object.defineProperty(screen, k, { get: () => view()[i], enumerable: true });
+	for (const [k, i] of [["width", 0], ["height", 1], ["availWidth", 0], ["availHeight", 1]]) Object.defineProperty(screen, k, { get: () => windowSize()[i], enumerable: true });
 	def(G, "screen", screen);
 }
 for (const k of ["focus", "blur", "print"]) if (!(k in G)) def(G, k, function () { });

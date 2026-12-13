@@ -2060,6 +2060,18 @@ void html_anim_restyled_part(html_content *c, struct box *old,
 }
 
 /* exported interface documented in html/anim.h */
+bool html_anim_in_place(html_content *c)
+{
+	struct html_anim *a = c->anim;
+	if (a == NULL)
+		return false;
+	for (struct anim_node *e = a->nodes; e != NULL; e = e->next)
+		if (e->copy != NULL)
+			return true;
+	return false;
+}
+
+/* exported interface documented in html/anim.h */
 void html_anim_destroy(html_content *c)
 {
 	struct html_anim *a = c->anim;

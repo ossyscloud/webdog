@@ -1,0 +1,362 @@
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -50,6 +50,7 @@
+ #include "html/box_normalise.h"
+ #include "html/form_internal.h"
+ #include "html/shadow.h"
++#include "html/relayout.h"
+ 
+ /**
+  * Context for box tree construction
+@@ -338,6 +339,13 @@
+ 	ctx.parent_style = parent_style;
+ 
+ 	/* Select style for element */
++	if (html_relayout_debug & RELAYOUT_TIMES) {
++		double t0 = html_relayout_clock();
++		styles = nscss_get_style(&ctx, n, &c->media,
++				&c->unit_len_ctx, inline_style);
++		html_relayout_spent(RELAYOUT_SELECT,
++				html_relayout_clock() - t0);
++	} else
+ 	styles = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
+ 			inline_style);
+ 
+@@ -1441,14 +1449,18 @@
+ 			root.children->parent = &root;
+ 
+ 			/** \todo Remove box_normalise_block */
+-			if (box_normalise_block(&root, ctx->root_box,
+-					ctx->content) == false) {
++			bool normalised;
++			RELAYOUT_TIMED(RELAYOUT_NORMALISE, normalised =
++					box_normalise_block(&root,
++					ctx->root_box, ctx->content));
++			if (normalised == false) {
+ 				ctx->cb(ctx->content, false);
+ 			} else {
+ 				ctx->content->layout = root.children;
+ 				ctx->content->layout->parent = NULL;
+ 
+-				ctx->cb(ctx->content, true);
++				RELAYOUT_TIMED(RELAYOUT_DONE,
++						ctx->cb(ctx->content, true));
+ 			}
+ 
+ 			assert(ctx->n == NULL);
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -32,6 +32,7 @@
+ #include <libcss/libcss.h>
+ 
+ #include "content/handlers/css/utils.h"
++#include "html/relayout.h"
+ 
+ struct content;
+ struct box;
+@@ -238,6 +239,12 @@
+ 	struct box *parent;
+ 
+ 	/**
++	 * (OSSys) What the last layout depended on and made, for one with
++	 * nothing changed under it to be kept (html/relayout.c).
++	 */
++	struct box_relayout rl;
++
++	/**
+ 	 * INLINE_END box corresponding to this INLINE box, or INLINE
+ 	 * box corresponding to this INLINE_END box.
+ 	 */
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -167,6 +167,7 @@
+ 	box->object_params = NULL;
+ 	box->iframe = NULL;
+ 	box->node = NULL;
++	box->rl = (struct box_relayout) { 0 };
+ 
+ 	return box;
+ }
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -85,6 +85,7 @@
+ #include "html/shadow.h"
+ #include "html/restyle.h"
+ #include "html/cq.h"
++#include "html/relayout.h"
+ 
+ #define CHUNK 4096
+ 
+@@ -1129,6 +1130,17 @@
+ 			INTTOFIX(height), htmlc->unit_len_ctx.device_dpi);
+ 	htmlc->unit_len_ctx.root_style = htmlc->layout->style;
+ 
++	/* (OSSys) timed, with WEBDOG_LAYOUT=times (html/relayout.c) */
++	html_relayout_debug_init();
++	if (html_relayout_debug & RELAYOUT_TIMES) {
++		const struct gui_layout_table *f = htmlc->font_func;
++		double t0 = html_relayout_clock();
++		htmlc->font_func = html_relayout_font_func(f);
++		layout_document(htmlc, width, height);
++		htmlc->font_func = f;
++		html_relayout_spent(RELAYOUT_LAYOUT,
++				html_relayout_clock() - t0);
++	} else
+ 	layout_document(htmlc, width, height);
+ 	layout = htmlc->layout;
+ 
+@@ -1153,7 +1165,7 @@
+ 
+ 	/* (OSSys) containers whose size changed: their insides styled again */
+ 	if (htmlc->cq != NULL)
+-		html_cq_laid_out(htmlc);
++		RELAYOUT_TIMED(RELAYOUT_CQ, html_cq_laid_out(htmlc));
+ 
+ 	/* calculate next reflow time at three times what it took to reflow */
+ 	nsu_getmonotonic_ms(&ms_after);
+@@ -1357,21 +1369,25 @@
+ 	    browser_window_get_content(c->bw) != NULL &&
+ 	    hlcache_handle_get_content(browser_window_get_content(c->bw)) ==
+ 	    &c->base) {
+-		browser_window_rebuild_iframes(c->bw);
++		RELAYOUT_TIMED(RELAYOUT_IFRAMES,
++				browser_window_rebuild_iframes(c->bw));
+ 		/* and its frames, if it is (or was) a frameset document */
+ 		if (c->frameset != NULL || c->rebuild_old_frameset != NULL)
+ 			browser_window_rebuild_frameset(c->bw);
+ 	}
+ 	/* (OSSys) transitions start where the styles changed, animations
+ 	 * start and stop, before the new tree is laid out */
+-	html_anim_restyled(c, c->rebuild_old_layout);
+-	html_rebuild_free_old(c);
++	RELAYOUT_TIMED(RELAYOUT_ANIM,
++			html_anim_restyled(c, c->rebuild_old_layout));
++	RELAYOUT_TIMED(RELAYOUT_FREE, html_rebuild_free_old(c));
+ 	if (c->base.status == CONTENT_STATUS_READY ||
+ 	    c->base.status == CONTENT_STATUS_DONE) {
+-		content__reformat(&c->base, false, c->base.available_width,
+-				  c->base.available_height);
++		RELAYOUT_TIMED(RELAYOUT_REFORMAT,
++				content__reformat(&c->base, false,
++				c->base.available_width,
++				c->base.available_height));
+ 	}
+-	html_input_rebuild_done(c, true);
++	RELAYOUT_TIMED(RELAYOUT_INPUT, html_input_rebuild_done(c, true));
+ 	if (c->rebuild_again) {
+ 		c->rebuild_again = false;
+ 		html_dom_changed(c);
+@@ -1403,6 +1419,7 @@
+ 		return;
+ 
+ 	/* The new tree is built beside the old one, which stays shown. */
++	html_relayout_why("whole");
+ 	html_restyle_forget(c);
+ 	nsu_getmonotonic_ms(&c->rebuild_started);
+ 	/* (OSSys: the text field with the keyboard keeps it) */
+@@ -1521,10 +1538,11 @@
+ 	c->reflowing = true;
+ 	/* (OSSys) in the window's pixels, as html_reformat is given them (the
+ 	 * media size is in CSS pixels, in fixed point) */
+-	layout_document(c, (int) (FIXTOFLT(css_unit_css2device_px(c->media.width,
++	RELAYOUT_TIMED(RELAYOUT_PROVISIONAL, layout_document(c,
++			(int) (FIXTOFLT(css_unit_css2device_px(c->media.width,
+ 			c->unit_len_ctx.device_dpi)) + 0.5f),
+ 			(int) (FIXTOFLT(css_unit_css2device_px(c->media.height,
+-			c->unit_len_ctx.device_dpi)) + 0.5f));
++			c->unit_len_ctx.device_dpi)) + 0.5f)));
+ 	layout = c->layout;
+ 	c->reflowing = false;
+ 	c->base.width = layout->x + layout->padding[LEFT] + layout->width +
+@@ -1570,7 +1588,8 @@
+ bool html_layout_pending(html_content *c)
+ {
+ 	if (c->had_initial_layout)
+-		return c->rebuild_pending || c->box_conversion_context != NULL;
++		return c->rebuild_pending || c->box_conversion_context != NULL ||
++				html_objects_unplaced(c);
+ 	return c->box_conversion_context != NULL || !c->prov_built || c->prov_stale;
+ }
+ 
+@@ -1596,11 +1615,29 @@
+ 	}
+ 	/* (The rebuild's conversion, finished now: it lays the page out.) */
+ 	if (c->box_conversion_context != NULL && c->rebuild_old_layout != NULL)
+-		dom_to_box_now(c->box_conversion_context);
++		RELAYOUT_TIMED(RELAYOUT_WHOLE,
++				dom_to_box_now(c->box_conversion_context));
++	/* (Objects that came since the last layout, whose reformat the time
++	 * since the one before put off: the page is laid out with them now,
++	 * keeping what they did not change.) */
++	if (html_objects_unplaced(c))
++		RELAYOUT_TIMED(RELAYOUT_REFORMAT, content__reformat(&c->base,
++				false, c->base.available_width,
++				c->base.available_height));
+ 	return c->layout != NULL;
+ }
+ 
+ /* exported interface documented in html/private.h */
++bool html_objects_unplaced(html_content *c)
++{
++	return c->objects_dirty && c->layout != NULL && !c->reflowing &&
++			!c->base.locked && !c->rebuild_pending &&
++			c->box_conversion_context == NULL &&
++			(c->base.status == CONTENT_STATUS_READY ||
++			 c->base.status == CONTENT_STATUS_DONE);
++}
++
++/* exported interface documented in html/private.h */
+ void html_dom_changed(html_content *c)
+ {
+ 	int delay;
+@@ -1617,6 +1654,8 @@
+ 		return;
+ 	}
+ 	html_restyle_whole(c);
++	html_relayout_why("dom changed");
++	html_relayout_changed(c, NULL, NULL, "whole");
+ 	if (c->rebuild_pending)
+ 		return;
+ 	c->rebuild_pending = true;
+@@ -1632,6 +1671,7 @@
+ void html_dom_changed_at(html_content *c, dom_node *node, dom_event *evt)
+ {
+ 	int delay;
++	html_relayout_changed(c, node, evt, "at");
+ 	if (c->had_initial_layout == false) {
+ 		c->prov_stale = true;
+ 		return;
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -73,6 +73,7 @@
+ #include "html/wd_line.h"
+ #include "html/table.h"
+ #include "html/html_layer.h"
++#include "html/relayout.h"
+ 
+ /** Array of per-side access functions for computed style margins. */
+ const css_len_func margin_funcs[4] = {
+@@ -118,6 +119,10 @@
+ };
+ 
+ /* forward declaration to break cycles */
++/* (OSSys) The layout under way, for what it kept (html/relayout.c): its
++ * boxes were moved into place by the layout that made them. */
++static unsigned int relayout_gen;
++
+ static void layout_minmax_block(
+ 		struct box *block,
+ 		const struct gui_layout_table *font_func,
+@@ -4218,9 +4223,15 @@
+ 
+ 		} else if (box->type == BOX_INLINE_CONTAINER) {
+ 			box->width = box->parent->width;
+-			if (!layout_inline_container(box, box->width, block,
+-					cx, cy, content))
+-				return false;
++			/* (OSSys: kept as it is, if nothing changed under it,
++			 * html/relayout.c) */
++			if (!html_relayout_keep(content, box, block)) {
++				int given = box->width;
++				if (!layout_inline_container(box, box->width,
++						block, cx, cy, content))
++					return false;
++				html_relayout_made(box, given);
++			}
+ 
+ 		} else if (box->type == BOX_TABLE) {
+ 			/* Move down to avoid floats if necessary. */
+@@ -5592,8 +5603,11 @@
+ 			fny = fy + y;
+ 		}
+ 
+-		/* recurse first */
+-		layout_position_relative(unit_len_ctx, box, fn, fnx, fny);
++		/* recurse first (OSSys: not into what was kept, whose boxes
++		 * were moved by the layout that made them) */
++		if (box->rl.kept != relayout_gen)
++			layout_position_relative(unit_len_ctx, box, fn, fnx,
++					fny);
+ 
+ 		/* Ignore things we're not interested in. */
+ 		if (!box->style || (box->style &&
+@@ -5874,6 +5888,9 @@
+ 
+ 	layout_minmax_block(doc, font_func, content);
+ 
++	/* (OSSys) what can be kept of the last layout (html/relayout.c) */
++	html_relayout_begin(content, width, height);
++
+ 	layout_block_find_dimensions(&content->unit_len_ctx,
+ 			width, height, 0, 0, doc);
+ 	doc->x = doc->margin[LEFT] + doc->border[LEFT].width;
+@@ -5908,6 +5925,9 @@
+ 
+ 	layout_lists(content, doc);
+ 	layout_position_absolute(doc, doc, 0, 0, content);
++	/* (OSSys: set here, as a document in an object may have been laid
++	 * out meanwhile) */
++	relayout_gen = content->layout_gen;
+ 	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0);
+ 
+ 	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc);
+@@ -5916,6 +5936,9 @@
+ 	 * against the viewport (html_layer.c) */
+ 	html_layer_laid_out(content, view_width, view_height);
+ 
++	/* (OSSys) what this layout depended on, noted */
++	html_relayout_end(content, view_width, view_height);
++
+ 	return ret;
+ }
+ 
+@@ -5945,6 +5968,7 @@
+ 	if (!layout_absolute(box, &cb, 0, 0, content))
+ 		return false;
+ 	layout_position_absolute(box, box, 0, 0, content);
++	relayout_gen = content->layout_gen;
+ 	layout_position_relative(&content->unit_len_ctx, box, box, 0, 0);
+ 	layout_calculate_descendant_bboxes(&content->unit_len_ctx, box);
+ 	return true;
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -19,6 +19,7 @@
+ 	transform.c		\
+ 	anim.c			\
+ 	cq.c			\
++	relayout.c		\
+ 	img_choose.c		\
+ 	restyle.c		\
+ 	webinput.c		\
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -179,6 +179,16 @@
+ 	/** (OSSys) Layouts done: position: sticky boxes keep where the last
+ 	 * one put them by it. */
+ 	unsigned int layout_gen;
++	/** (OSSys) Laying out again only what changed (html/relayout.c): the
++	 * epoch boxes are noted in, the size and units the page was last laid
++	 * out at, whether nothing of the last layout is to be kept, whether
++	 * this one may keep anything, and how many inline containers it kept. */
++	unsigned int relayout_epoch;
++	int relayout_w, relayout_h;
++	css_unit_ctx relayout_unit;
++	bool relayout_forget;
++	bool relayout_live;
++	unsigned int relayout_kept;
+ 	/** (OSSys) Changes to the painting order (html_layer.c): what boxes
+ 	 * keep of it is of this generation or found again. */
+ 	unsigned int layer_gen;
+@@ -397,6 +407,12 @@
+ bool html_layout_usable(html_content *html);
+ 
+ /**
++ * (OSSys) Whether objects came since the page was last laid out, and it can
++ * be laid out with them now.
++ */
++bool html_objects_unplaced(html_content *c);
++
++/**
+  * OSSys: whether bringing the layout up to date has anything to do (nothing
+  * when it is current, which costs scripts nothing).
+  */

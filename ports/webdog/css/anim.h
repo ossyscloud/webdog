@@ -71,6 +71,12 @@ void html_anim_restyled_part(struct html_content *c, struct box *old,
 bool html_anim_involves(struct html_content *c, struct dom_node *n,
 		const struct css_computed_style *style);
 
+/**
+ * (OSSys) Whether any boxes have a style of the animations' own, which they
+ * change in place as they run (html/relayout.c keeps no layout then).
+ */
+bool html_anim_in_place(struct html_content *c);
+
 /** The document is going: everything stops, nothing is told. */
 void html_anim_destroy(struct html_content *c);
 

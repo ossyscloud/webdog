@@ -49,6 +49,7 @@
 #include "html/anim.h"
 #include "html/shadow.h"
 #include "html/restyle.h"
+#include "html/relayout.h"
 #include "html/box_inspect.h"
 #include "html/transform.h"
 #include "html/webinput.h"
@@ -391,7 +392,7 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 	}
 	r->attr_target = evt != NULL ? node : NULL;
 	if (dom_node_get_node_type(node, &type) != DOM_NO_ERR) {
-		html_restyle_whole(c);
+		{ html_relayout_why("not a node"); html_restyle_whole(c); }
 		return false;
 	}
 	/* (a tree being made before it is put in the document: what it
@@ -400,7 +401,7 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 		return true;
 	if (type != DOM_ELEMENT_NODE || !deps_of(c, r) ||
 			(shadow_trees_exist && shadow_in_tree(node))) {
-		html_restyle_whole(c);
+		{ html_relayout_why("not an element, no deps or shadow"); html_restyle_whole(c); }
 		return false;
 	}
 	if (!in_document(node))
@@ -411,7 +412,7 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 	if ((r->deps_flags & CSS_SIBLING_DEP_HAS) &&
 			(evt != NULL ? attr_matters(r, evt, true) :
 			(r->deps_flags & CSS_SIBLING_DEP_HAS_STRUCTURE) != 0)) {
-		html_restyle_whole(c);
+		{ html_relayout_why(":has()"); html_restyle_whole(c); }
 		return false;
 	}
 	if (evt != NULL) {
@@ -438,7 +439,7 @@ static bool note_add(html_content *c, struct html_restyle *r, dom_node *node,
 		}
 	}
 	if (r->n == RESTYLE_NOTES) {
-		html_restyle_whole(c);
+		{ html_relayout_why("more than 32 notes"); html_restyle_whole(c); }
 		return false;
 	}
 	r->notes[r->n].node = dom_node_ref(node);
@@ -558,7 +559,7 @@ void html_restyle_subtree(html_content *c, dom_node *top)
 				type == DOM_ELEMENT_NODE) {
 			if (element_matters_to_has(r, n)) {
 				dom_node_unref(n);
-				html_restyle_whole(c);
+				{ html_relayout_why(":has() subtree"); html_restyle_whole(c); }
 				return;
 			}
 			if (dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
@@ -601,6 +602,7 @@ void html_restyle_forget(html_content *c)
 /* exported interface documented in html/restyle.h */
 void html_restyle_sheets_changed(html_content *c)
 {
+	html_relayout_why("style sheets changed");
 	if (c->restyle != NULL)
 		deps_clear(c->restyle);
 	html_webfont_sheets_changed(c);
@@ -1101,6 +1103,12 @@ static bool part_build(html_content *c, dom_node *n, struct box *old,
 	/* (what libcss kept of the elements' selections: their ancestors
 	 * may have changed) */
 	nscss_forget_node_data(n);
+	if (html_relayout_debug & RELAYOUT_TIMES) {
+		double t0 = html_relayout_clock();
+		ok = dom_to_box_part(n, c, container);
+		html_relayout_spent(RELAYOUT_PARTS,
+				html_relayout_clock() - t0);
+	} else
 	ok = dom_to_box_part(n, c, container);
 	now = ok ? built(container, old, place, n) : NULL;
 	if (now != NULL && !box_normalise_part(container, c->layout, c))
@@ -1569,7 +1577,7 @@ bool html_restyle_parts(html_content *c)
 	if (r == NULL)
 		return false;
 	if (r->whole)
-		goto whole;
+		{ html_relayout_why("r->whole"); goto whole; }
 	if (r->n == 0)
 		return true;
 	if ((c->base.status != CONTENT_STATUS_READY &&
@@ -1579,7 +1587,7 @@ bool html_restyle_parts(html_content *c)
 			c->drag_type != HTML_DRAG_NONE ||
 			c->visible_select_menu != NULL ||
 			(c->sel != NULL && selection_active(c->sel)))
-		goto whole;
+		{ html_relayout_why("not ready, drag, selection"); goto whole; }
 	nsu_getmonotonic_ms(&t0);
 
 	/* A change of state alone (not before siblings), at an element not
@@ -1653,7 +1661,7 @@ bool html_restyle_parts(html_content *c)
 
 		if (near_shadow(n)) {
 			dom_node_unref(n);
-			goto whole;
+			{ html_relayout_why("near shadow"); goto whole; }
 		}
 		if (!in_document(n)) {
 			/* (taken out since: what that did is noted too) */
@@ -1665,7 +1673,7 @@ bool html_restyle_parts(html_content *c)
 			dom_node *p = parent_element(n);
 			dom_node_unref(n);
 			if (p == NULL)
-				goto whole;
+				{ html_relayout_why("siblings at root"); goto whole; }
 			n = p;
 			own = false;
 		}
@@ -1682,7 +1690,7 @@ bool html_restyle_parts(html_content *c)
 			p = parent_element(n);
 			dom_node_unref(n);
 			if (p == NULL)
-				goto whole;
+				{ html_relayout_why("hidden at root"); goto whole; }
 			if (box_for_node(p) == NULL &&
 					box_contents_for_node(p) == NULL) {
 				/* (its parent is not shown) */
@@ -1693,21 +1701,21 @@ bool html_restyle_parts(html_content *c)
 			b = box_for_node(n);
 		}
 		if (b == NULL && !shown_through_contents(&n, &b))
-			goto whole;
+			{ html_relayout_why("display contents"); goto whole; }
 		while (!suitable(n, b)) {
 			dom_node *p;
 			if (is_root(n)) {
 				dom_node_unref(n);
-				goto whole;
+				{ html_relayout_why("root"); goto whole; }
 			}
 			p = parent_element(n);
 			dom_node_unref(n);
 			if (p == NULL)
-				goto whole;
+				{ html_relayout_why("no parent"); goto whole; }
 			n = p;
 			b = box_for_node(n);
 			if (b == NULL && !shown_through_contents(&n, &b))
-				goto whole;
+				{ html_relayout_why("display contents up"); goto whole; }
 		}
 		/* (once each) */
 		{
@@ -1815,7 +1823,7 @@ bool html_restyle_parts(html_content *c)
 			content__reformat(&c->base, false,
 					c->base.available_width,
 					c->base.available_height);
-		goto whole;
+		{ html_relayout_why("part not allowed or failed"); goto whole; }
 	}
 	notes_clear(r);
 	r->rebuilt += built;

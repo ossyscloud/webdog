@@ -1044,3 +1044,17 @@ fetchmeta.worker
 fetchmeta.worker-import-scripts
 fetchmeta.worker-fetch
 fetchmeta.untrustworthy-bare
+partial.relayout-fixed-box
+partial.relayout-absolute-box
+partial.relayout-lines-push
+partial.relayout-float-added
+partial.relayout-colour-only
+partial.relayout-container-query
+partial.relayout-container-query-after
+partial.relayout-display-none
+partial.relayout-table-cell
+partial.relayout-inline-block
+partial.relayout-iframe
+partial.relayout-repeated
+partial.relayout-as-fresh
+partial.relayout-picture-arrives

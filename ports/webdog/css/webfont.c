@@ -59,6 +59,7 @@
 
 #include "html/private.h"
 #include "html/webfont.h"
+#include "html/relayout.h"
 
 #define BLOCK_LONG_MS 3000
 #define BLOCK_SHORT_MS 100
@@ -192,7 +193,7 @@ static void file_settled(struct wf_file *f)
 			}
 		}
 		if (relayout)
-			html_dom_changed(d->html);
+			{ html_relayout_why("web font"); html_dom_changed(d->html); }
 	}
 }
 
@@ -749,7 +750,7 @@ int html_webfont_face(struct html_content *html, unsigned int id, bool start)
 		face_start(*p);
 		/* (text may name it already) */
 		if ((*p)->in_set && face_state(*p) == HTML_WEBFONT_LOADED)
-			html_dom_changed(html);
+			{ html_relayout_why("web font"); html_dom_changed(html); }
 	}
 	return face_state(*p);
 }
@@ -764,7 +765,7 @@ void html_webfont_in_set(struct html_content *html, unsigned int id, bool in)
 	(*p)->in_set = in;
 	changed();
 	if ((*p)->taken)
-		html_dom_changed(html);
+		{ html_relayout_why("web font"); html_dom_changed(html); }
 }
 
 /* exported function documented in html/webfont.h */
@@ -778,7 +779,7 @@ void html_webfont_remove(struct html_content *html, unsigned int id)
 	face = *p;
 	*p = face->next;
 	if (face->taken)
-		html_dom_changed(html);
+		{ html_relayout_why("web font"); html_dom_changed(html); }
 	face_free(face);
 	changed();
 }

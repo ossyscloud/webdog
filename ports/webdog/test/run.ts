@@ -126,6 +126,8 @@ await install(s, "data/t.html", new TextEncoder().encode(`<!DOCTYPE html>
 </body></html>
 `), 0o644);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// (WEBDOG_LAYOUT=times or check, for every run: the layout's debugging aids, html/relayout.c.)
+if (process.env.WEBDOG_LAYOUT) await s.run(`*set WEBDOG_LAYOUT ${process.env.WEBDOG_LAYOUT}`);
 
 /** The canvas's surface (0xRRGGBB pixels), or null. */
 function surface(id: number): { pixels: Uint8Array; width: number; height: number } | null {
@@ -1005,8 +1007,9 @@ async function sites(urls: string[]): Promise<void> {
     const name = (given.startsWith("/") ? given.slice(1) : u.hostname.replace(/^www\./, "") + (u.pathname === "/" ? "" : u.pathname)).replace(/\W+/g, "-").replace(/-$/, "");
     const t0 = performance.now();
     let doneMs = -1, settled = false, crashed = false, begun = 0, ended = 0, pictures = 0, full = "", closedAt = 0;
-    // (-v: its log, from which the fetches are counted; WEBDOG_ARGS: more of its options.)
-    const r = await webdog(`-v ${process.env.WEBDOG_ARGS ?? ""} ${url}`.trim(), async (since, out) => {
+    // (-v: its log, from which the fetches are counted; WEBDOG_ARGS: more of its options. WEBDOG_QUIET=1 leaves the log
+    // out, which costs time of its own, for timings: the page is then given the whole of --wait.)
+    const r = await webdog(`${process.env.WEBDOG_QUIET ? "" : "-v "}${process.env.WEBDOG_ARGS ?? ""} ${url}`.trim(), async (since, out) => {
       const id = await windowOf(since);
       if (id < 0) return ["no window was opened"];
       const t1 = performance.now();
