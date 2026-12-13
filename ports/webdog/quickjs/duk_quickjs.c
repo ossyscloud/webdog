@@ -1431,6 +1431,8 @@ void duk_quickjs_set_reporter(duk_context *ctx, void (*report)(duk_context *ctx,
 
 JSContext *duk_quickjs_context(duk_context *ctx) { return ctx->qc; }
 int duk_quickjs_depth(duk_context *ctx) { (void)ctx; return running; }
+/* Whether a script of this context's own heap is running now (another frame's does not count). */
+int duk_quickjs_running_here(duk_context *ctx) { return running > 0 && running_heap == ctx->heap; }
 duk_context *duk_quickjs_incumbent(void) { return running_thread != NULL && !running_thread->ended ? running_thread : NULL; }
 void duk_quickjs_push(duk_context *ctx, JSValue v) { push(ctx, v); }
 JSValueConst duk_quickjs_value(duk_context *ctx, duk_idx_t idx) { return val(ctx, idx); }

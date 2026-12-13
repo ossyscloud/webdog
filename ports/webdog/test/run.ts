@@ -154,12 +154,24 @@ async function windowOf(since: number, ms = 120_000): Promise<number> {
   }
   return -1;
 }
+/** A WebDog that outlived its limit (begun after process `after`), and what it started, killed by their process ids,
+ * so that the Supervisor's prompt comes back and later runs still get a window. */
+async function reap(after: number): Promise<void> {
+  const procs = s.kernel.processes().filter((p) => p.running && p.pid > after);
+  const doomed = new Set(procs.filter((p) => p.name.includes("webdog")).map((p) => p.pid));
+  for (let grew = true; grew;) { grew = false; for (const p of procs) if (!doomed.has(p.pid) && doomed.has(p.ppid)) { doomed.add(p.pid); grew = true; } }
+  for (const pid of doomed) s.kernel.signal(pid, 9);
+  if (doomed.size) console.log(`(killed ${[...doomed].join(", ")}: still running at the limit)`);
+  for (const until = performance.now() + 10_000; performance.now() < until && !s.host.output().endsWith("*"); await sleep(100));
+}
 /** Runs WebDog on `args` while `watch` looks on; `watch` closes the window when it has seen enough. */
 async function webdog(args: string, watch: (since: number, out: () => string) => Promise<string[]>): Promise<{ problems: string[]; ms: number; output: string }> {
   const since = s.host.displayed.length, from = s.host.output().length;
   const user = watch(since, () => s.host.output().slice(from));
   const program = process.env.WEBDOG_PROGRAM ? new URL(`file://${process.env.WEBDOG_PROGRAM}`) : new URL("!RunImage", app);
+  const lastPid = s.kernel.stats().lastPid;
   const { result } = await runProgram(s, program, "webdog", Number(process.env.WEBDOG_TIMEOUT ?? 300_000), args);
+  if (result.status === "timeout") await reap(lastPid);
   const problems = await user.catch((e: Error) => [e.message]);
   if (result.status !== "pass") problems.push(`${result.status}, exit ${result.exit}`);
   return { problems, ms: result.ms, output: result.output };

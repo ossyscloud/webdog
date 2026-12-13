@@ -319,6 +319,7 @@ dom.unhandled-rejection
 dom.unhandled-rejection-seen
 dom.select-options
 dom.element-style-other-namespaces
+dom.create-element-ns
 dom.node-interfaces
 dom.platform-identity
 dom.form-submit-by-script

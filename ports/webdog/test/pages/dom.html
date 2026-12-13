@@ -142,6 +142,12 @@ T("dom.element-style-other-namespaces", function () {
   var svg = document.createElementNS("http://www.w3.org/2000/svg", "rect"); svg.style.zIndex = "3"; svg.style.fill = "red";
   return (svg.getAttribute("style").indexOf("fill: red") >= 0 && svg.style.fill === "red") || svg.getAttribute("style");
 });
+T("dom.create-element-ns", function () {
+  var S = "http://www.w3.org/2000/svg", H = "http://www.w3.org/1999/xhtml", r = document.createElementNS(S, "svg:rect"), d = document.createElementNS(H, "div"), n = document.createElementNS(null, "thing");
+  var x = [r.namespaceURI === S, r.localName === "rect", r.prefix === "svg", r.tagName === "svg:rect", d.namespaceURI === H, d.tagName === "DIV", d instanceof HTMLDivElement,
+    n.namespaceURI === null, n.localName === "thing", document.body.namespaceURI === H, document.createElement("p").namespaceURI === H, document.createElementNS(S, "clipPath").localName === "clipPath"];
+  return x.indexOf(false) < 0 || x.join();
+});
 T("dom.node-interfaces", function () { return typeof CDATASection === "function" && typeof ProcessingInstruction === "function" && CDATASection.prototype instanceof Text && document.createTextNode("x") instanceof Text; });
 T("dom.platform-identity", function () {
   var d = Object.getOwnPropertyDescriptor(Navigator.prototype, "userAgent"), ts = Object.prototype.toString;

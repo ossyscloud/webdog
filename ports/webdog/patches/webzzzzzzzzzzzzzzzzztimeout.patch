@@ -1,0 +1,18 @@
+diff -ru a/content/handlers/javascript/duktape/dukky.c b/content/handlers/javascript/duktape/dukky.c
+--- a/content/handlers/javascript/duktape/dukky.c	2026-12-13 08:38:50.000000000 +0000
++++ b/content/handlers/javascript/duktape/dukky.c	2026-12-13 08:40:45.391680776 +0000
+@@ -940,6 +940,14 @@
+ {
+ 	duk_memory_functions funcs;
+ 	jsheap *heap;
++#if defined(NETSURF_USE_QUICKJS)
++	/* (OSSys) A call made while a script of the same page runs (a
++	 * listener of an event that script caused) is part of that script's
++	 * time: only a call from outside it starts the clock again, so a
++	 * task that goes on in nested calls is still stopped. */
++	if (duk_quickjs_running_here(ctx))
++		return;
++#endif
+ 	duk_get_memory_functions(ctx, &funcs);
+ 	heap = funcs.udata;
+ 	(void) nsu_getmonotonic_ms(&heap->exec_start_time);

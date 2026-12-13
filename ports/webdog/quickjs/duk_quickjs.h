@@ -252,6 +252,7 @@ DUK_QJS_NORETURN void duk_throw(duk_context *ctx);
 struct JSContext *duk_quickjs_context(duk_context *ctx);
 /* How many calls into JavaScript are under way (0: no script is running). */
 int duk_quickjs_depth(duk_context *ctx);
+int duk_quickjs_running_here(duk_context *ctx);
 /* The thread whose call into JavaScript is the outermost now (the script that, browsers would say, is the
  * incumbent), or NULL when none is running. */
 duk_context *duk_quickjs_incumbent(void);

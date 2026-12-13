@@ -1,0 +1,53 @@
+--- a/src/html/html_document.c	2026-12-13 08:04:39.073262631 +0000
++++ b/src/html/html_document.c	2026-12-13 08:09:04.099300323 +0000
+@@ -69,6 +69,7 @@
+ 
+ #include "core/attr.h"
+ #include "core/string.h"
++#include <dom/dom.h>
+ #include "utils/namespace.h"
+ #include "utils/utils.h"
+ 
+@@ -531,7 +532,7 @@
+ 		dom_string *in_tag_name,
+ 		dom_string *namespace,
+ 		dom_string *prefix,
+-		dom_html_element **result)
++		dom_html_element **result, bool by_namespace)
+ {
+ 	dom_exception exc;
+ 	struct dom_html_element_create_params params;
+@@ -545,6 +546,15 @@
+ 		return exc;
+ 
+ 	params.type = _dom_html_document_get_element_type(html, params.name);
++
++	/* (OSSys) An element made with a namespace other than HTML's, or
++	 * with none, keeps its name as given: only HTML's names are
++	 * upper-cased in an HTML document. */
++	if (by_namespace && (namespace == NULL || !dom_string_isequal(
++			namespace, dom_namespaces[DOM_NAMESPACE_HTML]))) {
++		dom_string_unref(params.name);
++		params.name = dom_string_ref(in_tag_name);
++	}
+ 	params.doc = html;
+ 	params.namespace = namespace;
+ 	params.prefix = prefix;
+@@ -859,7 +869,7 @@
+ 
+ 	return _dom_html_document_create_element_internal(html,
+ 			tag_name, NULL, NULL,
+-			(dom_html_element **)result);
++			(dom_html_element **)result, false);
+ }
+ 
+ dom_exception _dom_html_document_create_element_ns(dom_document *doc,
+@@ -878,7 +888,7 @@
+ 
+ 	/* Attempt to create element */
+ 	err = _dom_html_document_create_element_internal(html, localname,
+-			namespace, prefix, (dom_html_element **)result);
++			namespace, prefix, (dom_html_element **)result, true);
+ 
+ 	/* Tidy up */
+ 	dom_string_unref(localname);

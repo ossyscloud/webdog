@@ -660,7 +660,8 @@ def(AttrP, Symbol.toStringTag, "Attr");
 }
 def(ElementP, "getAttributeNames", function () { const r = [], a = this.attributes; for (let i = 0; i < a.length; i++) r.push(a.item(i).name); return r; });
 getter(ElementP, "tagName", function () { return this.nodeName; });
-getter(ElementP, "localName", function () { return this.nodeName.toLowerCase(); });
+getter(ElementP, "localName", function () { const n = this.nodeName; return this.namespaceURI === "http://www.w3.org/1999/xhtml" ? n.toLowerCase() : n.slice(n.indexOf(":") + 1); });
+getter(ElementP, "prefix", function () { const n = this.nodeName, i = n.indexOf(":"); return i > 0 && this.namespaceURI !== "http://www.w3.org/1999/xhtml" ? n.slice(0, i) : null; });
 for (const name of ["hidden"]) getter(HTMLElementP, name, function () { return this.hasAttribute(name); }, function (v) { if (v) this.setAttribute(name, ""); else this.removeAttribute(name); });
 for (const name of ["tabIndex"]) getter(HTMLElementP, name, function () { return +(this.getAttribute("tabindex") || -1); }, function (v) { this.setAttribute("tabindex", String(v)); });
 for (const P of [protoOf("HTMLAnchorElement"), protoOf("HTMLAreaElement"), protoOf("HTMLLinkElement")].filter(Boolean)) {
@@ -1955,7 +1956,8 @@ def(DocumentP, "createElement", function (name, options) {
 	return el;
 });
 def(DocumentP, "createElementNS", function (ns, name, options) {
-	const el = nativeCreateNS.call(this, ns, name);
+	/* (No namespace, null or undefined, is given to the binding as the empty string.) */
+	const el = nativeCreateNS.call(this, ns === null || ns === undefined ? "" : ns, name);
 	if (ns === "http://www.w3.org/1999/xhtml" && ceDefs.size) {
 		const is = options && typeof options === "object" ? options.is : undefined;
 		if (is !== undefined) { ceIs.set(el, String(is)); el.setAttribute("is", String(is)); }

@@ -1,0 +1,71 @@
+diff -ru a/content/handlers/javascript/duktape/Document.bnd b/content/handlers/javascript/duktape/Document.bnd
+--- a/content/handlers/javascript/duktape/Document.bnd	2026-12-13 07:58:47.917340707 +0000
++++ b/content/handlers/javascript/duktape/Document.bnd	2026-12-13 07:58:47.918336235 +0000
+@@ -153,17 +153,23 @@
+ 	dom_exception err;
+ 	duk_size_t text_len;
+ 	duk_size_t ns_len;
+-	const char *ns = duk_safe_to_lstring(ctx, 0, &ns_len);
+-	const char *text = duk_safe_to_lstring(ctx, 0, &text_len);
++	const char *ns = NULL;
++	const char *text = duk_safe_to_lstring(ctx, 1, &text_len);
+ 	dom_string *text_str;
+-	dom_string *ns_str;
++	dom_string *ns_str = NULL;
+ 
+-	err = dom_string_create((const uint8_t*)ns, ns_len, &ns_str);
+-	if (err != DOM_NO_ERR) return 0; /* coerced to undefined */
++	/* A null, undefined or empty namespace is no namespace. */
++	if (!duk_is_null(ctx, 0) && !duk_is_undefined(ctx, 0)) {
++		ns = duk_safe_to_lstring(ctx, 0, &ns_len);
++		if (ns_len > 0) {
++			err = dom_string_create((const uint8_t*)ns, ns_len, &ns_str);
++			if (err != DOM_NO_ERR) return 0; /* coerced to undefined */
++		}
++	}
+ 
+ 	err = dom_string_create((const uint8_t*)text, text_len, &text_str);
+ 	if (err != DOM_NO_ERR) {
+-		dom_string_unref(ns_str);
++		if (ns_str != NULL) dom_string_unref(ns_str);
+ 		return 0; /* coerced to undefined */
+ 	}
+ 
+@@ -172,13 +178,13 @@
+ 					     text_str,
+ 					     &newnode);
+ 	if (err != DOM_NO_ERR) {
+-		dom_string_unref(ns_str);
++		if (ns_str != NULL) dom_string_unref(ns_str);
+ 		dom_string_unref(text_str);
+ 		return 0; /* coerced to undefined */
+ 	}
+ 
+ 	dom_string_unref(text_str);
+-	dom_string_unref(ns_str);
++	if (ns_str != NULL) dom_string_unref(ns_str);
+ 
+ 	dukky_push_node(ctx, newnode);
+ 
+diff -ru a/content/handlers/javascript/duktape/Element.bnd b/content/handlers/javascript/duktape/Element.bnd
+--- a/content/handlers/javascript/duktape/Element.bnd	2026-12-13 07:58:47.917340707 +0000
++++ b/content/handlers/javascript/duktape/Element.bnd	2026-12-13 07:58:47.918336235 +0000
+@@ -573,3 +573,18 @@
+ 	}
+ 	return 1;
+ %}
++
++getter Element::namespaceURI()
++%{
++	dom_string *ns = NULL;
++	dom_exception exc;
++
++	exc = dom_node_get_namespace(priv->parent.node, &ns);
++	if (exc != DOM_NO_ERR || ns == NULL) {
++		duk_push_null(ctx);
++		return 1;
++	}
++	duk_push_lstring(ctx, dom_string_data(ns), dom_string_byte_length(ns));
++	dom_string_unref(ns);
++	return 1;
++%}
