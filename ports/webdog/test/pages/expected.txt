@@ -203,6 +203,8 @@ script.inserted-inline
 module.cors-allowed
 module.cors-refused
 geometry.early
+geometry.early-viewport
+geometry.absolute-inline-width
 geometry.dcl
 geometry.slow-sheet
 geometry.on-load
@@ -402,6 +404,12 @@ webfonts.swap-came
 webfonts.optional-kept-fallback
 webfonts.fallback-kept-after-period
 webfonts.block-came
+webfonts.rule-added-later
+webfonts.fontset-check-unloaded
+webfonts.fontset-load
+webfonts.fontface-loaded
+webfonts.fontface-used
+webfonts.fontset-ready
 webfonts.block-hidden
 webfonts.block-shown
 aspect.block-width
@@ -577,6 +585,9 @@ cors.preflight-json
 cors.preflight-denied
 cors.header-denied
 cors.simple-get
+cors.no-cors-opaque
+cors.same-origin-refused
+cors.no-cors-method
 input.move
 input.over-enter
 input.down-up-click
@@ -837,6 +848,7 @@ paint.object-position
 paint.group-opacity
 paint.z-index
 paint.flex-clip
+paint.child-rounded
 # Stacking contexts, the top layer, ::backdrop and inertness (layers.html; 12 Dec 2026), judged by elementFromPoint,
 # the runner's layersInput (a click outside the modal dialog, Tab) and pixels.
 layers.nested-context

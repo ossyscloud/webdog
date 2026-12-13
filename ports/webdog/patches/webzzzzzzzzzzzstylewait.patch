@@ -1,0 +1,25 @@
+diff -ruN a/content/handlers/html/script.c b/content/handlers/html/script.c
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -698,12 +698,19 @@
+ #if defined(OSSYS_SCRIPTS)
+ enum { SCRIPT_KIND_OTHER, SCRIPT_KIND_EMPTY, SCRIPT_KIND_MODULE, SCRIPT_KIND_IMPORTMAP };
+ 
+-/* Whether a style sheet (a link element's, or the user agent's) is still to come. */
++/* Whether a style sheet (a link element's, a style element's, or the user agent's) is still to come. */
+ static bool html_styles_pending(html_content *c)
+ {
+ 	unsigned int i;
+ 	for (i = 0; i != c->stylesheet_count; i++) {
+-		if (c->stylesheets[i].link != NULL)
++		const struct html_stylesheet *s = &c->stylesheets[i];
++		if (s->link != NULL)
++			return true;
++		/* (a style element's sheet is made on a later turn, and waits
++		 * for what it imports: until it is, what it says is not seen) */
++		if (s->node != NULL && !s->unused && (s->modified || (s->sheet != NULL &&
++		    (content_get_status(s->sheet) == CONTENT_STATUS_LOADING ||
++		     content_get_status(s->sheet) == CONTENT_STATUS_READY))))
+ 			return true;
+ 		/* (and the user agent's own, which come as the page does) */
+ 		if (i < STYLESHEET_START && c->stylesheets[i].sheet != NULL && !c->stylesheets[i].unused &&

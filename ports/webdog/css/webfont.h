@@ -35,6 +35,10 @@ struct plot_font_style;
 /** A document can have web fonts from now (its styles are selected). */
 void html_webfont_document(struct html_content *html);
 
+/** A document's style sheets changed: its families are looked up in its
+ * @font-face rules again when next named. */
+void html_webfont_sheets_changed(struct html_content *html);
+
 /** A document is going: what it waits for is no longer its concern. */
 void html_webfont_forget(struct html_content *html);
 
@@ -55,5 +59,38 @@ const char *html_webfont_file(const void *families);
 
 /** For the front end: whether a style's text is not to be drawn yet. */
 bool html_webfont_hidden(const void *families);
+
+/* What scripts are told of a font (the document's FontFaceSet and FontFaces). */
+enum {
+	HTML_WEBFONT_NONE,	/* no face of the document's has the family */
+	HTML_WEBFONT_UNLOADED,
+	HTML_WEBFONT_LOADING,
+	HTML_WEBFONT_LOADED,
+	HTML_WEBFONT_FAILED
+};
+
+/** The state of the document's face nearest a family in a style; with start,
+ * it is fetched if it has not been. */
+int html_webfont_query(struct html_content *html, const char *family,
+		int weight, bool italic, bool start);
+
+/** How many of the document's faces are coming (-1: none can be had yet). */
+int html_webfont_loading(struct html_content *html);
+
+/** A face a script made (a FontFace), from its sources' absolute URLs, with
+ * a css_font_display: its number, or 0. It is used by text once it is in the
+ * document's set (html_webfont_in_set). */
+unsigned int html_webfont_add(struct html_content *html, const char *family,
+		int weight_lo, int weight_hi, bool italic, int display,
+		const char *const *urls, unsigned int nurls);
+
+/** The state of a face a script made; with start, it is fetched. */
+int html_webfont_face(struct html_content *html, unsigned int id, bool start);
+
+/** A face a script made is put in the document's set, or taken out. */
+void html_webfont_in_set(struct html_content *html, unsigned int id, bool in);
+
+/** A face a script made is let go. */
+void html_webfont_remove(struct html_content *html, unsigned int id);
 
 #endif

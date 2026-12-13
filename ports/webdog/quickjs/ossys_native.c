@@ -93,6 +93,7 @@
 #include "html/restyle.h"
 #include "html/html_layer.h"	/* (OSSys painting order) */
 #include "html/form_internal.h"	/* (OSSys platform: form submission) */
+#include "html/webfont.h"	/* (OSSys platform: document.fonts) */
 #include "desktop/scrollbar.h"
 #include "desktop/browser_private.h"
 #include "netsurf/window.h"
@@ -304,6 +305,8 @@ struct request {
 	/* a request to another origin that needs a preflight: the OPTIONS request is being made, and the
 	 * names of the headers it asks for (lowercase, sorted, joined by commas) */
 	bool preflight;
+	/* a no-cors request to another origin: its response is opaque (no status, headers or body for the page) */
+	bool opaque;
 	char *asked_headers;
 	/* a request of NetSurf's own (a module's script): what is called instead of a callback */
 	void (*finished)(struct request *r, long status, const char *error);
@@ -440,6 +443,14 @@ static void request_callback(const fetch_msg *msg, void *pw)
 			r->len = 0;
 			r->head_len = 0;
 			guit->misc->schedule(0, restart, r);
+			break;
+		}
+		if (r->opaque) {
+			/* (An opaque response: status 0 and nothing else.) */
+			r->head_len = 0;
+			if (r->head != NULL) r->head[0] = 0;
+			r->len = 0;
+			deliver(r, 0, NULL);
 			break;
 		}
 		if (r->origin != NULL) {
@@ -810,7 +821,10 @@ static duk_ret_t n_fetch(duk_context *ctx)
 	if (doc != NULL && !nsurl_compare(doc, url, NSURL_SCHEME | NSURL_HOST | NSURL_PORT)) {
 		r->origin = origin_of(doc);
 		if (r->origin == NULL) r->origin = strdup("null");
-		if (!simple) {
+		/* (A no-cors request is sent as it is, and its response is not shown to the page: nothing is asked
+		 * first, and a GET or HEAD carries no Origin, as in browsers.) */
+		r->opaque = strcmp(r->mode, "no-cors") == 0;
+		if (!simple && !r->opaque) {
 			/* (A request a page may not send to another origin unasked: the server is asked first,
 			 * with an OPTIONS request, unless it said yes to it lately.) */
 			qsort(names, nnames, sizeof names[0], cmp_names);
@@ -825,12 +839,14 @@ static duk_ret_t n_fetch(duk_context *ctx)
 			r->preflight = !preflight_cached(r);
 		}
 		/* (And an Origin header, as browsers send.) */
-		size_t k = 0;
-		while (r->headers[k] != NULL) k++;
-		r->headers = realloc(r->headers, (k + 2) * sizeof(char *));
-		r->headers[k] = malloc(strlen(r->origin) + 9);
-		sprintf(r->headers[k], "Origin: %s", r->origin);
-		r->headers[k + 1] = NULL;
+		if (!r->opaque || !(strcmp(r->method, "GET") == 0 || strcmp(r->method, "HEAD") == 0)) {
+			size_t k = 0;
+			while (r->headers[k] != NULL) k++;
+			r->headers = realloc(r->headers, (k + 2) * sizeof(char *));
+			r->headers[k] = malloc(strlen(r->origin) + 9);
+			sprintf(r->headers[k], "Origin: %s", r->origin);
+			r->headers[k + 1] = NULL;
+		}
 	}
 	for (size_t i = 0; i < nnames; i++) free(names[i]);
 	r->next = p->requests;
@@ -849,6 +865,53 @@ static duk_ret_t n_abort(duk_context *ctx)
 	int id = duk_to_int(ctx, 0);
 	for (struct request *r = p ? p->requests : NULL; r != NULL; r = r->next)
 		if (r->id == id && !r->done) { guit->misc->schedule(-1, restart, r); request_free(r); break; }
+	return 0;
+}
+
+/* ---- fonts (document.fonts) ------------------------------------------------- */
+
+/* fonts(0, family, weight, italic, start): the state of the document's face for a family (webfont.h's
+ * HTML_WEBFONT_*; a font is coming while the document cannot have web fonts yet); fonts(1): how many faces are
+ * coming, -1 before the page's first layout (fonts are asked for as text is laid out), -2 before the document can
+ * have web fonts; fonts(2, family, weightLo, weightHi, italic, display, url...): a FontFace a
+ * script made, its number (display as css_font_display); fonts(3, id, start): that face's state; fonts(4, id): it
+ * is let go; fonts(5, id, in): it is put in the document's set, or taken out. */
+static duk_ret_t n_fonts(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	int op = duk_to_int(ctx, 0);
+	struct html_content *h = p != NULL ? p->htmlc : NULL;
+	if (h == NULL) { duk_push_int(ctx, op == 1 ? -2 : 0); return 1; }
+	/* (Before the document can have web fonts, a font is coming and nothing can be made.) */
+	if (op != 1 && html_webfont_loading(h) < 0) { duk_push_int(ctx, op == 0 || op == 3 ? HTML_WEBFONT_LOADING : 0); return 1; }
+	switch (op) {
+	case 0:
+		duk_push_int(ctx, html_webfont_query(h, duk_safe_to_string(ctx, 1), duk_to_int(ctx, 2),
+				duk_to_boolean(ctx, 3), duk_to_boolean(ctx, 4)));
+		return 1;
+	case 1: {
+		int n = html_webfont_loading(h);
+		duk_push_int(ctx, n < 0 ? -2 : !h->had_initial_layout ? -1 : n);
+		return 1;
+	}
+	case 2: {
+		const char *urls[4];
+		unsigned int n = 0;
+		for (int i = 6; i < duk_get_top(ctx) && n < 4; i++) urls[n++] = duk_safe_to_string(ctx, i);
+		duk_push_uint(ctx, html_webfont_add(h, duk_safe_to_string(ctx, 1), duk_to_int(ctx, 2), duk_to_int(ctx, 3),
+				duk_to_boolean(ctx, 4), duk_to_int(ctx, 5), urls, n));
+		return 1;
+	}
+	case 3:
+		duk_push_int(ctx, html_webfont_face(h, duk_to_uint(ctx, 1), duk_to_boolean(ctx, 2)));
+		return 1;
+	case 4:
+		html_webfont_remove(h, duk_to_uint(ctx, 1));
+		return 0;
+	case 5:
+		html_webfont_in_set(h, duk_to_uint(ctx, 1), duk_to_boolean(ctx, 2));
+		return 0;
+	}
 	return 0;
 }
 
@@ -3594,6 +3657,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "image", image_native, DUK_VARARGS },	/* (OSSys images) */
 		{ "worker", n_worker, DUK_VARARGS },	/* (OSSys workers) */
 		{ "formSubmit", n_form_submit, 1 }, { "mutationInfo", n_mutation_info, 1 },	/* (OSSys platform) */
+		{ "fonts", n_fonts, DUK_VARARGS },	/* (OSSys platform: document.fonts) */
 	};
 	/* (Modules: QuickJS's loader, the runtime's, finds the page by its context.) */
 	JSRuntime *rt = JS_GetRuntime(duk_quickjs_context(ctx));

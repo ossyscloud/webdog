@@ -25,9 +25,12 @@ body { margin: 0; font-family: sans-serif; }
 <div id="cflex" style="display: flex; width: 300px"><ul id="cul" style="display: contents; color: rgb(0, 128, 0); margin: 9px; padding: 0; list-style: none; background: red"><li id="cl1" style="width: 50px; height: 10px">a</li><li id="cl2" style="width: 60px; height: 10px">b</li></ul></div>
 <div style="display: flex; width: 300px"><div id="fiw" style="display: flex; padding-left: 6px"><span style="display: block; width: 98px; height: 5px; margin-right: 2px"></span><span style="display: block; width: 36px; height: 5px; padding: 0 2px"></span></div><div style="flex: 1">rest</div></div>
 <div><img id="cimg" src="/img/00ff00.png" alt="alt" style="display: contents"></div>
+<div><span id="absin" style="display: inline-block; position: relative"><b>All</b><span style="position: absolute; left: 0; top: 0; white-space: nowrap">All departments, every one of them</span></span> <span id="absref" style="display: inline-block"><b>All</b></span></div>
 <script>
 // Asked as the page is parsed, nothing after it is in the DOM yet: it is laid out for this.
 T("geometry.early", function () { var e = document.getElementById("early"), r = e.getBoundingClientRect(); return (e.offsetWidth === 123 && r.width === 123 && r.height === 45 && getComputedStyle(e).width === "123px") || [e.offsetWidth, r.width, r.height].join(); });
+// (Laid out for the window's size: the body as wide as the viewport, the page as tall as what is in it.)
+T("geometry.early-viewport", function () { var b = document.body, h = document.documentElement; return (b.offsetWidth === h.clientWidth && h.scrollHeight >= 3000 && h.scrollHeight < 4000) || [b.offsetWidth, h.clientWidth, h.scrollHeight].join(); });
 document.addEventListener("DOMContentLoaded", function () {
   T("geometry.dcl", function () { var a = document.getElementById("a"); return (a.offsetWidth === 230 && a.getBoundingClientRect().top === 40 && document.documentElement.scrollHeight >= 3000) || [a.offsetWidth, a.getBoundingClientRect().top, document.documentElement.scrollHeight].join(); });
 });
@@ -48,6 +51,8 @@ document.getElementById("many").innerHTML = new Array(401).join("<i></i>");
 // Everything here is read after the page is laid out (on load), and some of it again just after
 // the page was changed, which must lay it out first.
 window.addEventListener("load", function () {
+  // (An absolutely positioned inline does not widen the box it is in.)
+  T("geometry.absolute-inline-width", function () { var a = document.getElementById("absin"), b = document.getElementById("absref"); return (a.offsetWidth === b.offsetWidth && a.offsetWidth > 0) || [a.offsetWidth, b.offsetWidth].join(); });
   T("geometry.on-load", function () { var a = document.getElementById("a"); return (a.offsetWidth === 230 && a.getBoundingClientRect().left === 50) || [a.offsetWidth, a.getBoundingClientRect().left].join(); });
   setTimeout(function () {
   var a = document.getElementById("a"), flow = document.getElementById("flow"), hidden = document.getElementById("hidden");

@@ -1,0 +1,17 @@
+diff -ruN a/content/handlers/html/html.c b/content/handlers/html/html.c
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1514,7 +1514,12 @@
+ 	/* (laid out as html_reformat does, without calling the page ready) */
+ 	c->unit_len_ctx.root_style = layout->style;
+ 	c->reflowing = true;
+-	layout_document(c, c->media.width, c->media.height);
++	/* (OSSys) in the window's pixels, as html_reformat is given them (the
++	 * media size is in CSS pixels, in fixed point) */
++	layout_document(c, (int) (FIXTOFLT(css_unit_css2device_px(c->media.width,
++			c->unit_len_ctx.device_dpi)) + 0.5f),
++			(int) (FIXTOFLT(css_unit_css2device_px(c->media.height,
++			c->unit_len_ctx.device_dpi)) + 0.5f));
+ 	layout = c->layout;
+ 	c->reflowing = false;
+ 	c->base.width = layout->x + layout->padding[LEFT] + layout->width +

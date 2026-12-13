@@ -2407,6 +2407,14 @@ class Response extends Body {
  * the request's own, among them every Sec- and Proxy- one); what a request is for goes to the fetcher as a header of ours. */
 const FORBIDDEN = new Set(["accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "connection", "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive", "origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via"]);
 const forbiddenHeader = (k) => { k = String(k).toLowerCase(); return FORBIDDEN.has(k) || /^(sec-|proxy-|x-netsurf-)/.test(k); };
+/* (Fetch's CORS-safelisted request headers: all a no-cors request keeps.) */
+const noCorsHeader = (k, v) => {
+	k = String(k).toLowerCase();
+	const val = String(Array.isArray(v) ? v.join(", ") : v);
+	if (k === "accept" || k === "accept-language" || k === "content-language") return val.length <= 128;
+	if (k === "content-type") return /^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(;|$)/i.test(val);
+	return false;
+};
 const dropForbidden = (h) => { for (const k of [...h._h.keys()]) if (forbiddenHeader(k)) h._h.delete(k); return h; };
 class Request extends Body {
 	constructor(input, init) {
@@ -2419,6 +2427,11 @@ class Request extends Body {
 		this.signal = init.signal || (from ? from.signal : null);
 		this.credentials = init.credentials || "same-origin";
 		this.mode = init.mode || (from ? from.mode : "cors");
+		/* (A no-cors request may use only a simple method and the headers any form could send.) */
+		if (this.mode === "no-cors") {
+			if (!/^(GET|HEAD|POST)$/.test(this.method)) throw new TypeError(`Failed to construct 'Request': '${this.method}' is unsupported in no-cors mode.`);
+			for (const [k, v] of [...this.headers._h]) if (!noCorsHeader(k, v)) this.headers._h.delete(k);
+		}
 		this.cache = init.cache || "default";
 		this.redirect = init.redirect || "follow";
 		def(this, "_body", init.body !== undefined ? init.body : from ? from._body : null);
@@ -2691,10 +2704,17 @@ def(G, "fetch", function fetch(input, init) {
 		const [body, type] = bodyOf(req._body);
 		if (type && !req.headers.has("content-type")) req.headers.set("content-type", type);
 		let id = 0, over = false;
+		/* (A same-origin request may not go to another origin.) */
+		if (req.mode === "same-origin" && /^https?:/i.test(req.url) && new URL(req.url).origin !== location.origin) {
+			reject(new TypeError("NetworkError: a same-origin request was made to another origin"));
+			return;
+		}
 		try {
 			id = request(req.method, req.url, req.headers, body, (status, head, buf, url, error) => {
 				over = true;
 				if (error !== null) { reject(new TypeError(`NetworkError: ${error}`)); return; }
+				/* (A no-cors request to another origin: an opaque response, which says nothing.) */
+				if (status === 0 && req.mode === "no-cors") { resolve(new Response(null, { status: 0, type: "opaque" })); return; }
 				resolve(new Response(req.method === "HEAD" ? null : buf, { status, headers: headersFrom(head), url, redirected: url !== req.url }));
 			}, req.mode);
 		} catch (e) { reject(new TypeError(String(e.message || e))); return; }
@@ -3840,6 +3860,205 @@ if (HIP && IM) {
 		});
 	});
 }
+}
+
+/* ==== (OSSys) document.fonts: the document's FontFaceSet, and FontFace ====
+ * Asked of the page's web fonts (html/webfont.c, through N.fonts): load() fetches the faces a font names and settles
+ * when they have come, check() says whether text in it can be drawn without fetching, and ready settles once the page
+ * is laid out and no face is coming. The set holds the FontFaces scripts add (the @font-face rules' faces are asked
+ * about but not listed); a FontFace from url() sources or from bytes (given as a data: URL) is used by text while it
+ * is in the set. Until a load is waited for nothing is timed. */
+{
+const NONE = 0, UNLOADED = 1, LOADING = 2, LOADED = 3, FAILED = 4;
+const STATUS = ["unloaded", "unloaded", "loading", "loaded", "error"];
+const GENERIC = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|ui-[a-z-]+|emoji|math|fangsong|-apple-system|blinkmacsystemfont)$/i;
+const setT = G.setTimeout;
+/* (Loads being waited for: each a function that says whether it has settled; looked at every 50 ms while any is.) */
+const waiting = new Set();
+let polling = false;
+const poll = () => {
+	polling = false;
+	for (const f of [...waiting]) { let done = true; try { done = f(); } catch (e) { reportError(e); } if (done) waiting.delete(f); }
+	if (waiting.size && !polling) { polling = true; setT(poll, 50); }
+};
+const wait = (f) => { if (f()) return; waiting.add(f); if (!polling) { polling = true; setT(poll, 50); } };
+/* The CSS font shorthand: { families, weight, italic }, or null if it is not one. */
+const SIZE = /^(?:[\d.]+(?:px|pt|pc|in|cm|mm|q|em|rem|ex|ch|vw|vh|vmin|vmax|%)|0|xx-small|x-small|small|medium|large|x-large|xx-large|xxx-large|smaller|larger)(?:\/\S+)?$/i;
+const parseFont = (str) => {
+	const t = String(str).trim().replace(/\s*\/\s*/g, "/").split(/\s+/);
+	let weight = 400, italic = false, i = 0;
+	for (; i < t.length && !SIZE.test(t[i]); i++) {
+		const w = t[i].toLowerCase();
+		if (w === "italic" || w === "oblique") italic = true;
+		else if (w === "bold" || w === "bolder") weight = 700;
+		else if (w === "lighter") weight = 100;
+		else if (/^\d+$/.test(w) && +w >= 1 && +w <= 1000) weight = +w;
+		else if (!/^(normal|small-caps|-?[\d.]+deg|(ultra-|extra-|semi-)?(condensed|expanded))$/.test(w)) return null;
+	}
+	if (i >= t.length - 1) return null;
+	const families = [], rest = t.slice(i + 1).join(" ");
+	const re = /\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^,"']+))\s*(,|$)/gy;
+	let m;
+	while (re.lastIndex < rest.length && (m = re.exec(rest))) {
+		const f = (m[1] ?? m[2] ?? m[3].trim().replace(/\s+/g, " "));
+		if (!f) return null;
+		families.push(f);
+		if (!m[4]) break;
+	}
+	return families.length && re.lastIndex >= rest.length ? { families, weight, italic } : null;
+};
+const syntax = (font) => new DOMException("Could not resolve '" + font + "' as a font.", "SyntaxError");
+const descriptor = (o, k, d) => (o && o[k] !== undefined ? String(o[k]) : d);
+const weights = (w) => {
+	const n = String(w).trim().toLowerCase().split(/\s+/).map((x) => (x === "normal" ? 400 : x === "bold" ? 700 : +x));
+	return n.every((x) => x >= 1 && x <= 1000) ? [n[0], n[1] ?? n[0]] : [400, 400];
+};
+const DISPLAY = { auto: 0, block: 1, swap: 2, fallback: 3, optional: 4 };
+class FontFace {
+	constructor(family, source, descriptors) {
+		def(this, "_family", String(family));
+		def(this, "_d", { style: descriptor(descriptors, "style", "normal"), weight: descriptor(descriptors, "weight", "normal"),
+			stretch: descriptor(descriptors, "stretch", "normal"), unicodeRange: descriptor(descriptors, "unicodeRange", "U+0-10FFFF"),
+			featureSettings: descriptor(descriptors, "featureSettings", "normal"), variationSettings: descriptor(descriptors, "variationSettings", "normal"),
+			display: descriptor(descriptors, "display", "auto"), ascentOverride: descriptor(descriptors, "ascentOverride", "normal"),
+			descentOverride: descriptor(descriptors, "descentOverride", "normal"), lineGapOverride: descriptor(descriptors, "lineGapOverride", "normal") });
+		def(this, "_urls", []); def(this, "_id", 0); def(this, "_status", "unloaded");
+		let ok, ko;
+		def(this, "_loaded", new Promise((a, b) => { ok = a; ko = b; }));
+		this._loaded.catch(() => { });
+		def(this, "_settle", (st) => {
+			if (this._status === "loaded" || this._status === "error") return;
+			if (st === LOADED) { this._status = "loaded"; ok(this); }
+			else if (st === FAILED || st === NONE) { this._status = "error"; ko(new DOMException("A network error occurred.", "NetworkError")); }
+		});
+		if (typeof source === "string") {
+			for (const m of source.matchAll(/url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)\s]*))\s*\)/g))
+				try { this._urls.push(new URL(m[1] ?? m[2] ?? m[3], document.baseURI).href); } catch (e) { }
+			if (!this._urls.length) { this._status = "error"; ko(new DOMException("The source provided ('" + source + "') could not be parsed as a value list.", "SyntaxError")); }
+		} else if (source instanceof ArrayBuffer || ArrayBuffer.isView(source)) {
+			const b = source instanceof ArrayBuffer ? new Uint8Array(source) : new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
+			let bin = "";
+			for (let i = 0; i < b.length; i += 0x8000) bin += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+			this._urls.push("data:font/ttf;base64," + btoa(bin));
+			this.load();
+		} else {
+			this._status = "error"; ko(new TypeError("Failed to construct 'FontFace': The source provided is not a string, ArrayBuffer or ArrayBufferView."));
+		}
+	}
+	get family() { return this._family; }
+	set family(v) { this._family = String(v); }
+	get status() { return this._status; }
+	get loaded() { return this._loaded; }
+	/* (Its face on the native side, made once the document can have web fonts: until then 0.) */
+	_native() {
+		if (!this._id && this._urls.length && N.fonts(1) !== -2) {
+			const [lo, hi] = weights(this._d.weight);
+			this._id = N.fonts(2, this._family, lo, hi, /italic|oblique/i.test(this._d.style), DISPLAY[this._d.display] ?? 0, ...this._urls);
+			if (this._id && fontSet && fontSet._faces.has(this)) N.fonts(5, this._id, true);
+		}
+		return this._id;
+	}
+	load() {
+		if (this._status !== "unloaded") return this._loaded;
+		if (!this._urls.length) { this._settle(FAILED); return this._loaded; }
+		this._status = "loading";
+		wait(() => {
+			if (!this._native()) return false;
+			const st = N.fonts(3, this._id, true);
+			this._settle(st);
+			return st !== LOADING && st !== UNLOADED;
+		});
+		return this._loaded;
+	}
+}
+for (const k of ["style", "weight", "stretch", "unicodeRange", "featureSettings", "variationSettings", "display", "ascentOverride", "descentOverride", "lineGapOverride"])
+	getter(FontFace.prototype, k, function () { return this._d[k]; }, function (v) { this._d[k] = String(v); });
+def(G, "FontFace", FontFace);
+/* (A face of the document's @font-face rules that a load found: described by what was asked.) */
+const ruleFace = (family, f) => {
+	const ff = new FontFace(family, "url(about:blank)", { weight: String(f.weight), style: f.italic ? "italic" : "normal" });
+	ff._status = "loaded";
+	return ff;
+};
+let fontSet = null;
+class FontFaceSet extends Target {
+	constructor() {
+		super();
+		def(this, "_faces", new Set()); def(this, "_ready", null); def(this, "_done", false);
+		this.onloading = null; this.onloadingdone = null; this.onloadingerror = null;
+	}
+	get status() { return N.fonts(1) === 0 && document.readyState === "complete" ? "loaded" : "loading"; }
+	get ready() {
+		if (this._ready && this._done && N.fonts(1) > 0) this._ready = null;
+		if (!this._ready) {
+			let ok;
+			this._done = false;
+			def(this, "_ready", new Promise((a) => { ok = a; }));
+			wait(() => {
+				if (document.readyState !== "complete" || N.fonts(1) !== 0) return false;
+				this._done = true;
+				ok(this);
+				const e = new Event("loadingdone");
+				e.fontfaces = [];
+				this.dispatchEvent(e);
+				if (typeof this.onloadingdone === "function") try { this.onloadingdone(e); } catch (err) { reportError(err); }
+				return true;
+			});
+		}
+		return this._ready;
+	}
+	get size() { return this._faces.size; }
+	add(face) {
+		if (!(face instanceof FontFace)) throw new TypeError("Failed to execute 'add' on 'FontFaceSet': parameter 1 is not of type 'FontFace'.");
+		if (!this._faces.has(face)) { this._faces.add(face); if (face._native()) N.fonts(5, face._id, true); }
+		return this;
+	}
+	delete(face) {
+		if (!this._faces.delete(face)) return false;
+		if (face._id) N.fonts(5, face._id, false);
+		return true;
+	}
+	clear() { for (const f of [...this._faces]) this.delete(f); }
+	has(face) { return this._faces.has(face); }
+	forEach(cb, self) { for (const f of [...this._faces]) cb.call(self, f, f, this); }
+	values() { return this._faces.values(); }
+	keys() { return this._faces.values(); }
+	entries() { return this._faces.entries(); }
+	[Symbol.iterator]() { return this._faces.values(); }
+	load(font, text) {
+		const f = parseFont(font);
+		if (!f) return Promise.reject(syntax(font));
+		return new Promise((ok, ko) => wait(() => {
+			const got = [];
+			let coming = false, failed = false;
+			for (const family of f.families) {
+				if (GENERIC.test(family)) continue;
+				const own = [...this._faces].find((x) => x._family.toLowerCase() === family.toLowerCase());
+				const st = N.fonts(0, family, f.weight, f.italic, true);
+				if (st === LOADING || st === UNLOADED) coming = true;
+				else if (st === FAILED) failed = true;
+				else if (st === LOADED) got.push(own && own._status === "loaded" ? own : ruleFace(family, f));
+				if (own && own._status === "unloaded") own.load();
+			}
+			if (coming) return false;
+			if (failed && !got.length) ko(new DOMException("A network error occurred.", "NetworkError"));
+			else ok(got);
+			return true;
+		}));
+	}
+	check(font, text) {
+		const f = parseFont(font);
+		if (!f) throw syntax(font);
+		for (const family of f.families) {
+			if (GENERIC.test(family)) continue;
+			const st = N.fonts(0, family, f.weight, f.italic, false);
+			if (st === UNLOADED || st === LOADING) return false;
+		}
+		return true;
+	}
+}
+def(G, "FontFaceSet", FontFaceSet);
+getter(DocumentP, "fonts", function () { return this === document ? (fontSet || (fontSet = new FontFaceSet())) : null; });
 }
 
 /* ==== (OSSys) platform: what pages' own checks found wrong, and WEBDOG_TRACE ==== */

@@ -24,6 +24,8 @@ body { margin: 0; background: #ffffff; font-size: 20px; }
 @font-face { font-family: TestOpt; src: url(/font/mono.woff?delay=900); font-display: optional; }
 @font-face { font-family: TestLate; src: url(/font/mono.woff2?delay=3600); font-display: fallback; }
 @font-face { font-family: TestBlock; src: url(/font/mono.ttf?delay=2200); font-display: block; }
+/* (Asked for only by document.fonts.load.) */
+@font-face { font-family: TestLoad; src: url(/font/mono.ttf?delay=600); }
 span { display: inline-block; }
 #block { color: #d02020; font-size: 40px; font-family: TestBlock, sans-serif; }
 </style></head>
@@ -44,6 +46,8 @@ span { display: inline-block; }
 <div><span id="opt" style="font-family: TestOpt, sans-serif">iiiiiiiiiiiiiiii</span></div>
 <div><span id="late" style="font-family: TestLate, sans-serif">iiiiiiiiiiiiiiii</span></div>
 <div><span id="block">MMMMMMMM</span></div>
+<div style="position: absolute; left: 520px; top: 0"><span id="later" style="font-family: TestLater, sans-serif">iiiiiiiiiiiiiiii</span><br>
+<span id="ff" style="font-family: TestFF, sans-serif">iiiiiiiiiiiiiiii</span></div>
 <script>
 function w(id) { return document.getElementById(id).getBoundingClientRect().width; }
 function near(a, b) { return Math.abs(a - b) <= 2; }
@@ -56,6 +60,22 @@ window.addEventListener("load", function () {
     T("webfonts.swap-fallback-first", function () { return is("swap", "sans"); });
     R("webfonts.block-early", true);
   }, 500);
+  // (A family laid out before a rule for it is added; document.fonts: load(), check(), a FontFace a script adds, ready.)
+  setTimeout(function () {
+    w("later");
+    var st = document.createElement("style");
+    st.textContent = "@font-face { font-family: TestLater; src: url(/font/mono.ttf); }";
+    document.head.appendChild(st);
+    T("webfonts.fontset-check-unloaded", function () { return document.fonts.check("20px TestLoad") === false || "true before the load"; });
+    document.fonts.load("20px TestLoad, sans-serif").then(function (l) {
+      T("webfonts.fontset-load", function () { return (l.length === 1 && l[0].status === "loaded" && document.fonts.check("20px TestLoad")) || l.length + " faces, check " + document.fonts.check("20px TestLoad"); });
+    }, function (e) { R("webfonts.fontset-load", false, "rejected: " + e); });
+    var ff = new FontFace("TestFF", "url(/font/mono.woff2)");
+    document.fonts.add(ff);
+    ff.load().then(function () { R("webfonts.fontface-loaded", ff.status === "loaded" && document.fonts.has(ff) && document.fonts.size === 1, ff.status + ", " + document.fonts.size + " in the set"); },
+      function (e) { R("webfonts.fontface-loaded", false, "rejected: " + e); });
+  }, 300);
+  document.fonts.ready.then(function (s) { R("webfonts.fontset-ready", s === document.fonts && document.fonts.status === "loaded", document.fonts.status); });
   // (Late: every font that will come has come.)
   setTimeout(function () {
     T("webfonts.references", function () { return mono > sans * 1.5 || "mono " + mono + ", sans " + sans; });
@@ -72,6 +92,8 @@ window.addEventListener("load", function () {
     T("webfonts.swap-came", function () { return is("swap", "mono"); });
     T("webfonts.optional-kept-fallback", function () { return is("opt", "sans"); });
     T("webfonts.fallback-kept-after-period", function () { return is("late", "sans"); });
+    T("webfonts.rule-added-later", function () { return is("later", "mono"); });
+    T("webfonts.fontface-used", function () { return is("ff", "mono"); });
     T("webfonts.block-came", function () { var g = w("block"); return g > 8 * 40 * 0.55 || "width " + g; });
   }, 5000);
 });

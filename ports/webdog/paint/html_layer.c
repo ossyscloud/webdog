@@ -344,14 +344,19 @@ static bool is_context(const html_content *html, struct box *b)
 
 /* ---- where a member is, and what clips it ------------------------------- */
 
+/* The most rounded boxes a member is clipped by. */
+#define ROUND_MOST 4
+
 /* A member of a context: where the box it is placed in places what it holds
  * (*bx, *by, page coordinates as the context's are, cx and cy its own), and
  * the clip from the boxes on its containing block's chain that clip their
- * overflow (device pixels at scale, within clip). False if it is not under
- * the context. */
-static bool member_place(struct box *s, struct box *m, int cx, int cy,
-		float scale, const struct rect *clip, int *bx, int *by,
-		struct rect *within)
+ * overflow (device pixels at scale, within clip), with the rounded padding
+ * boxes of those whose corners are rounded (*nround of them, nearest
+ * first). False if it is not under the context. */
+static bool member_place(const html_content *html, struct box *s,
+		struct box *m, int cx, int cy, float scale,
+		const struct rect *clip, int *bx, int *by, struct rect *within,
+		struct plot_rrect *round, unsigned int *nround)
 {
 	struct box *chain[64];
 	int ox[64], oy[64];
@@ -360,6 +365,7 @@ static bool member_place(struct box *s, struct box *m, int cx, int cy,
 	uint8_t mode;
 	int x = cx, y = cy;
 
+	*nround = 0;
 	for (a = m; a != NULL && a != s && k < 64; a = coord_parent(a))
 		chain[k++] = a;
 	if (a != s) {
@@ -412,6 +418,18 @@ static bool member_place(struct box *s, struct box *m, int cx, int cy,
 			if (within->y0 < y0) within->y0 = y0;
 			if (within->y1 > y1) within->y1 = y1;
 		}
+		/* (and within its rounded corners, as what it holds in flow) */
+		if ((a->layer & (L_CLIP_X | L_CLIP_Y)) == (L_CLIP_X | L_CLIP_Y) &&
+				*nround < ROUND_MOST && html_paint_radii(html, a,
+				ox[j] * scale, oy[j] * scale, scale,
+				&round[*nround])) {
+			html_paint_rrect_inset(&round[*nround],
+					a->border[TOP].width * scale,
+					a->border[RIGHT].width * scale,
+					a->border[BOTTOM].width * scale,
+					a->border[LEFT].width * scale);
+			(*nround)++;
+		}
 		mode = a->layer & (L_CB_POSITIONED | L_CB_VIEWPORT);
 	}
 	return true;
@@ -422,13 +440,21 @@ static bool paint_member(const html_content *html, struct box *s,
 		float scale, colour bg, const struct redraw_context *ctx)
 {
 	struct rect within;
+	struct plot_rrect round[ROUND_MOST];
+	unsigned int nround, i;
 	int bx, by;
-	if (!member_place(s, m, cx, cy, scale, clip, &bx, &by, &within) ||
+	bool ok = true;
+	if (!member_place(html, s, m, cx, cy, scale, clip, &bx, &by, &within,
+			round, &nround) ||
 			within.x0 >= within.x1 || within.y0 >= within.y1)
 		return true;
-	if (!html_redraw_box(html, m, bx, by, &within, scale, bg, ctx))
-		return false;
-	return ctx->plot->clip(ctx, clip) == NSERROR_OK;
+	for (i = 0; ok && i < nround; i++)
+		ok = ctx->plot->clip(ctx, &within) == NSERROR_OK &&
+				html_paint_clip_begin(ctx, &round[i], &within);
+	ok = ok && html_redraw_box(html, m, bx, by, &within, scale, bg, ctx);
+	while (i-- > 0)
+		ok = html_paint_end(ctx) && ok;
+	return ok && ctx->plot->clip(ctx, clip) == NSERROR_OK;
 }
 
 /* ---- painting ------------------------------------------------------------ */
@@ -710,8 +736,11 @@ static struct box *hit_member(const html_content *html, struct box *s,
 {
 	struct rect all = { INT_MIN / 2, INT_MIN / 2, INT_MAX / 2, INT_MAX / 2 };
 	struct rect within;
+	struct plot_rrect round[ROUND_MOST];
+	unsigned int nround;
 	int bx, by;
-	if (!member_place(s, m, cx, cy, 1, &all, &bx, &by, &within) ||
+	if (!member_place(html, s, m, cx, cy, 1, &all, &bx, &by, &within,
+			round, &nround) ||
 			px < within.x0 || px >= within.x1 ||
 			py < within.y0 || py >= within.y1)
 		return NULL;

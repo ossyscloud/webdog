@@ -21,7 +21,9 @@
  * Web fonts (OSSys): see webfont.h.
  *
  * A document's families are looked up in its @font-face rules (libcss's
- * css_select_font_faces) the first time text names them, and the face
+ * css_select_font_faces) the first time text names them, and again after
+ * its style sheets change (a rule added later is found; faces found before
+ * are kept), and the face
  * nearest the text's style chosen (style, then weight, then a face for
  * Latin text over one unicode-range keeps for another script). Its first
  * source of a format FreeType reads is fetched through the low-level cache
@@ -92,6 +94,8 @@ struct wf_face {
 	bool swap_over;		/* it is not taken if it comes now */
 	bool taken;		/* it came in time: text is drawn in it */
 	struct wf_doc *doc;
+	unsigned int script;	/* a script's FontFace: its number, else 0 */
+	bool in_set;		/* (a script's) in the document's set: used */
 };
 
 /** A family name the document's rules were asked about. */
@@ -359,7 +363,30 @@ static void face_free(struct wf_face *face)
 	free(face);
 }
 
-/* The document's faces of a family, from its rules (once per name). */
+/* Whether the document has a face like this one already. */
+static bool face_known(const struct wf_doc *d, const struct wf_face *face)
+{
+	bool match;
+	for (const struct wf_face *f = d->faces; f != NULL; f = f->next) {
+		bool same = f->script == 0 && f->nsrcs == face->nsrcs &&
+				f->weight_lo == face->weight_lo &&
+				f->weight_hi == face->weight_hi &&
+				f->italic == face->italic &&
+				f->latin == face->latin &&
+				f->display == face->display &&
+				lwc_string_caseless_isequal(f->family, face->family,
+				&match) == lwc_error_ok && match;
+		for (unsigned int i = 0; same && i < f->nsrcs; i++)
+			same = nsurl_compare(f->srcs[i], face->srcs[i],
+					NSURL_COMPLETE);
+		if (same)
+			return true;
+	}
+	return false;
+}
+
+/* The document's faces of a family, from its rules (once per name, until
+ * its style sheets change). */
 static void doc_ask(struct wf_doc *d, lwc_string *family)
 {
 	struct html_content *html = d->html;
@@ -411,6 +438,12 @@ static void doc_ask(struct wf_doc *d, lwc_string *family)
 				continue;
 			face->srcs[face->nsrcs++] = url;
 		}
+		/* (asked again after the style sheets changed: a face the
+		 * document has already is kept, with its file and periods) */
+		if (face_known(d, face)) {
+			face_free(face);
+			continue;
+		}
 		face->next = d->faces;
 		d->faces = face;
 	}
@@ -434,7 +467,8 @@ static struct wf_face *doc_face(struct wf_doc *d, lwc_string *family,
 		doc_ask(d, family);
 	for (struct wf_face *face = d->faces; face != NULL; face = face->next) {
 		int score, dw;
-		if (face->given_up || lwc_string_caseless_isequal(face->family,
+		if (face->given_up || (face->script != 0 && !face->in_set) ||
+				lwc_string_caseless_isequal(face->family,
 				family, &match) != lwc_error_ok || !match)
 			continue;
 		/* (lower is nearer: style first, then weight, then script) */
@@ -493,6 +527,23 @@ void html_webfont_forget(struct html_content *html)
 		free(d);
 		if (docs == NULL)
 			files_free();
+		changed();
+		return;
+	}
+}
+
+/* exported function documented in html/webfont.h */
+void html_webfont_sheets_changed(struct html_content *html)
+{
+	for (struct wf_doc *d = docs; d != NULL; d = d->next) {
+		if (d->html != html)
+			continue;
+		while (d->asked != NULL) {
+			struct wf_asked *a = d->asked;
+			d->asked = a->next;
+			lwc_string_unref(a->family);
+			free(a);
+		}
 		changed();
 		return;
 	}
@@ -587,4 +638,147 @@ const char *html_webfont_file(const void *families)
 bool html_webfont_hidden(const void *families)
 {
 	return families == (const void *) hidden_mark;
+}
+
+/* ---- what scripts ask (the document's FontFaceSet) ---- */
+
+static struct wf_doc *doc_of(struct html_content *html)
+{
+	for (struct wf_doc *d = docs; d != NULL; d = d->next)
+		if (d->html == html)
+			return d;
+	return NULL;
+}
+
+static int face_state(const struct wf_face *face)
+{
+	if (face->given_up)
+		return HTML_WEBFONT_FAILED;
+	if (!face->started)
+		return HTML_WEBFONT_UNLOADED;
+	if (face->file != NULL && face->file->state == WF_READY)
+		return HTML_WEBFONT_LOADED;
+	return HTML_WEBFONT_LOADING;
+}
+
+/* exported function documented in html/webfont.h */
+int html_webfont_query(struct html_content *html, const char *family,
+		int weight, bool italic, bool start)
+{
+	struct wf_doc *d = doc_of(html);
+	struct wf_face *face;
+	lwc_string *name;
+	if (d == NULL || lwc_intern_string(family, strlen(family), &name) !=
+			lwc_error_ok)
+		return HTML_WEBFONT_NONE;
+	face = doc_face(d, name, weight, italic);
+	lwc_string_unref(name);
+	if (face == NULL)
+		return HTML_WEBFONT_NONE;
+	if (start && !face->started)
+		face_start(face);
+	return face_state(face);
+}
+
+/* exported function documented in html/webfont.h */
+int html_webfont_loading(struct html_content *html)
+{
+	struct wf_doc *d = doc_of(html);
+	int n = 0;
+	if (d == NULL)
+		return -1;
+	for (struct wf_face *face = d->faces; face != NULL; face = face->next)
+		if (face_state(face) == HTML_WEBFONT_LOADING)
+			n++;
+	return n;
+}
+
+/* exported function documented in html/webfont.h */
+unsigned int html_webfont_add(struct html_content *html, const char *family,
+		int weight_lo, int weight_hi, bool italic, int display,
+		const char *const *urls, unsigned int nurls)
+{
+	static unsigned int serial;
+	struct wf_doc *d = doc_of(html);
+	struct wf_face *face;
+	if (d == NULL || (face = calloc(1, sizeof *face)) == NULL)
+		return 0;
+	if (lwc_intern_string(family, strlen(family), &face->family) !=
+			lwc_error_ok) {
+		free(face);
+		return 0;
+	}
+	face->doc = d;
+	face->weight_lo = weight_lo;
+	face->weight_hi = weight_hi;
+	face->italic = italic;
+	face->latin = true;
+	face->display = display >= CSS_FONT_DISPLAY_AUTO &&
+			display <= CSS_FONT_DISPLAY_OPTIONAL ?
+			(css_font_display) display : CSS_FONT_DISPLAY_AUTO;
+	for (unsigned int i = 0; i < nurls && face->nsrcs < 4; i++) {
+		nsurl *url;
+		if (nsurl_create(urls[i], &url) == NSERROR_OK)
+			face->srcs[face->nsrcs++] = url;
+	}
+	if (++serial == 0)
+		serial = 1;
+	face->script = serial;
+	face->next = d->faces;
+	d->faces = face;
+	changed();
+	return face->script;
+}
+
+static struct wf_face **script_face(struct wf_doc *d, unsigned int id)
+{
+	for (struct wf_face **p = &d->faces; *p != NULL; p = &(*p)->next)
+		if (id != 0 && (*p)->script == id)
+			return p;
+	return NULL;
+}
+
+/* exported function documented in html/webfont.h */
+int html_webfont_face(struct html_content *html, unsigned int id, bool start)
+{
+	struct wf_doc *d = doc_of(html);
+	struct wf_face **p = d != NULL ? script_face(d, id) : NULL;
+	if (p == NULL)
+		return HTML_WEBFONT_NONE;
+	if (start && !(*p)->started) {
+		face_start(*p);
+		/* (text may name it already) */
+		if ((*p)->in_set && face_state(*p) == HTML_WEBFONT_LOADED)
+			html_dom_changed(html);
+	}
+	return face_state(*p);
+}
+
+/* exported function documented in html/webfont.h */
+void html_webfont_in_set(struct html_content *html, unsigned int id, bool in)
+{
+	struct wf_doc *d = doc_of(html);
+	struct wf_face **p = d != NULL ? script_face(d, id) : NULL;
+	if (p == NULL || (*p)->in_set == in)
+		return;
+	(*p)->in_set = in;
+	changed();
+	if ((*p)->taken)
+		html_dom_changed(html);
+}
+
+/* exported function documented in html/webfont.h */
+void html_webfont_remove(struct html_content *html, unsigned int id)
+{
+	struct wf_doc *d = doc_of(html);
+	struct wf_face **p = d != NULL ? script_face(d, id) : NULL;
+	struct wf_face *face;
+	if (p == NULL)
+		return;
+	face = *p;
+	*p = face->next;
+	if (face->taken)
+		html_dom_changed(html);
+	face_free(face);
+	changed();
 }

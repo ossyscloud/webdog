@@ -1,0 +1,19 @@
+diff -ruN a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -619,6 +619,15 @@
+ 
+ 		if (b->type == BOX_INLINE_BLOCK || b->type == BOX_INLINE_FLEX) {
+ 			layout_minmax_block(b, font_func, content);
++			/* (OSSys) an absolutely positioned inline (made an inline
++			 * block, kept in the line) is out of flow, as layout_line
++			 * has it: it does not widen the line */
++			if (b->type == BOX_INLINE_BLOCK && b->style != NULL &&
++					(css_computed_position(b->style) ==
++							CSS_POSITION_ABSOLUTE ||
++					css_computed_position(b->style) ==
++							CSS_POSITION_FIXED))
++				continue;
+ 			if (min < b->min_width)
+ 				min = b->min_width;
+ 			max += b->max_width;

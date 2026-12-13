@@ -54,6 +54,7 @@
 #include "html/webinput.h"
 #include "html/form_internal.h"
 #include "html/html_layer.h"
+#include "html/webfont.h"
 #include "css/utils.h"
 #include "utils/nsoption.h"
 
@@ -602,6 +603,7 @@ void html_restyle_sheets_changed(html_content *c)
 {
 	if (c->restyle != NULL)
 		deps_clear(c->restyle);
+	html_webfont_sheets_changed(c);
 }
 
 /* exported interface documented in html/restyle.h */

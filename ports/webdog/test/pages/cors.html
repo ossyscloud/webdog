@@ -39,5 +39,11 @@ fetch(other + "/cors/deny", { method: "DELETE" }).then(function (r) { R("cors.pr
 fetch(other + "/cors/allow", { method: "PUT", headers: { "X-Other": "1" } }).then(function (r) { R("cors.header-denied", false, "status " + r.status); }, function (e) { R("cors.header-denied", e instanceof TypeError, String(e)); });
 // (A simple request needs no preflight, and is read if the server allows it.)
 C("cors.simple-get", fetch(other + "/cors/allow").then(text), function (r, t) { return t === "GET " || t; });
+// (A no-cors request to another origin is sent without asking first, its page's own header dropped, and its answer is
+// opaque; one in same-origin mode is refused; a no-cors one may use only a simple method.)
+C("cors.no-cors-opaque", fetch(other + "/method", { method: "POST", mode: "no-cors", body: "{}", headers: { "Content-Type": "application/json" } }).then(text),
+  function (r, t) { return (r.type === "opaque" && r.status === 0 && !r.ok && t === "" && r.headers.get("content-type") === null) || [r.type, r.status, t].join(); });
+fetch(other + "/method", { mode: "same-origin" }).then(function (r) { R("cors.same-origin-refused", false, "status " + r.status); }, function (e) { R("cors.same-origin-refused", e instanceof TypeError, String(e)); });
+try { new Request(other + "/method", { method: "PUT", mode: "no-cors" }); R("cors.no-cors-method", false, "made"); } catch (e) { R("cors.no-cors-method", e instanceof TypeError, String(e)); }
 </script>
 </body></html>
