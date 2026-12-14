@@ -20,5 +20,6 @@
     "ports/elinks/test/run.ts",
     "tests/checkpoint.test.ts",
     "tests/webdog.spec.ts"
-  ]
+  ],
+  "tested-with": "bf21b13fe56d442256dc2f8d0f6dfe0a0fbbdd17"
 }
