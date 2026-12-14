@@ -1,0 +1,70 @@
+--- a/frontends/framebuffer/font.h
++++ b/frontends/framebuffer/font.h
+@@ -27,6 +27,11 @@
+  */
+ bool fb_font_init(void);
+ 
++/** (OSSys) The scale the page is drawn at from now on (its zoom, the screen's
++ * density), 1 outside the browser window's redraw: text is then placed where
++ * it was laid out, scaled. */
++void fb_font_draw_scale(float scale);
++
+ /**
+  * Finalise framebuffer font handling.
+  */
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -529,6 +529,14 @@
+ }
+ 
+ 
++/* (OSSys) The scale the page is being drawn at: see font.h. */
++static float fb_draw_scale = 1;
++
++void fb_font_draw_scale(float scale)
++{
++	fb_draw_scale = scale > 0 ? scale : 1;
++}
++
+ /* (OSSys) A style's face and size, for wd_text.c. */
+ static void fb_text_font(const plot_font_style_t *fstyle, struct wdt_font *f)
+ {
+@@ -549,6 +557,7 @@
+ 	f->size = srec.width;
+ 	f->dpi = srec.x_res;
+ 	f->load = FT_LOAD_RENDER | FT_LOAD_FORCE_AUTOHINT | ft_load_type;
++	f->layout_size = 0;
+ 	f->flags = ((fstyle->flags & FONTF_RTL) ? WDT_RTL : 0) |
+ 		((fstyle->flags & FONTF_BIDI_OVERRIDE) ? WDT_OVERRIDE : 0) |
+ 		(fstyle->weight >= BOLD_WEIGHT ? WDT_BOLD : 0);
+@@ -625,6 +634,15 @@
+ 	struct wdt_font f;
+ 
+ 	fb_text_font(fstyle, &f);
++	if (fb_draw_scale != 1) {
++		/* (the size it was laid out at: the plotters were given it
++		 * times the scale) */
++		plot_font_style_t laid = *fstyle;
++		FTC_ScalerRec srec;
++		laid.size = (int) (fstyle->size / fb_draw_scale + 0.5f);
++		fb_fill_scalar(&laid, &srec);
++		f.layout_size = srec.width;
++	}
+ 	wdt_draw(&f, string, length, x, y, fn, pw);
+ }
+ 
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -477,10 +477,12 @@
+ 	clip.x1 = bwidget->redraw_box.x1;
+ 	clip.y1 = bwidget->redraw_box.y1;
+ 
++	fb_font_draw_scale(browser_window_get_scale(bw));
+ 	browser_window_redraw(bw,
+ 			x - bwidget->scrollx,
+ 			y - bwidget->scrolly,
+ 			&clip, &ctx);
++	fb_font_draw_scale(1);
+ 
+ 	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h)) {
+ 		/* This widget has caret, so render it */

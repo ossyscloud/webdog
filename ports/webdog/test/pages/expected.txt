@@ -515,6 +515,13 @@ grid.computed-keywords
 grid.text-item
 grid.absolute-child
 grid.in-flex
+flex.order
+flex.column-stretch-width
+flex.column-grow
+grid.stretched-percent-height
+flex.line-min-height
+css.media-zero-length
+inline.spaces-kept
 grid.done
 grid.painted
 styles.before

@@ -1,0 +1,38 @@
+--- a/src/select/mq.h
++++ b/src/select/mq.h
+@@ -21,11 +21,13 @@
+ {
+ 	css_fixed v;
+ 
+-	if (value->type != CSS_MQ_VALUE_TYPE_DIM) {
++	if (value->type == CSS_MQ_VALUE_TYPE_NUM &&
++			value->data.num_or_ratio == 0) {
++		/* (OSSys) a length of 0 needs no unit */
++		v = 0;
++	} else if (value->type != CSS_MQ_VALUE_TYPE_DIM) {
+ 		return false;
+-	}
+-
+-	if (value->data.dim.unit != UNIT_PX) {
++	} else if (value->data.dim.unit != UNIT_PX) {
+ 		v = css_unit_len2px_mq(unit_ctx,
+ 				value->data.dim.len,
+ 				css__to_css_unit(value->data.dim.unit));
+@@ -56,11 +58,13 @@
+ 	if (op == CSS_MQ_FEATURE_OP_UNUSED) {
+ 		return true;
+ 	}
+-	if (value->type != CSS_MQ_VALUE_TYPE_DIM) {
++	if (value->type == CSS_MQ_VALUE_TYPE_NUM &&
++			value->data.num_or_ratio == 0) {
++		/* (OSSys) a length of 0 needs no unit */
++		v = 0;
++	} else if (value->type != CSS_MQ_VALUE_TYPE_DIM) {
+ 		return false;
+-	}
+-
+-	if (value->data.dim.unit != UNIT_PX) {
++	} else if (value->data.dim.unit != UNIT_PX) {
+ 		v = css_unit_len2px_mq(unit_ctx,
+ 				value->data.dim.len,
+ 				css__to_css_unit(value->data.dim.unit));

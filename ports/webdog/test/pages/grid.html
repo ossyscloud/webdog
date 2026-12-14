@@ -59,6 +59,8 @@ body { margin: 0; background: #ffffff; font: 10px sans-serif; }
 #paint > div + div { background: #a0551f; }
 #paint > div + div + div { background: #551fa0; }
 #paint > div + div + div + div { background: #a01f55; }
+#mq0 { width: 20px; height: 5px; }
+@media (min-width: 0) { #mq0 { width: 50px; } }
 </style></head>
 <body>
 <div class="g" id="basic"><div id="b1"></div><div id="b2"></div><div id="b3"></div><div id="b4"></div></div>
@@ -95,6 +97,13 @@ body { margin: 0; background: #ffffff; font: 10px sans-serif; }
 <div class="g" id="abs" style="position: relative; grid-template-columns: 100px 100px"><div></div><div id="ab" style="position: absolute; right: 0; top: 0; width: 20px; height: 20px"></div><div id="ab3"></div></div>
 <div style="display: flex; width: 400px"><div class="g" id="inflex" style="width: auto; flex: 1; grid-template-columns: 1fr 1fr"><div></div><div id="if2"></div></div><div style="width: 100px; height: 10px"></div></div>
 <div id="paint"><div></div><div></div><div></div><div></div></div>
+<div style="display: flex; width: 300px"><div id="fo-c" style="order: 2; width: 100px; height: 5px"></div><div id="fo-a" style="width: 100px; height: 5px"></div><div id="fo-b" style="order: 1; width: 100px; height: 5px"></div></div>
+<div style="display: flex; flex-direction: column; width: 200px"><div id="fc-pic"><div style="padding-top: 50%"></div></div><div id="fc-txt" style="height: 10px"></div></div>
+<div style="display: flex; flex-direction: column; height: 100px; width: 50px"><div id="fg1" style="height: 10px"></div><div id="fg2" style="flex: 1"></div></div>
+<div class="g" style="grid-template-columns: 100px 100px; width: 200px"><div style="height: 60px"></div><div id="gsp"><div id="gsp-in" style="height: 100%"></div></div></div>
+<div style="display: flex; align-items: center; min-height: 40px; box-sizing: border-box; padding: 5px 0"><div id="fmb" style="height: 10px; width: 10px"></div></div>
+<div id="mq0"></div>
+<div style="width: 300px"><span id="ib1" style="display: inline-block">AA</span> <span id="ib2">BB</span><br><span id="w1">a</span><b> <span id="w2">b</span></b></div>
 <script>
 function r(id) { return document.getElementById(id).getBoundingClientRect(); }
 // An item's place in its container: [left, top, width, height].
@@ -158,6 +167,13 @@ window.addEventListener("load", function () { setTimeout(function () {
   T("grid.text-item", function () { return eq("tx2", [100, 0, 100, null]); });
   T("grid.absolute-child", function () { return all(eq("ab3", [100, 0, 100, null]), eq("ab", [380, 0, 20, 20])); });
   T("grid.in-flex", function () { return eq("if2", [150, 0, 150, null]); });
+  T("flex.order", function () { return all(eq("fo-a", [0, 0, 100, 5]), eq("fo-b", [100, 0, 100, 5]), eq("fo-c", [200, 0, 100, 5])); });
+  T("flex.column-stretch-width", function () { return all(eq("fc-pic", [0, 0, 200, 100]), eq("fc-txt", [0, 100, 200, 10])); });
+  T("flex.column-grow", function () { return eq("fg2", [0, 10, 50, 90]); });
+  T("grid.stretched-percent-height", function () { return eq("gsp-in", [0, 0, 100, 60]); });
+  T("flex.line-min-height", function () { return eq("fmb", [0, 15, 10, 10]); });
+  T("css.media-zero-length", function () { return (Math.round(r("mq0").width) === 50 && matchMedia("(min-width: 0)").matches) || Math.round(r("mq0").width); });
+  T("inline.spaces-kept", function () { var a = r("ib2").left - r("ib1").right, b = r("w2").left - r("w1").right; return (a >= 2 && b >= 2) || a + "," + b; });
   R("grid.done", true);
 }, 100); });
 </script>

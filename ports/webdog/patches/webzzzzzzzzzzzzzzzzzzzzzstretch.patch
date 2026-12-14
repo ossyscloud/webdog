@@ -1,0 +1,382 @@
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -91,7 +91,8 @@
+ 	IFRAME      = 1 << 10,	/* box contains an iframe */
+ 	CONVERT_CHILDREN = 1 << 11,  /* wanted children converting */
+ 	IS_REPLACED = 1 << 12,	/* box is a replaced element */
+-	HINT_DIM    = 1 << 13	/* (OSSys) picture not here: width and height attributes give its ratio */
++	HINT_DIM    = 1 << 13,	/* (OSSys) picture not here: width and height attributes give its ratio */
++	STRETCHED_H = 1 << 14	/* (OSSys) height stretched by its flex or grid container: definite for percentages */
+ } box_flags;
+ 
+ 
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -549,6 +549,40 @@
+ }
+ 
+ /**
++ * (OSSys) The width of the white space after an inline block or at the start
++ * of an inline element's content (the box's space, kept by box construction
++ * and measured here once): in the font of the inline block's container, the
++ * space not being the block's own, else of the element.
++ */
++static int layout_inline_space(struct box *b,
++		const struct gui_layout_table *font_func,
++		const html_content *content)
++{
++	if (b->space == UNKNOWN_WIDTH) {
++		plot_font_style_t fs;
++		const css_computed_style *st = b->style;
++		if ((b->type == BOX_INLINE_BLOCK ||
++				b->type == BOX_INLINE_FLEX) &&
++				b->parent != NULL && b->parent->parent != NULL &&
++				b->parent->parent->style != NULL)
++			st = b->parent->parent->style;
++		css_fixed size = 0;
++		css_unit unit = CSS_UNIT_PX;
++		if (st == NULL)
++			return 0;
++		/* (of no size: the least font size is for what is read) */
++		css_computed_font_size(st, &size, &unit);
++		if (size == 0) {
++			b->space = 0;
++			return 0;
++		}
++		font_plot_style_from_css(&content->unit_len_ctx, st, &fs);
++		font_func->width(&fs, " ", 1, &b->space);
++	}
++	return b->space;
++}
++
++/**
+  * Calculate minimum and maximum width of a line.
+  *
+  * \param first       a box in an inline container
+@@ -636,6 +670,10 @@
+ 			if (min < b->min_width)
+ 				min = b->min_width;
+ 			max += b->max_width;
++			/* (OSSys) and the space after it */
++			if (b->next != NULL && b->space != 0)
++				max += layout_inline_space(b, font_func,
++						content);
+ 
+ 			if (b->flags & HAS_HEIGHT)
+ 				*line_has_height = true;
+@@ -659,6 +697,10 @@
+ 						&fixed, &frac);
+ 			if (0 < fixed)
+ 				max += fixed;
++			/* (OSSys) a space its content starts with */
++			if (b->space != 0)
++				max += layout_inline_space(b, font_func,
++						content);
+ 			*line_has_height = true;
+ 			/* \todo  update min width, consider fractional extra */
+ 		} else if (b->type == BOX_INLINE_END) {
+@@ -3138,7 +3180,7 @@
+ 	struct box *br_box = 0;
+ 	bool move_y = false;
+ 	bool place_below = false;
+-	int space_before = 0, space_after = 0;
++	int space_before = 0, space_after = 0, had_space = 0;
+ 	unsigned int inline_count = 0;
+ 	unsigned int i;
+ 	const struct gui_layout_table *font_func = content->font_func;
+@@ -3208,6 +3250,7 @@
+ 		assert(b->style != NULL);
+ 		font_plot_style_from_css(&content->unit_len_ctx, b->style, &fstyle);
+ 
++		had_space = space_after;
+ 		x += space_after;
+ 
+ 		if (b->type == BOX_INLINE_BLOCK ||
+@@ -3225,7 +3268,9 @@
+ 					b->padding[RIGHT] +
+ 					b->border[RIGHT].width +
+ 					b->margin[RIGHT];
+-			space_after = 0;
++			/* (OSSys) the space after it, if one is */
++			space_after = b->space != 0 ? layout_inline_space(b,
++					font_func, content) : 0;
+ 			continue;
+ 		}
+ 
+@@ -3273,7 +3318,12 @@
+ 
+ 			if (!b->text) {
+ 				b->width = 0;
+-				space_after = 0;
++				/* (OSSys) a space an inline element's content
++				 * starts with, unless one came just before */
++				space_after = b->type == BOX_INLINE &&
++						b->space != 0 && had_space == 0 ?
++						layout_inline_space(b,
++							font_func, content) : 0;
+ 				continue;
+ 			}
+ 
+@@ -3459,6 +3509,16 @@
+ 			if (b->object || b->flags & REPLACE_DIM ||
+ 					b->flags & IFRAME)
+ 				space_after = 0;
++			else if ((b->type == BOX_INLINE_BLOCK ||
++					b->type == BOX_INLINE_FLEX ||
++					(b->type == BOX_INLINE &&
++					 space_before == 0)) &&
++					b->space != 0)
++				/* (OSSys) the space after an inline block,
++				 * or that an inline element's content starts
++				 * with */
++				space_after = layout_inline_space(b,
++						font_func, content);
+ 			else if (b->text || b->type == BOX_INLINE_END) {
+ 				if (b->space == UNKNOWN_WIDTH) {
+ 					font_plot_style_from_css(
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -54,6 +54,7 @@
+ 
+ 	css_fixed shrink;
+ 	css_fixed grow;
++	int32_t order; /* (OSSys) */
+ 
+ 	int min_main;
+ 	int max_main;
+@@ -258,6 +259,24 @@
+ }
+ 
+ /**
++ * (OSSys) Whether an item of a column container is stretched across it to a
++ * width known before its height: the container is single-line and its width
++ * definite, the item aligned by stretch with no auto margins across.
++ */
++static bool layout_flex__stretched_across(const struct flex_ctx *ctx,
++		const struct box *b, int available_width)
++{
++	return ctx->wrap == CSS_FLEX_WRAP_NOWRAP &&
++			available_width != AUTO &&
++			available_width != UNKNOWN_WIDTH &&
++			available_width >= 0 &&
++			!lh__box_is_absolute(b) &&
++			lh__box_align_self(ctx->flex, b) ==
++					CSS_ALIGN_SELF_STRETCH &&
++			b->margin[LEFT] != AUTO && b->margin[RIGHT] != AUTO;
++}
++
++/**
+  * Calculate an item's base and target main sizes.
+  *
+  * \param[in] ctx              Flex layout context
+@@ -297,7 +316,19 @@
+ 	}
+ 
+ 	if (ctx->horizontal == false) {
+-		if (b->width == AUTO) {
++		if (b->width == AUTO && layout_flex__stretched_across(ctx, b,
++				available_width)) {
++			/* (OSSys) an item stretched across a single line is
++			 * as wide as the line, and laid out so for its height
++			 * (its width is definite) */
++			b->width = available_width - lh__delta_outer_width(b);
++			if (item->max_cross >= 0 && b->width > item->max_cross)
++				b->width = item->max_cross;
++			if (b->width < item->min_cross)
++				b->width = item->min_cross;
++			if (b->width < 0)
++				b->width = 0;
++		} else if (b->width == AUTO) {
+ 			b->width = min(max(content_min_width, available_width),
+ 					content_max_width);
+ 			b->width -= lh__delta_outer_width(b);
+@@ -359,6 +390,8 @@
+ 	for (struct box *b = flex->children; b != NULL; b = b->next) {
+ 		struct flex_item_data *item = &ctx->item.data[i++];
+ 
++		/* (OSSys) measured with no height of ours until stretched */
++		b->flags &= ~STRETCHED_H;
+ 		b->float_container = b->parent;
+ 		layout_find_dimensions(ctx->unit_len_ctx, available_width, -1,
+ 				b, b->style, &b->width, &b->height,
+@@ -385,9 +418,25 @@
+ 
+ 		css_computed_flex_shrink(b->style, &item->shrink);
+ 		css_computed_flex_grow(b->style, &item->grow);
++		item->order = 0;
++		css_computed_order(b->style, &item->order);
+ 
+ 		layout_flex__base_and_main_sizes(ctx, item, available_width);
+ 	}
++
++	/* (OSSys) The items in order-modified document order: by `order`,
++	 * then as they come (a stable sort, nothing moved when all are
++	 * equal). */
++	for (size_t j = 1; j < i; j++) {
++		struct flex_item_data tmp = ctx->item.data[j];
++		size_t k = j;
++		while (k > 0 && ctx->item.data[k - 1].order > tmp.order) {
++			ctx->item.data[k] = ctx->item.data[k - 1];
++			k--;
++		}
++		if (k != j)
++			ctx->item.data[k] = tmp;
++	}
+ }
+ 
+ /**
+@@ -610,11 +659,16 @@
+ 					item->min_main);
+ 		}
+ 
+-		if (target_main_size < item->box->min_width) {
+-			target_main_size = item->box->min_width;
++		/* (OSSys) the least size along a column is the item's height
++		 * as laid out, not its least width */
++		int least = ctx->horizontal ? item->box->min_width :
++				item->box->height +
++				lh__delta_outer_main(ctx->flex, item->box);
++		if (target_main_size < least) {
++			target_main_size = least;
+ 			item->min_violation = true;
+-			NSLOG(flex, DEEPDEBUG, "Violation: box min_width: %i",
+-					item->box->min_width);
++			NSLOG(flex, DEEPDEBUG, "Violation: box least size: %i",
++					least);
+ 		}
+ 
+ 		if (target_main_size < 0) {
+@@ -924,6 +978,25 @@
+ 			if (!layout_flex_item(ctx, item, b->width)) {
+ 				return false;
+ 			}
++		} else if (ctx->available_main != AUTO &&
++				!lh__box_is_absolute(b) &&
++				item->target_main_size -
++					lh__delta_outer_main(ctx->flex, b) >
++					b->height) {
++			/* (OSSys) an item a column of definite height grew
++			 * takes its flexed height, which is definite for what
++			 * it holds (it is never made shorter than its
++			 * content, its least size by default) */
++			int h = item->target_main_size -
++					lh__delta_outer_main(ctx->flex, b);
++			b->height = h;
++			if (b->type == BOX_FLEX || lh__pct_height_child(b)) {
++				b->flags |= STRETCHED_H;
++				if (!layout_flex_item(ctx, item, b->width)) {
++					return false;
++				}
++				b->height = h;
++			}
+ 		}
+ 
+ 		box_size_main = lh__box_size_main(ctx->horizontal, b);
+@@ -1054,6 +1127,10 @@
+ 		case CSS_ALIGN_SELF_STRETCH:
+ 			if (lh__box_size_cross_is_auto(ctx->horizontal, b)) {
+ 				*box_size_cross += cross_free_space;
++				/* (OSSys) a height stretched so is definite for
++				 * what it holds */
++				if (ctx->horizontal)
++					b->flags |= STRETCHED_H;
+ 
+ 				/* Relayout children for stretch. */
+ 				if (!layout_flex_item(ctx, item, b->width)) {
+@@ -1192,11 +1269,15 @@
+ 			flex, ctx->horizontal ? "horizontal" : "vertical",
+ 			available_width, flex->width);
+ 
++	int stretched = (flex->flags & STRETCHED_H) ? flex->height : AUTO;
+ 	layout_find_dimensions(
+ 			ctx->unit_len_ctx, available_width, -1,
+ 			flex, flex->style, NULL, &flex->height,
+ 			NULL, NULL, &max_height, &min_height,
+ 			flex->margin, flex->padding, flex->border);
++	/* (OSSys) the height its own container stretched it to */
++	if (flex->height == AUTO && stretched != AUTO)
++		flex->height = stretched;
+ 
+ 	available_width = min(available_width, flex->width);
+ 
+@@ -1250,6 +1331,21 @@
+ 		goto cleanup;
+ 	}
+ 
++	/* (OSSys) A single-line row of no set height: its line is as high as
++	 * the container's least and greatest heights allow, so that its items
++	 * are aligned in that height. */
++	if (ctx->horizontal && ctx->wrap == CSS_FLEX_WRAP_NOWRAP &&
++			ctx->line.count == 1 && flex->height == AUTO) {
++		struct flex_line_data *line = &ctx->line.data[0];
++		int cross = line->cross_size;
++		if (max_height >= 0 && cross > max_height)
++			cross = max_height;
++		if (cross < min_height)
++			cross = min_height;
++		ctx->cross_size += cross - line->cross_size;
++		line->cross_size = cross;
++	}
++
+ 	layout_flex__place_lines(ctx);
+ 
+ 	if (flex->height == AUTO) {
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -186,6 +186,23 @@
+ 	       css_computed_position(b->style) == CSS_POSITION_FIXED;
+ }
+ 
++/**
++ * (OSSys) Whether one of a box's children has a height that is a percentage
++ * (of the box's height, once that is definite).
++ */
++static inline bool lh__pct_height_child(const struct box *b)
++{
++	for (const struct box *c = b->children; c != NULL; c = c->next) {
++		css_fixed v = 0;
++		css_unit u = CSS_UNIT_PX;
++		if (c->style != NULL &&
++				css_computed_height(c->style, &v, &u) ==
++					CSS_HEIGHT_SET && NS_PCTLIKE(u, v))
++			return true;
++	}
++	return false;
++}
++
+ static inline bool lh__flex_main_is_horizontal(const struct box *flex)
+ {
+ 	const css_computed_style *style = flex->style;
+@@ -663,7 +680,9 @@
+ 					containing_block->height != AUTO &&
+ 					(css_computed_position(box->style) ==
+ 							CSS_POSITION_ABSOLUTE ||
+-						cbhtype == CSS_HEIGHT_SET)) {
++						cbhtype == CSS_HEIGHT_SET ||
++						(containing_block->flags &
++							STRETCHED_H))) {
+ 					/* Box is absolutely positioned or its
+ 					 * containing block has a valid
+ 					 * specified height.
+@@ -772,6 +791,10 @@
+ 				*max_height = FIXTOINT(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
++				/* (OSSys) of the border box, as heights */
++				layout_handle_box_sizing(unit_len_ctx, box,
++						available_width, false,
++						max_height);
+ 			}
+ 		} else {
+ 			/* Inadmissible */
+@@ -794,6 +817,10 @@
+ 				*min_height = FIXTOINT(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
++				/* (OSSys) of the border box, as heights */
++				layout_handle_box_sizing(unit_len_ctx, box,
++						available_width, false,
++						min_height);
+ 			}
+ 		} else {
+ 			/* Inadmissible */

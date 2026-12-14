@@ -1424,12 +1424,16 @@ bool layout_grid(struct box *box, int available_width, html_content *content)
 {
 	struct grid g;
 	int max_height, min_height, height;
+	int stretched = (box->flags & STRETCHED_H) ? box->height : AUTO;
 	bool ok = false;
 
 	layout_find_dimensions(&content->unit_len_ctx, available_width, -1,
 			box, box->style, NULL, &box->height, NULL, NULL,
 			&max_height, &min_height, box->margin, box->padding,
 			box->border);
+	/* (the height its own container stretched it to) */
+	if (box->height == AUTO && stretched != AUTO)
+		box->height = stretched;
 	height = box->height;
 	if (height != AUTO && max_height >= 0 && height > max_height)
 		height = max_height;
@@ -1455,6 +1459,8 @@ bool layout_grid(struct box *box, int available_width, html_content *content)
 		struct box *b = it->box;
 		int area_w = area_size(&g, it, 0);
 		int max_w, min_w, max_h, min_h;
+		/* (measured with no height of ours until stretched) */
+		b->flags &= ~STRETCHED_H;
 		b->float_container = box;
 		layout_find_dimensions(g.ctx, area_w, -1, b, b->style,
 				&b->width, &b->height, &max_w, &min_w,
@@ -1534,10 +1540,14 @@ bool layout_grid(struct box *box, int available_width, html_content *content)
 			if (max_h >= 0 && h > max_h)
 				h = max_h;
 			if (h > b->height) {
+				/* (a stretched height is definite: what the
+				 * item holds is laid out again against it, a
+				 * flex container's items, or children whose
+				 * heights are percentages) */
 				b->height = h;
-				if (b->type == BOX_FLEX) {
-					/* (laid out again for its own items'
-					 * sake) */
+				b->flags |= STRETCHED_H;
+				if (b->type == BOX_FLEX ||
+						lh__pct_height_child(b)) {
 					if (!layout_item(&g, b, b->width))
 						goto done;
 					b->height = h;

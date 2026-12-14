@@ -35,6 +35,8 @@ struct wdt_font {
 	FT_UInt dpi;
 	FT_Int32 load;    /* FreeType's load flags for the glyphs */
 	unsigned flags;
+	FT_UInt layout_size; /* drawn scaled (a zoom, a dense screen): the size the text was
+	                      * laid out at, whose advances place the glyphs; else 0 */
 };
 
 /* The installed faces, for characters a face lacks: the front end's own faces
@@ -72,7 +74,11 @@ size_t wdt_word_end(const char *s, size_t n, size_t at);
 /* Draws a string with its baseline's left end at (x, y): each glyph's bitmap
  * is given to fn with the point its bitmap's left and top are measured from
  * (bitmap glyphs as FreeType's cache renders them; a colour glyph, an emoji, is
- * a bitmap in FT_PIXEL_MODE_BGRA, premultiplied, to be drawn with its own colours). */
+ * a bitmap in FT_PIXEL_MODE_BGRA, premultiplied, to be drawn with its own colours).
+ * With layout_size, the glyphs of the size drawn are placed where the text laid
+ * out at that size has them, scaled, so that it is as wide as layout found it
+ * (hinted advances do not scale: at twice the size a word may be wider than
+ * twice its width). */
 typedef void (*wdt_glyph_fn)(void *pw, FT_BitmapGlyph glyph, int x, int y);
 void wdt_draw(const struct wdt_font *f, const char *s, size_t n, int x, int y,
 		wdt_glyph_fn fn, void *pw);

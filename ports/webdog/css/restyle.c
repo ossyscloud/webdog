@@ -1172,6 +1172,11 @@ static bool part_build(html_content *c, dom_node *n, struct box *old,
 	else
 		old->parent->last = now;
 	old->parent = old->prev = old->next = NULL;
+	/* (the white space after it, kept on its box, came from the text
+	 * after the element, which was not built again: to be measured again
+	 * in the new box's font) */
+	if (old->space != 0 && now->space == 0)
+		now->space = UNKNOWN_WIDTH;
 	/* What layout keeps of the boxes around it (their widths, worked
 	 * out from what they hold, and what that said of their heights) is
 	 * to be worked out again, as for a picture that came (object.c). */

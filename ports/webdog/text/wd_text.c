@@ -1702,12 +1702,43 @@ struct draw_ctx {
 	int x, y;
 	wdt_glyph_fn fn;
 	void *pw;
+	/* (drawn scaled) the font laid out at, the text, the ratio of the
+	 * sizes and where the next piece starts, in layout's pixels */
+	const struct wdt_font *fl;
+	const char *s;
+	double ratio;
+	int lx;
 };
+
+/* A piece drawn scaled: its glyphs where the piece laid out at the layout's
+ * size has them, times the ratio (wdt_draw makes sure that no word is let go
+ * meanwhile). */
+static void draw_scaled(struct draw_ctx *d, const struct word *w, size_t at)
+{
+	const struct word *wl = word_get(d->fl, d->s + at, w->len, w->rtl);
+	int start = d->x + (int) (d->lx * d->ratio + 0.5);
+	bool same = wl != NULL && wl->n == w->n;
+
+	d->lx += wl != NULL ? wl->width : (int) (w->width / d->ratio + 0.5);
+	for (unsigned i = 0; i < w->n; i++) {
+		const struct glyph *g = &w->g[i];
+		FT_Glyph img = glyph_image(d->f, g->face, g->gid);
+		int gx = same ? (int) (wl->g[i].x * d->ratio / 64 + 0.5) :
+				(g->x + 32) >> 6;
+		if (img == NULL || img->format != FT_GLYPH_FORMAT_BITMAP)
+			continue;
+		d->fn(d->pw, (FT_BitmapGlyph) img, start + gx,
+				d->y - ((g->y + 32) >> 6));
+	}
+}
 
 static bool draw_piece(void *pw, const struct word *w, size_t at, int x)
 {
 	struct draw_ctx *d = pw;
-	(void) at;
+	if (d->fl != NULL) {
+		draw_scaled(d, w, at);
+		return true;
+	}
 	for (unsigned i = 0; i < w->n; i++) {
 		const struct glyph *g = &w->g[i];
 		FT_Glyph img = glyph_image(d->f, g->face, g->gid);
@@ -1722,7 +1753,21 @@ static bool draw_piece(void *pw, const struct word *w, size_t at, int x)
 void wdt_draw(const struct wdt_font *f, const char *s, size_t n, int x, int y,
 		wdt_glyph_fn fn, void *pw)
 {
-	struct draw_ctx d = { f, x, y, fn, pw };
+	struct draw_ctx d = { f, x, y, fn, pw, NULL, s, 1, 0 };
+	struct wdt_font fl;
+	/* (each piece may shape two words; no flush of the cache may come
+	 * between, so it is made first if it could, and a string too long
+	 * for that is drawn at the size drawn) */
+	if (f->layout_size != 0 && f->layout_size != f->size &&
+			2 * n + 2 < WORD_MAX) {
+		if (nwords + 2 * n + 2 >= WORD_MAX)
+			words_flush();
+		fl = *f;
+		fl.size = f->layout_size;
+		fl.layout_size = 0;
+		d.fl = &fl;
+		d.ratio = (double) f->size / f->layout_size;
+	}
 	each_piece(f, s, n, draw_piece, &d);
 }
 
