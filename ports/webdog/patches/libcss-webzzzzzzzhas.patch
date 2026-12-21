@@ -1,0 +1,594 @@
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -181,14 +181,24 @@
+ 	 * inline-size, 2 size) and whose container-name has name (any name
+ 	 * when it is NULL); its content box's width and height in CSS
+ 	 * pixels. *found is false if there is none, or its size is not yet
+-	 * known.
++	 * known. The condition asked of it, cond, is libcss's own: the
++	 * program may keep it while the selection context lasts, to ask
++	 * whether a new size would answer it otherwise
++	 * (css_container_condition_holds).
+ 	 */
+ 	css_error (*node_container)(void *pw, void *node, bool self,
+-			lwc_string *name, uint8_t type, css_fixed *width,
+-			css_fixed *height, bool *found);
++			lwc_string *name, uint8_t type, const void *cond,
++			css_fixed *width, css_fixed *height, bool *found);
+ } css_select_handler;
+ 
+ /**
++ * (OSSys) Whether a container's condition, as given to node_container,
++ * holds for a container of a size (CSS pixels).
++ */
++bool css_container_condition_holds(const void *cond, css_fixed width,
++		css_fixed height, const css_unit_ctx *unit_ctx);
++
++/**
+  * Font face selection result set
+  */
+ typedef struct css_select_font_faces_results {
+@@ -254,6 +264,15 @@
+ /* (OSSys) What of container queries the context's sheets use
+  * (css_stylesheet_containers). */
+ uint8_t css_select_ctx_containers(const css_select_ctx *ctx);
++/**
++ * (OSSys) Says which state of the document selection is made against: a
++ * number the program changes whenever anything a selector may test could
++ * have changed (an element put in, taken out or changed, a state). Once it
++ * has been called, the context keeps what each :has() answered for each
++ * element until the number changes, so that the elements under one whose
++ * :has() decides their style do not each look through its subtree again.
++ */
++void css_select_ctx_set_generation(css_select_ctx *ctx, uint32_t generation);
+ css_error css_select_ctx_get_sheet(css_select_ctx *ctx, uint32_t index,
+ 		const css_stylesheet **sheet);
+ 
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -229,6 +229,51 @@
+ 				lwc_string *name),
+ 		void *pw);
+ 
++/* (OSSys) Each :has() of a sheet's selectors, for a program that narrows
++ * what a change restyles to the elements whose style it may change. A
++ * :has() is "of" the element its compound is matched against (its anchor);
++ * a change at an element may change what it answers for that element's
++ * ancestors, or with CSS_HAS_DEP_PREVIOUS for the earlier siblings of the
++ * element and of its ancestors. Flags: */
++/** the compound it is in is not the selector's last: the styles of what is
++ * under its anchor (and, with CSS_HAS_DEP_SIBLINGS, of its anchor's
++ * following siblings and what is under them) may change, not only its
++ * anchor's */
++#define CSS_HAS_DEP_SUBTREE	1u
++/** a sibling combinator ("+", "~") follows the compound it is in */
++#define CSS_HAS_DEP_SIBLINGS	2u
++/** one of its selectors begins with "+" or "~": its anchor may be an earlier
++ * sibling of the element changed, or of one of its ancestors */
++#define CSS_HAS_DEP_PREVIOUS	4u
++/** a negation in its selectors: a change of any attribute may matter */
++#define CSS_HAS_DEP_ANY		8u
++/** a compound of its selectors tests no name (a structural pseudo-class,
++ * :empty, the universal selector alone): any element or text put in or
++ * taken out may matter */
++#define CSS_HAS_DEP_STRUCTURE	16u
++typedef struct css_has_dep {
++	uint32_t flags;
++	/** what its anchor must have, as its compound says (not negated): one
++	 * name, of kind CSS_SIBLING_DEP_HAS_ID, _CLASS or _ELEMENT; NULL if
++	 * the compound names none, or the :has() is inside a list of
++	 * selectors more than a compound long (any element may be its
++	 * anchor) */
++	lwc_string *anchor;
++	css_sibling_dep_kind anchor_kind;
++	/** what its selectors test by name (kinds CSS_SIBLING_DEP_HAS_*,
++	 * pseudo-classes as CSS_SIBLING_DEP_HAS_PSEUDO) */
++	uint32_t n;
++	const uint8_t *kinds;
++	lwc_string *const *names;
++} css_has_dep;
++/**
++ * Calls dep() for each :has() in the sheet's selectors (and those of the
++ * sheets it imports), but those inside another :has()'s selectors, whose
++ * names that one's include. What it is given lasts only for the call.
++ */
++css_error css_stylesheet_has_dependencies(const css_stylesheet *sheet,
++		void (*dep)(void *pw, const css_has_dep *dep), void *pw);
++
+ /* (OSSys) The states of an element that the program keeps and selectors
+  * test, by pseudo-class. */
+ #define CSS_STATE_HOVER		0x0001u	/**< :hover */
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -67,8 +67,28 @@
+ 
+ 	/* Values with var() resolved, as parsed (OSSys; vars.c) */
+ 	void *var_cache;
++
++	/* (OSSys) What :has() answered, by element and selectors, while the
++	 * document is as it was (css_select_ctx_set_generation): open
++	 * addressing, a power of two in size; an entry of an older epoch is
++	 * a free slot. */
++	struct has_memo *has_memo;
++	uint32_t has_size, has_used;
++	uint32_t has_epoch;	/**< 0: not kept (never told the generation) */
++	uint32_t has_generation;
++};
++
++/** (OSSys) One :has() answer. */
++struct has_memo {
++	const void *node;
++	const css_selector_list *list;
++	uint32_t epoch;
++	bool match;
+ };
+ 
++/** (OSSys) The most answers kept (the table's size at most twice this). */
++#define HAS_MEMO_MOST (1u << 16)
++
+ /**
+  * Container for selected font faces
+  */
+@@ -275,6 +295,8 @@
+ 	if (ctx->default_style != NULL)
+ 		css_computed_style_destroy(ctx->default_style);
+ 
++	free(ctx->has_memo);
++
+ 	if (ctx->sheets != NULL) {
+ 		for (uint32_t index = 0; index < ctx->n_sheets; index++) {
+ 			css__mq_query_destroy(ctx->sheets[index].media);
+@@ -421,6 +443,86 @@
+ 	return ctx != NULL ? ctx->containers : 0;
+ }
+ 
++/* exported interface documented in libcss/select.h */
++void css_select_ctx_set_generation(css_select_ctx *ctx, uint32_t generation)
++{
++	if (ctx == NULL)
++		return;
++	if (ctx->has_epoch == 0 || generation != ctx->has_generation) {
++		/* (every answer kept is of an older epoch now) */
++		ctx->has_generation = generation;
++		if (++ctx->has_epoch == 0) {
++			/* (after 2^32 changes: the table forgotten whole) */
++			if (ctx->has_memo != NULL)
++				memset(ctx->has_memo, 0, ctx->has_size *
++						sizeof *ctx->has_memo);
++			ctx->has_epoch = 1;
++		}
++		ctx->has_used = 0;
++	}
++}
++
++/* (OSSys) The slot of an element's answer for a :has(): its own, or the free
++ * one where it would go. */
++static struct has_memo *has_memo_slot(const css_select_ctx *ctx,
++		const void *node, const css_selector_list *list)
++{
++	uintptr_t h = (uintptr_t) node ^ ((uintptr_t) list * 31u);
++	uint32_t i;
++	h ^= h >> 9;
++	i = (uint32_t) ((h * 2654435761u) >> 3) & (ctx->has_size - 1);
++	for (;; i = (i + 1) & (ctx->has_size - 1)) {
++		struct has_memo *m = &ctx->has_memo[i];
++		if (m->epoch != ctx->has_epoch ||
++				(m->node == node && m->list == list))
++			return m;
++	}
++}
++
++static bool has_memo_find(const css_select_ctx *ctx, const void *node,
++		const css_selector_list *list, bool *match)
++{
++	const struct has_memo *m;
++	if (ctx->has_epoch == 0 || ctx->has_used == 0)
++		return false;
++	m = has_memo_slot(ctx, node, list);
++	if (m->epoch != ctx->has_epoch)
++		return false;
++	*match = m->match;
++	return true;
++}
++
++static void has_memo_keep(css_select_ctx *ctx, const void *node,
++		const css_selector_list *list, bool match)
++{
++	struct has_memo *m;
++	if (ctx->has_epoch == 0 || ctx->has_used >= HAS_MEMO_MOST)
++		return;
++	if ((ctx->has_used + 1) * 2 > ctx->has_size) {
++		/* (twice the size, the answers of this epoch moved over) */
++		uint32_t size = ctx->has_size == 0 ? 256 : ctx->has_size * 2;
++		struct has_memo *old = ctx->has_memo, *grown;
++		uint32_t oldsize = ctx->has_size;
++		grown = calloc(size, sizeof *grown);
++		if (grown == NULL)
++			return;
++		ctx->has_memo = grown;
++		ctx->has_size = size;
++		for (uint32_t i = 0; i < oldsize; i++)
++			if (old[i].epoch == ctx->has_epoch)
++				*has_memo_slot(ctx, old[i].node, old[i].list) =
++						old[i];
++		free(old);
++	}
++	m = has_memo_slot(ctx, node, list);
++	if (m->epoch != ctx->has_epoch)
++		ctx->has_used++;
++	m->node = node;
++	m->list = list;
++	m->epoch = ctx->has_epoch;
++	m->match = match;
++}
++
+ css_error css_select_ctx_count_sheets(css_select_ctx *ctx, uint32_t *count)
+ {
+ 	if (ctx == NULL || count == NULL)
+@@ -958,7 +1060,10 @@
+ 		return CSS_OK;
+ 	}
+ 
+-	while (true) {
++	/* ((OSSys) at most this many earlier siblings of its name are tried:
++	 * in a long list of elements none of which can share, each was tried
++	 * against all those before it) */
++	for (uint32_t tries = 0; tries < 8; tries++) {
+ 		void *share_candidate_node;
+ 
+ 		/* Get previous sibling with same element name */
+@@ -2327,6 +2432,13 @@
+ 
+ /* Whether every @container a rule is in holds for the element (or for its
+  * pseudo-element, whose query container may be the element). */
++/* exported interface documented in libcss/select.h */
++bool css_container_condition_holds(const void *cond, css_fixed width,
++		css_fixed height, const css_unit_ctx *unit_ctx)
++{
++	return cond != NULL && cq_condition(cond, width, height, unit_ctx);
++}
++
+ static bool cq_rule_holds(const css_rule *rule, css_select_state *state,
+ 		css_pseudo_element pseudo)
+ {
+@@ -2344,7 +2456,7 @@
+ 			return false;
+ 		if (state->handler->node_container(state->pw, state->node,
+ 				pseudo != CSS_PSEUDO_ELEMENT_NONE, q->name,
+-				q->type, &w, &h, &found) != CSS_OK ||
++				q->type, q->cond, &w, &h, &found) != CSS_OK ||
+ 				!found ||
+ 				!cq_condition(q->cond, w, h, state->unit_ctx))
+ 			return false;
+@@ -2822,6 +2934,11 @@
+ 					s->data.comb == CSS_COMBINATOR_GENERIC_SIBLING)
+ 				siblings = true;
+ 		}
++		/* (what it answered for the element, while nothing changed:
++		 * each element under a container whose :has() decides their
++		 * style asks it of the container again) */
++		if (has_memo_find(ctx, node, list, match))
++			return CSS_OK;
+ 		state->has_anchor = node;
+ 		/* (At most this many elements looked at, for one :has() of
+ 		 * one element: a page's whole tree, for most.) */
+@@ -2829,6 +2946,8 @@
+ 		error = match_has(ctx, list, node, node, siblings, state, match);
+ 		state->has_anchor = was;
+ 		state->has_budget = budget;
++		if (error == CSS_OK)
++			has_memo_keep(ctx, node, list, *match);
+ 		return error;
+ 	}
+ 	for (uint32_t i = 0; i < list->n && !any; i++) {
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -1457,6 +1457,308 @@
+ 		has_note_chain(sheet, list->sel[i], 0);
+ }
+ 
++/* (OSSys) css_stylesheet_has_dependencies: one :has() at a time, what its
++ * selectors test (as has_note_compound notes for the whole sheet). */
++struct has_dep_build {
++	css_has_dep dep;
++	uint8_t *kinds;
++	lwc_string **names;
++	uint32_t cap;
++	void (*cb)(void *pw, const css_has_dep *dep);
++	void *pw;
++};
++
++static void hd_name(struct has_dep_build *b, css_sibling_dep_kind kind,
++		lwc_string *name)
++{
++	if (name == NULL)
++		return;
++	for (uint32_t i = 0; i < b->dep.n; i++)
++		if (b->kinds[i] == kind && b->names[i] == name)
++			return;
++	if (b->dep.n == b->cap) {
++		uint32_t cap = b->cap == 0 ? 16 : b->cap * 2;
++		lwc_string **names = realloc(b->names, cap * sizeof *names);
++		uint8_t *kinds;
++		if (names == NULL) {
++			b->dep.flags |= CSS_HAS_DEP_ANY | CSS_HAS_DEP_STRUCTURE;
++			return;
++		}
++		b->names = names;
++		kinds = realloc(b->kinds, cap);
++		if (kinds == NULL) {
++			b->dep.flags |= CSS_HAS_DEP_ANY | CSS_HAS_DEP_STRUCTURE;
++			return;
++		}
++		b->kinds = kinds;
++		b->cap = cap;
++	}
++	b->names[b->dep.n] = name;
++	b->kinds[b->dep.n] = kind;
++	b->dep.n++;
++}
++
++static void hd_chain(struct has_dep_build *b, const css_selector *s,
++		int depth);
++
++static void hd_compound(struct has_dep_build *b, const css_selector *s,
++		int depth)
++{
++	static const char *const structural[] = { "first-child", "last-child",
++		"only-child", "nth-child", "nth-last-child", "first-of-type",
++		"last-of-type", "only-of-type", "nth-of-type",
++		"nth-last-of-type", "root", "empty", NULL };
++	const css_selector_detail *det;
++	bool named = false;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL)
++		if (det->type == CSS_SELECTOR_PSEUDO_CLASS &&
++				sibling_name_is(det->qname.name, "scope"))
++			return;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL) {
++		if (det->negate) {
++			b->dep.flags |= CSS_HAS_DEP_STRUCTURE | CSS_HAS_DEP_ANY;
++			continue;
++		}
++		switch (det->type) {
++		case CSS_SELECTOR_ELEMENT:
++			if (det->qname.name != NULL &&
++					!sibling_name_is(det->qname.name, "*")) {
++				hd_name(b, CSS_SIBLING_DEP_HAS_ELEMENT,
++						det->qname.name);
++				named = true;
++			}
++			break;
++		case CSS_SELECTOR_CLASS:
++			hd_name(b, CSS_SIBLING_DEP_HAS_CLASS, det->qname.name);
++			named = true;
++			break;
++		case CSS_SELECTOR_ID:
++			hd_name(b, CSS_SIBLING_DEP_HAS_ID, det->qname.name);
++			named = true;
++			break;
++		case CSS_SELECTOR_ATTRIBUTE:
++		case CSS_SELECTOR_ATTRIBUTE_EQUAL:
++		case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
++		case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
++		case CSS_SELECTOR_ATTRIBUTE_PREFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
++			hd_name(b, CSS_SIBLING_DEP_HAS_ATTRIBUTE,
++					det->qname.name);
++			named = true;
++			break;
++		case CSS_SELECTOR_PSEUDO_CLASS:
++			if (det->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_SELECTORS &&
++					det->value.list != NULL) {
++				if (det->value.list->kind ==
++						CSS_SELECTOR_LIST_NOT)
++					b->dep.flags |= CSS_HAS_DEP_STRUCTURE |
++							CSS_HAS_DEP_ANY;
++				for (uint32_t i = 0; i < det->value.list->n; i++)
++					hd_chain(b, det->value.list->sel[i],
++							depth + 1);
++			} else {
++				int k;
++				for (k = 0; structural[k] != NULL; k++)
++					if (sibling_name_is(det->qname.name,
++							structural[k]))
++						break;
++				if (structural[k] != NULL)
++					b->dep.flags |= CSS_HAS_DEP_STRUCTURE;
++				else
++					hd_name(b, CSS_SIBLING_DEP_HAS_PSEUDO,
++							det->qname.name);
++			}
++			break;
++		default:
++			break;
++		}
++	}
++	if (!named)
++		b->dep.flags |= CSS_HAS_DEP_STRUCTURE;
++}
++
++static void hd_chain(struct has_dep_build *b, const css_selector *s,
++		int depth)
++{
++	if (depth > 8) {
++		b->dep.flags |= CSS_HAS_DEP_STRUCTURE | CSS_HAS_DEP_ANY;
++		return;
++	}
++	for (; s != NULL; s = s->combinator)
++		hd_compound(b, s, depth);
++}
++
++/* The name a compound requires of its element, the most telling (an id, a
++ * class, an element name), or NULL. */
++static lwc_string *hd_anchor(const css_selector *s, css_sibling_dep_kind *kind)
++{
++	const css_selector_detail *det;
++	lwc_string *best = NULL;
++	int rank = 0;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL) {
++		if (det->negate)
++			continue;
++		if (det->type == CSS_SELECTOR_ID && rank < 3) {
++			best = det->qname.name;
++			*kind = CSS_SIBLING_DEP_HAS_ID;
++			rank = 3;
++		} else if (det->type == CSS_SELECTOR_CLASS && rank < 2) {
++			best = det->qname.name;
++			*kind = CSS_SIBLING_DEP_HAS_CLASS;
++			rank = 2;
++		} else if (det->type == CSS_SELECTOR_ELEMENT && rank < 1 &&
++				det->qname.name != NULL &&
++				!sibling_name_is(det->qname.name, "*")) {
++			best = det->qname.name;
++			*kind = CSS_SIBLING_DEP_HAS_ELEMENT;
++			rank = 1;
++		}
++	}
++	return best;
++}
++
++/* One :has(): its list, the compound whose element it is of (NULL: any
++ * element), and the flags of where that compound is. */
++static void hd_emit(struct has_dep_build *b, const css_selector_list *list,
++		const css_selector *anchor, uint32_t flags)
++{
++	b->dep.flags = flags;
++	b->dep.n = 0;
++	b->dep.anchor = anchor != NULL ? hd_anchor(anchor, &b->dep.anchor_kind) :
++			NULL;
++	if (b->dep.anchor == NULL)
++		b->dep.anchor_kind = CSS_SIBLING_DEP_HAS_ELEMENT;
++	for (uint32_t i = 0; i < list->n; i++) {
++		const css_selector *s = list->sel[i];
++		hd_chain(b, s, 1);
++		/* (the combinator after ":scope", as match_selector_list
++		 * finds it) */
++		while (s->combinator != NULL && s->combinator->combinator != NULL)
++			s = s->combinator;
++		if (s->data.comb == CSS_COMBINATOR_SIBLING ||
++				s->data.comb == CSS_COMBINATOR_GENERIC_SIBLING)
++			b->dep.flags |= CSS_HAS_DEP_PREVIOUS;
++	}
++	b->dep.kinds = b->kinds;
++	b->dep.names = b->names;
++	b->cb(b->pw, &b->dep);
++}
++
++static void hd_selector(struct has_dep_build *b, const css_selector *sel,
++		uint32_t outer, bool single, const css_selector *outer_anchor,
++		int depth);
++
++/* The :has()s of a compound's details (those inside :is(), :where() and
++ * :not() too), the compound at a place given by flags. */
++static void hd_details(struct has_dep_build *b, const css_selector *s,
++		uint32_t flags, const css_selector *anchor, int depth)
++{
++	const css_selector_detail *det;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL) {
++		const css_selector_list *list;
++		if (det->type != CSS_SELECTOR_PSEUDO_CLASS ||
++				det->value_type !=
++				CSS_SELECTOR_DETAIL_VALUE_SELECTORS ||
++				det->value.list == NULL)
++			continue;
++		list = det->value.list;
++		if (list->kind == CSS_SELECTOR_LIST_HAS) {
++			hd_emit(b, list, anchor, flags);
++			continue;
++		}
++		/* (a list of selectors: one a compound long is of the same
++		 * element; any other may have its anchor anywhere near) */
++		for (uint32_t i = 0; i < list->n; i++)
++			hd_selector(b, list->sel[i], flags,
++					list->sel[i]->combinator == NULL,
++					anchor, depth + 1);
++	}
++}
++
++static void hd_selector(struct has_dep_build *b, const css_selector *sel,
++		uint32_t outer, bool single, const css_selector *outer_anchor,
++		int depth)
++{
++	bool sib_right = false;
++	unsigned pos = 0;
++	if (depth > 8)
++		return;
++	for (const css_selector *s = sel; s != NULL; s = s->combinator, pos++) {
++		uint32_t flags = outer;
++		const css_selector *anchor = s;
++		if (depth > 0 && single) {
++			/* (inside a list, a compound alone: the outer
++			 * compound's element, which its name requires) */
++			anchor = outer_anchor;
++		} else if (depth > 0) {
++			flags |= CSS_HAS_DEP_SUBTREE | CSS_HAS_DEP_SIBLINGS;
++			anchor = NULL;
++		}
++		if (pos > 0)
++			flags |= CSS_HAS_DEP_SUBTREE;
++		if (sib_right)
++			flags |= CSS_HAS_DEP_SIBLINGS;
++		hd_details(b, s, flags, anchor, depth);
++		if (s->data.comb == CSS_COMBINATOR_SIBLING ||
++				s->data.comb == CSS_COMBINATOR_GENERIC_SIBLING)
++			sib_right = true;
++	}
++}
++
++static void hd_rules(struct has_dep_build *b, const css_rule *r)
++{
++	for (; r != NULL; r = r->next) {
++		if (r->type == CSS_RULE_SELECTOR) {
++			const css_rule_selector *rs =
++					(const css_rule_selector *) r;
++			for (uint32_t i = 0; i < r->items; i++)
++				if (rs->selectors[i] != NULL)
++					hd_selector(b, rs->selectors[i], 0,
++							false, NULL, 0);
++		} else if (r->type == CSS_RULE_MEDIA) {
++			hd_rules(b, ((const css_rule_media *) r)->first_child);
++		} else if (r->type == CSS_RULE_IMPORT) {
++			const css_rule_import *imp =
++					(const css_rule_import *) r;
++			if (imp->sheet != NULL)
++				hd_rules(b, imp->sheet->rule_list);
++		}
++	}
++}
++
++/* exported interface documented in libcss/stylesheet.h */
++css_error css_stylesheet_has_dependencies(const css_stylesheet *sheet,
++		void (*dep)(void *pw, const css_has_dep *dep), void *pw)
++{
++	struct has_dep_build b;
++	if (sheet == NULL || dep == NULL)
++		return CSS_BADPARM;
++	/* (a sheet with no :has() at all: nothing to look for) */
++	if ((sheet->sibling_flags & CSS_SIBLING_DEP_HAS) == 0) {
++		for (const css_rule *r = sheet->rule_list; r != NULL;
++				r = r->next) {
++			const css_rule_import *imp = (const css_rule_import *) r;
++			if (r->type == CSS_RULE_IMPORT && imp->sheet != NULL)
++				css_stylesheet_has_dependencies(imp->sheet, dep,
++						pw);
++		}
++		return CSS_OK;
++	}
++	memset(&b, 0, sizeof b);
++	b.cb = dep;
++	b.pw = pw;
++	hd_rules(&b, sheet->rule_list);
++	free(b.kinds);
++	free(b.names);
++	return CSS_OK;
++}
++
+ /* (OSSys) State dependencies: which states (:hover, :focus...) a sheet's
+  * selectors test, and what else the compounds that test them name, so that
+  * a program can tell whether an element's change of state may change any

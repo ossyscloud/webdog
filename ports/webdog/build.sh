@@ -133,7 +133,14 @@
 # inset and its logical forms, and pseudo-classes and -elements browsers know that never match here (:host,
 # :focus-visible, ::backdrop, ::placeholder...) no longer making a whole rule invalid. Container queries
 # (patches/libcss-webzzzzz4container.patch and webzzzzzzzzzzzzzzzzzzcontainer.patch, with css/cq.c and .h copied
-# into content/handlers/html): container-type, container-name, container, @container and the container units. Fonts:
+# into content/handlers/html): container-type, container-name, container, @container and the container units.
+# Selection on large pages (patches/libcss-webzzzzzzzhas.patch and webzzzzzzzzzzzzzzzzzzzzzzzselect.patch): libcss
+# keeps each :has()'s answer for an element until the document next changes (NetSurf's nscss_changed), tries at
+# most eight earlier siblings for a style to share, and NetSurf counts an element's place among its siblings from
+# the last it counted; libcss lists each :has() of a sheet with what its anchor and its selectors name
+# (css_stylesheet_has_dependencies), from which html/restyle.c works out the elements a change may restyle through
+# it, and tells NetSurf the condition each container is asked, so that css/cq.c restyles what is under a
+# container whose size changed only when a condition asked of it is answered otherwise. Fonts:
 # FreeType (built here again, as toolchains/ports/sjlj-libs builds it but with Brotli 1.1.0's decoder, MIT, for
 # WOFF2), with the DejaVu fonts in /usr/share/fonts/dejavu and the four faces the image lacks (serif and
 # oblique) in the application's Fonts directory. Loaders of chunks (webpack's, Vite's, Next.js's Turbopack)

@@ -81,6 +81,12 @@ void html_keep_inserted(struct html_content *c, struct dom_node *n);
 void html_keep_state(struct html_content *c, struct dom_node *e,
 		bool siblings);
 
+/** What an element's :has() answers may have changed (html/restyle.c): its
+ * own style; with sub, the styles of what is under it too; with siblings,
+ * its following siblings' and what is under them. */
+void html_keep_has(struct html_content *c, struct dom_node *e, bool sub,
+		bool siblings);
+
 /** Nothing selected before now is to be kept. */
 void html_keep_forget_at(struct html_content *c, const char *where,
 		int line);

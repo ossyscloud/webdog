@@ -75,6 +75,26 @@ struct restyle_note {
 				 * its new styles may be given in place */
 };
 
+/* One :has() of the sheets: what its anchor must have, and what its
+ * selectors test (copied from libcss's css_has_dep, names referenced). */
+struct has_occ {
+	uint32_t flags;		/**< CSS_HAS_DEP_*, and HAS_OCC_STATE */
+	lwc_string *anchor;	/**< or NULL: any element */
+	uint8_t anchor_kind;
+	unsigned n;
+	uint8_t *kinds;
+	lwc_string **names;
+};
+/** a state (:hover, :focus...) is tested in it (html/webstate.c says when
+ * one changes) */
+#define HAS_OCC_STATE 0x100u
+/** :has()s followed one by one, at most; past them, the whole tree */
+#define HAS_OCC_MOST 64
+/** elements noted as anchors for one change, at most (and elements looked
+ * at among earlier siblings); past them, the whole tree */
+#define HAS_ANCHORS_MOST 16
+#define HAS_SIBLINGS_MOST 2000
+
 struct html_restyle {
 	bool whole;		/**< only the whole tree's building shows it */
 	unsigned n;
@@ -90,11 +110,11 @@ struct html_restyle {
 	lwc_string **deps_names;
 	uint8_t *deps_kinds;
 	unsigned deps_n, deps_cap;
-	/** the attribute names :has()'s selectors test, as DOM strings (the
-	 * first few; has_attrs_more if there are more) */
-	dom_string *has_attrs[16];
-	unsigned n_has_attrs;
-	bool has_attrs_more;
+	/** each :has() of the sheets (css_stylesheet_has_dependencies), for
+	 * finding the elements a change may restyle through it */
+	struct has_occ *occ;
+	unsigned n_occ, occ_cap;
+	bool occ_failed;
 	/** what the last part took (ms) */
 	unsigned took;
 	/** parts built again, restyled in place (state), and wholes asked
@@ -106,16 +126,34 @@ static bool in_document(dom_node *n);
 static bool note_add(html_content *c, struct html_restyle *r, dom_node *node,
 		bool own, bool siblings, bool state);
 
+/* What a change at an element is, for :has(). */
+enum has_change {
+	HAS_ATTR,	/**< an attribute of it (the event says which) */
+	HAS_CHILDREN,	/**< its children, or their text */
+	HAS_SUBTREE,	/**< it, and what is under it, put in or taken out */
+	HAS_STATE	/**< a state of it */
+};
+static bool has_narrow(html_content *c, struct html_restyle *r, dom_node *e,
+		enum has_change how, struct dom_event *evt);
+static dom_node *parent_element(dom_node *n);
+
 /* ---- the style sheets' sibling dependencies ------------------------------ */
 
 static void deps_clear(struct html_restyle *r)
 {
 	for (unsigned i = 0; i < r->deps_n; i++)
 		lwc_string_unref(r->deps_names[i]);
-	for (unsigned i = 0; i < r->n_has_attrs; i++)
-		dom_string_unref(r->has_attrs[i]);
-	r->n_has_attrs = 0;
-	r->has_attrs_more = false;
+	for (unsigned i = 0; i < r->n_occ; i++) {
+		struct has_occ *o = &r->occ[i];
+		if (o->anchor != NULL)
+			lwc_string_unref(o->anchor);
+		for (unsigned j = 0; j < o->n; j++)
+			lwc_string_unref(o->names[j]);
+		free(o->names);
+		free(o->kinds);
+	}
+	r->n_occ = 0;
+	r->occ_failed = false;
 	r->deps_n = 0;
 	r->deps_flags = 0;
 	r->deps_valid = false;
@@ -184,16 +222,96 @@ static void deps_name(void *pw, css_sibling_dep_kind kind, lwc_string *name)
 	r->deps_names[r->deps_n] = lwc_string_ref(name);
 	r->deps_kinds[r->deps_n] = kind;
 	r->deps_n++;
-	if (kind == CSS_SIBLING_DEP_HAS_ATTRIBUTE) {
-		dom_string *ds = NULL;
-		if (r->n_has_attrs < sizeof r->has_attrs / sizeof r->has_attrs[0] &&
-				dom_string_create_interned((const uint8_t *)
-				lwc_string_data(name), lwc_string_length(name),
-				&ds) == DOM_NO_ERR)
-			r->has_attrs[r->n_has_attrs++] = ds;
-		else
-			r->has_attrs_more = true;
+}
+
+/* One :has() of a sheet (css_stylesheet_has_dependencies), copied. Its
+ * pseudo-classes by what NetSurf matches them by, as deps_name has them:
+ * the states, which html/webstate.c tells of; :link and :visited by href;
+ * those that never match, or change only as the whole tree is built
+ * again, by nothing; any other, by any change. */
+static void occ_add(void *pw, const css_has_dep *dep)
+{
+	static const char *const states[] = { "hover", "active", "focus",
+		"target", "checked", "focus-within", "focus-visible",
+		"placeholder-shown", "indeterminate", "modal", "popover-open",
+		"enabled", "disabled", "required", "optional", "read-only",
+		"read-write", "open", NULL };
+	static const char *const never[] = { "lang", "left", "right", "first",
+		"defined", NULL };
+	struct html_restyle *r = pw;
+	struct has_occ *o;
+	if (r->occ_failed)
+		return;
+	if (r->n_occ == HAS_OCC_MOST) {
+		r->occ_failed = true;
+		return;
 	}
+	if (r->n_occ == r->occ_cap) {
+		unsigned cap = r->occ_cap == 0 ? 8 : r->occ_cap * 2;
+		struct has_occ *g = realloc(r->occ, cap * sizeof *g);
+		if (g == NULL) {
+			r->occ_failed = true;
+			return;
+		}
+		r->occ = g;
+		r->occ_cap = cap;
+	}
+	o = &r->occ[r->n_occ];
+	memset(o, 0, sizeof *o);
+	o->flags = dep->flags;
+	o->anchor = dep->anchor != NULL ? lwc_string_ref(dep->anchor) : NULL;
+	o->anchor_kind = (uint8_t) dep->anchor_kind;
+	if (dep->n > 0) {
+		o->kinds = malloc(dep->n);
+		o->names = malloc(dep->n * sizeof *o->names);
+		if (o->kinds == NULL || o->names == NULL) {
+			free(o->kinds);
+			free(o->names);
+			if (o->anchor != NULL)
+				lwc_string_unref(o->anchor);
+			r->occ_failed = true;
+			return;
+		}
+	}
+	for (uint32_t i = 0; i < dep->n; i++) {
+		lwc_string *name = dep->names[i];
+		uint8_t kind = dep->kinds[i];
+		if (kind == CSS_SIBLING_DEP_HAS_PSEUDO) {
+			const char *t = lwc_string_data(name);
+			size_t len = lwc_string_length(name);
+			int k;
+			bool known = false;
+			for (k = 0; states[k] != NULL; k++)
+				if (strlen(states[k]) == len &&
+						strncasecmp(states[k], t, len) == 0) {
+					o->flags |= HAS_OCC_STATE;
+					known = true;
+				}
+			for (k = 0; never[k] != NULL; k++)
+				if (strlen(never[k]) == len &&
+						strncasecmp(never[k], t, len) == 0)
+					known = true;
+			if (known)
+				continue;
+			if ((len == 4 && strncasecmp(t, "link", 4) == 0) ||
+					(len == 7 && strncasecmp(t, "visited",
+							7) == 0)) {
+				if (lwc_intern_string("href", 4, &name) !=
+						lwc_error_ok) {
+					o->flags |= CSS_HAS_DEP_ANY;
+					continue;
+				}
+				o->kinds[o->n] = CSS_SIBLING_DEP_HAS_ATTRIBUTE;
+				o->names[o->n++] = name;
+				continue;
+			}
+			o->flags |= CSS_HAS_DEP_ANY;
+			continue;
+		}
+		o->kinds[o->n] = kind;
+		o->names[o->n++] = lwc_string_ref(name);
+	}
+	r->n_occ++;
 }
 
 /* The dependencies of the document's sheets (worked out again when its
@@ -216,6 +334,15 @@ static bool deps_of(html_content *c, struct html_restyle *r)
 				CSS_OK && sheet != NULL)
 			css_stylesheet_sibling_dependencies(sheet,
 					&r->deps_flags, deps_name, r);
+	}
+	if (r->deps_flags & CSS_SIBLING_DEP_HAS) {
+		for (uint32_t i = 0; i < count; i++) {
+			const css_stylesheet *sheet = NULL;
+			if (css_select_ctx_get_sheet(c->select_ctx, i, &sheet) ==
+					CSS_OK && sheet != NULL)
+				css_stylesheet_has_dependencies(sheet, occ_add,
+						r);
+		}
 	}
 	r->deps_ctx = c->select_ctx;
 	r->deps_sheets = count;
@@ -431,7 +558,9 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 	 * elements put in or taken out) */
 	if ((r->deps_flags & CSS_SIBLING_DEP_HAS) &&
 			(evt != NULL ? attr_matters(r, evt, true) :
-			(r->deps_flags & CSS_SIBLING_DEP_HAS_STRUCTURE) != 0)) {
+			(r->deps_flags & CSS_SIBLING_DEP_HAS_STRUCTURE) != 0) &&
+			!has_narrow(c, r, node, evt != NULL ? HAS_ATTR :
+					HAS_CHILDREN, evt)) {
 		{ html_relayout_why(":has()"); html_keep_forget(c); html_restyle_whole(c); }
 		return false;
 	}
@@ -484,7 +613,9 @@ void html_restyle_state(html_content *c, dom_node *node, bool siblings,
 	html_keep_state(c, node, siblings);
 	/* (:has() with the state in it: what it matches, any element's
 	 * style, may change; and a shadow tree's elements) */
-	if (has || (shadow_trees_exist && shadow_in_tree(node))) {
+	if ((shadow_trees_exist && shadow_in_tree(node)) || (has &&
+			(r->whole || !deps_of(c, r) ||
+			!has_narrow(c, r, node, HAS_STATE, NULL)))) {
 		r->wholes++;
 		html_dom_changed(c);
 		return;
@@ -504,53 +635,86 @@ void html_restyle_state(html_content *c, dom_node *node, bool siblings,
 		html_dom_changed_at(c, NULL, NULL);
 }
 
-/* Whether an element has a name, class, id or attribute :has()'s
- * selectors test. */
-static bool element_matters_to_has(struct html_restyle *r, dom_node *e)
+/* ---- :has(): the elements a change may restyle ------------------------------ */
+
+/* Whether a :has() tests a name of a kind. */
+static bool occ_has(const struct has_occ *o, uint8_t kind, const char *s,
+		size_t len)
+{
+	if (len == 0)
+		return false;
+	for (unsigned i = 0; i < o->n; i++)
+		if (o->kinds[i] == kind &&
+				lwc_string_length(o->names[i]) == len &&
+				strncasecmp(lwc_string_data(o->names[i]), s,
+						len) == 0)
+			return true;
+	return false;
+}
+
+/* Whether a class in a but not in b is one a :has() tests. */
+static bool occ_classes(const struct has_occ *o, const char *a, size_t al,
+		const char *b, size_t bl)
+{
+	size_t i = 0;
+	while (i < al) {
+		size_t j;
+		while (i < al && (a[i] == ' ' || a[i] == '\t' || a[i] == '\n' ||
+				a[i] == '\r' || a[i] == '\f'))
+			i++;
+		j = i;
+		while (j < al && a[j] != ' ' && a[j] != '\t' && a[j] != '\n' &&
+				a[j] != '\r' && a[j] != '\f')
+			j++;
+		if (j > i && !word_in(a + i, j - i, b, bl) &&
+				occ_has(o, CSS_SIBLING_DEP_HAS_CLASS, a + i,
+						j - i))
+			return true;
+		i = j;
+	}
+	return false;
+}
+
+/* Whether an element has a name, class, id or attribute a :has() tests (or
+ * it tests what elements there are). */
+static bool occ_element(const struct has_occ *o, dom_node *e)
 {
 	dom_string *s = NULL;
 	lwc_string **classes = NULL;
 	uint32_t nclasses = 0;
-	bool matters = false;
+	bool matters = (o->flags & CSS_HAS_DEP_STRUCTURE) != 0;
 
-	if (dom_node_get_node_name(e, &s) == DOM_NO_ERR && s != NULL) {
-		matters = deps_has(r, CSS_SIBLING_DEP_HAS_ELEMENT,
+	if (!matters && dom_node_get_node_name(e, &s) == DOM_NO_ERR &&
+			s != NULL) {
+		matters = occ_has(o, CSS_SIBLING_DEP_HAS_ELEMENT,
 				dom_string_data(s), dom_string_byte_length(s));
 		dom_string_unref(s);
 	}
 	if (!matters && dom_element_get_classes((dom_element *) e, &classes,
 			&nclasses) == DOM_NO_ERR) {
 		for (uint32_t i = 0; i < nclasses; i++) {
-			if (!matters && deps_has(r, CSS_SIBLING_DEP_HAS_CLASS,
+			if (!matters && occ_has(o, CSS_SIBLING_DEP_HAS_CLASS,
 					lwc_string_data(classes[i]),
 					lwc_string_length(classes[i])))
 				matters = true;
 			lwc_string_unref(classes[i]);
 		}
-		/* (the array is the element's own) */
 	}
 	s = NULL;
 	if (!matters && dom_element_get_attribute(e, corestring_dom_id, &s) ==
 			DOM_NO_ERR && s != NULL) {
-		matters = deps_has(r, CSS_SIBLING_DEP_HAS_ID,
+		matters = occ_has(o, CSS_SIBLING_DEP_HAS_ID,
 				dom_string_data(s), dom_string_byte_length(s));
 		dom_string_unref(s);
 	}
-	for (unsigned i = 0; !matters && i < r->n_has_attrs; i++) {
-		bool has = false;
-		if (dom_element_has_attribute((dom_element *) e,
-				r->has_attrs[i], &has) == DOM_NO_ERR && has)
-			matters = true;
-	}
-	for (unsigned i = 0; !matters && r->has_attrs_more && i < r->deps_n;
-			i++) {
+	for (unsigned i = 0; !matters && i < o->n; i++) {
 		dom_string *an = NULL;
 		bool has = false;
-		if (r->deps_kinds[i] != CSS_SIBLING_DEP_HAS_ATTRIBUTE)
+		if (o->kinds[i] != CSS_SIBLING_DEP_HAS_ATTRIBUTE)
 			continue;
 		if (dom_string_create_interned((const uint8_t *)
-				lwc_string_data(r->deps_names[i]),
-				lwc_string_length(r->deps_names[i]), &an) ==
+				lwc_string_data(o->names[i]),
+				lwc_string_length(o->names[i]), &an) ==
 				DOM_NO_ERR) {
 			if (dom_element_has_attribute((dom_element *) e, an,
 					&has) == DOM_NO_ERR && has)
@@ -561,11 +725,244 @@ static bool element_matters_to_has(struct html_restyle *r, dom_node *e)
 	return matters;
 }
 
+/* Whether an element may be a :has()'s anchor (has what its compound
+ * names). */
+static bool occ_anchor_fits(const struct has_occ *o, dom_node *e)
+{
+	bool fits = false;
+	if (o->anchor == NULL)
+		return true;
+	if (o->anchor_kind == CSS_SIBLING_DEP_HAS_CLASS) {
+		if (dom_element_has_class(e, o->anchor, &fits) != DOM_NO_ERR)
+			return true;
+	} else if (o->anchor_kind == CSS_SIBLING_DEP_HAS_ID) {
+		dom_string *id = NULL;
+		if (dom_element_get_attribute(e, corestring_dom_id, &id) !=
+				DOM_NO_ERR)
+			return true;
+		if (id != NULL) {
+			fits = dom_string_lwc_isequal(id, o->anchor);
+			dom_string_unref(id);
+		}
+	} else {
+		dom_string *name = NULL;
+		if (dom_node_get_node_name(e, &name) != DOM_NO_ERR ||
+				name == NULL)
+			return true;
+		fits = dom_string_caseless_lwc_isequal(name, o->anchor);
+		dom_string_unref(name);
+	}
+	return fits;
+}
+
+/* Notes an element as the anchor of those :has()s in matters (with
+ * previous, only those whose anchors are earlier siblings) that it may be
+ * the anchor of. False if there are too many. */
+static bool has_note_anchor(html_content *c, struct html_restyle *r,
+		dom_node *a, const bool *matters, bool previous,
+		enum has_change how, unsigned *noted)
+{
+	bool hit = false, sub = false, sib = false;
+	for (unsigned i = 0; i < r->n_occ; i++) {
+		const struct has_occ *o = &r->occ[i];
+		if (!matters[i] || (previous &&
+				!(o->flags & CSS_HAS_DEP_PREVIOUS)) ||
+				!occ_anchor_fits(o, a))
+			continue;
+		hit = true;
+		sub |= (o->flags & CSS_HAS_DEP_SUBTREE) != 0;
+		sib |= (o->flags & CSS_HAS_DEP_SIBLINGS) != 0;
+	}
+	if (!hit)
+		return true;
+	if (++*noted > HAS_ANCHORS_MOST)
+		return false;
+	/* (its style, and with sub what is under it, are not kept; built
+	 * again in its part, or with sib its parent's) */
+	html_keep_has(c, a, sub, sib);
+	if (!note_add(c, r, a, true, sib, how == HAS_STATE) || r->whole)
+		return false;
+	html_relayout_changed(c, a, NULL, ":has() anchor");
+	return true;
+}
+
+/* Notes the elements whose style a change at e may change through :has():
+ * the anchors (by what their compounds name) of the :has()s the change may
+ * answer otherwise: e's ancestors (and e itself, for its children), and for
+ * those whose selectors begin with "+" or "~" the earlier siblings of e and
+ * of its ancestors. False if that cannot be told (too many, or a :has() of
+ * no known place): the whole tree is then built again. */
+static bool has_narrow(html_content *c, struct html_restyle *r, dom_node *e,
+		enum has_change how, struct dom_event *evt)
+{
+	bool matters[HAS_OCC_MOST];
+	bool any = false, previous = false;
+	unsigned noted = 0, steps = 0;
+	dom_node *a;
+
+	if (r->occ_failed || r->n_occ == 0)
+		return false;
+	for (unsigned i = 0; i < r->n_occ; i++)
+		matters[i] = false;
+
+	/* Which :has()s the change may answer otherwise. */
+	if (how == HAS_ATTR) {
+		dom_string *name = NULL, *prev = NULL, *now = NULL;
+		const char *p = "", *v = "";
+		size_t pl = 0, vl = 0;
+		if (evt == NULL || dom_mutation_event_get_attr_name(
+				(dom_mutation_event *) evt, &name) !=
+				DOM_NO_ERR || name == NULL)
+			return false;
+		dom_mutation_event_get_prev_value((dom_mutation_event *) evt,
+				&prev);
+		dom_mutation_event_get_new_value((dom_mutation_event *) evt,
+				&now);
+		if (prev != NULL) {
+			p = dom_string_data(prev);
+			pl = dom_string_byte_length(prev);
+		}
+		if (now != NULL) {
+			v = dom_string_data(now);
+			vl = dom_string_byte_length(now);
+		}
+		for (unsigned i = 0; i < r->n_occ; i++) {
+			const struct has_occ *o = &r->occ[i];
+			matters[i] = (o->flags & CSS_HAS_DEP_ANY) ||
+				occ_has(o, CSS_SIBLING_DEP_HAS_ATTRIBUTE,
+					dom_string_data(name),
+					dom_string_byte_length(name));
+			if (!matters[i] && dom_string_caseless_isequal(name,
+					corestring_dom_class))
+				matters[i] = occ_classes(o, p, pl, v, vl) ||
+						occ_classes(o, v, vl, p, pl);
+			else if (!matters[i] && dom_string_caseless_isequal(
+					name, corestring_dom_id))
+				matters[i] = occ_has(o, CSS_SIBLING_DEP_HAS_ID,
+						p, pl) || occ_has(o,
+						CSS_SIBLING_DEP_HAS_ID, v, vl);
+		}
+		dom_string_unref(name);
+		if (prev != NULL)
+			dom_string_unref(prev);
+		if (now != NULL)
+			dom_string_unref(now);
+	} else if (how == HAS_CHILDREN || how == HAS_STATE) {
+		uint32_t want = how == HAS_CHILDREN ? CSS_HAS_DEP_STRUCTURE :
+				HAS_OCC_STATE;
+		for (unsigned i = 0; i < r->n_occ; i++)
+			matters[i] = (r->occ[i].flags & want) != 0;
+	} else {
+		/* (each element under it, and it, until every :has()
+		 * matters) */
+		dom_node *n = dom_node_ref(e);
+		unsigned left = r->n_occ;
+		dom_node_type type;
+		while (n != NULL && left > 0) {
+			dom_node *next = NULL;
+			if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+					type == DOM_ELEMENT_NODE) {
+				for (unsigned i = 0; i < r->n_occ; i++)
+					if (!matters[i] &&
+						occ_element(&r->occ[i], n)) {
+						matters[i] = true;
+						left--;
+					}
+				if (dom_node_get_first_child(n, &next) ==
+						DOM_NO_ERR && next != NULL) {
+					dom_node_unref(n);
+					n = next;
+					continue;
+				}
+			}
+			while (n != NULL) {
+				if (n == e) {
+					dom_node_unref(n);
+					n = NULL;
+					break;
+				}
+				next = NULL;
+				if (dom_node_get_next_sibling(n, &next) ==
+						DOM_NO_ERR && next != NULL) {
+					dom_node_unref(n);
+					n = next;
+					break;
+				}
+				next = NULL;
+				dom_node_get_parent_node(n, &next);
+				dom_node_unref(n);
+				n = next;
+			}
+		}
+		if (n != NULL)
+			dom_node_unref(n);
+	}
+	for (unsigned i = 0; i < r->n_occ; i++) {
+		if (!matters[i])
+			continue;
+		any = true;
+		if (r->occ[i].flags & CSS_HAS_DEP_PREVIOUS)
+			previous = true;
+	}
+	if (!any)
+		return true;
+	/* (a :has() that looks at later siblings, and a change of what
+	 * children an element has: any of them may be its anchor) */
+	if (previous && how == HAS_CHILDREN)
+		return false;
+
+	/* The ancestors (and e, for its children). */
+	a = how == HAS_CHILDREN ? dom_node_ref(e) : parent_element(e);
+	while (a != NULL) {
+		dom_node *up;
+		if (!has_note_anchor(c, r, a, matters, false, how, &noted)) {
+			dom_node_unref(a);
+			return false;
+		}
+		up = parent_element(a);
+		dom_node_unref(a);
+		a = up;
+	}
+	if (!previous)
+		return true;
+
+	/* The earlier siblings of e and of its ancestors. */
+	a = dom_node_ref(e);
+	while (a != NULL) {
+		dom_node *s = dom_node_ref(a), *up;
+		while (s != NULL) {
+			dom_node *prev = NULL;
+			dom_node_type type;
+			dom_node_get_previous_sibling(s, &prev);
+			dom_node_unref(s);
+			s = prev;
+			if (s == NULL)
+				break;
+			if (++steps > HAS_SIBLINGS_MOST) {
+				dom_node_unref(s);
+				dom_node_unref(a);
+				return false;
+			}
+			if (dom_node_get_node_type(s, &type) == DOM_NO_ERR &&
+					type == DOM_ELEMENT_NODE &&
+					!has_note_anchor(c, r, s, matters, true,
+						how, &noted)) {
+				dom_node_unref(s);
+				dom_node_unref(a);
+				return false;
+			}
+		}
+		up = parent_element(a);
+		dom_node_unref(a);
+		a = up;
+	}
+	return true;
+}
+
 /* exported interface documented in html/restyle.h */
 void html_restyle_subtree(html_content *c, dom_node *top)
 {
 	struct html_restyle *r = restyle_of(c);
-	dom_node *n;
 	dom_node_type type;
 
 	if (c->had_initial_layout == false)
@@ -576,42 +973,12 @@ void html_restyle_subtree(html_content *c, dom_node *top)
 	if (dom_node_get_node_type(top, &type) != DOM_NO_ERR ||
 			type != DOM_ELEMENT_NODE || !in_document(top))
 		return;
-	/* (each element under it, and it) */
-	n = dom_node_ref(top);
-	while (n != NULL) {
-		dom_node *next = NULL;
-		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
-				type == DOM_ELEMENT_NODE) {
-			if (element_matters_to_has(r, n)) {
-				dom_node_unref(n);
-				{ html_relayout_why(":has() subtree"); html_keep_forget(c); html_restyle_whole(c); }
-				return;
-			}
-			if (dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
-					next != NULL) {
-				dom_node_unref(n);
-				n = next;
-				continue;
-			}
-		}
-		while (n != NULL) {
-			if (n == top) {
-				dom_node_unref(n);
-				n = NULL;
-				break;
-			}
-			next = NULL;
-			if (dom_node_get_next_sibling(n, &next) == DOM_NO_ERR &&
-					next != NULL) {
-				dom_node_unref(n);
-				n = next;
-				break;
-			}
-			next = NULL;
-			dom_node_get_parent_node(n, &next);
-			dom_node_unref(n);
-			n = next;
-		}
+	/* (the elements :has() may answer otherwise for, noted; else the
+	 * whole tree) */
+	if (!has_narrow(c, r, top, HAS_SUBTREE, NULL)) {
+		html_relayout_why(":has() subtree");
+		html_keep_forget(c);
+		html_restyle_whole(c);
 	}
 }
 
@@ -660,6 +1027,7 @@ void html_restyle_destroy(html_content *c)
 	deps_clear(r);
 	free(r->deps_names);
 	free(r->deps_kinds);
+	free(r->occ);
 	free(r);
 	c->restyle = NULL;
 }

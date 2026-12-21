@@ -21,6 +21,9 @@ body { margin: 0; font: 12px sans-serif; }
 input:checked + .lab { color: rgb(0, 150, 150); }
 .lab { color: rgb(1, 2, 3); }
 #vr .vin { width: var(--w, 5px); height: 2px; }
+.hs { width: 10px; height: 2px; } .hs:has(.hot) { width: 30px; }
+.cq { container-type: inline-size; } .cq-in { height: 2px; }
+@container (min-width: 300px) { .cq-in { width: 111px; } } @container (width < 300px) { .cq-in { width: 112px; } }
 </style></head>
 <body>
 <!-- Changes made after load while the whole box tree is built again (more changes than are noted one by one):
@@ -38,6 +41,8 @@ input:checked + .lab { color: rgb(0, 150, 150); }
 <div><input type="checkbox" id="cb"><span class="lab" id="lab">label</span></div>
 <div id="vr"><div><div class="vin" id="vin"></div></div></div>
 <div id="st" style="width: 30px; height: 3px"></div>
+<div class="hs" id="hs"><div><span id="hin"></span></div></div>
+<div style="display: inline-block"><div id="cq-grow" style="width: 400px; height: 1px"></div><div class="cq"><div class="cq-in" id="cq-in"></div></div></div>
 <script>
 function $(id) { return document.getElementById(id); }
 for (var i = 0; i < 40; i++) $("pad").appendChild(document.createElement("div"));
@@ -107,6 +112,27 @@ window.addEventListener("load", function () { setTimeout(function () {
     many(); $("st").style.width = "70px";
     return $("st").offsetWidth === 70 || $("st").offsetWidth;
   });
+  // (a :has() answered otherwise: its subject is selected again, not the 200 paragraphs beside it)
+  T("keep.has-narrow", function () {
+    document.body.offsetHeight;
+    var s0 = __ossysKeptCounts()[1];
+    $("hin").className = "hot";
+    var w = $("hs").offsetWidth, s1 = __ossysKeptCounts()[1];
+    return (w === 30 && s1 - s0 < 20) || w + " after " + (s1 - s0) + " selected";
+  });
+  // (a container's size changed by what is beside it: on the same side of every condition asked, nothing under it
+  // is styled again; across one, what is under it is)
+  function built() { var r = __ossysRestyleCounts(); return r[0] + r[1] + r[2]; }
+  var b0 = built();
+  $("cq-grow").style.width = "420px"; $("cq-in").offsetWidth;
+  setTimeout(function () {
+    var w0 = $("cq-in").offsetWidth, b1 = built();
+    $("cq-grow").style.width = "200px"; $("cq-in").offsetWidth;
+    setTimeout(function () {
+      var w1 = $("cq-in").offsetWidth, b2 = built();
+      R("keep.container-crossed", w0 === 111 && w1 === 112 && b1 - b0 < b2 - b1, [w0, w1, b1 - b0, b2 - b1].join(","));
+    }, 300);
+  }, 300);
   // (a style sheet added: nothing is kept, and the new rule applies to what was kept before)
   var s = document.createElement("style"); s.textContent = ".big p { height: 3px; }";
   document.head.appendChild(s);

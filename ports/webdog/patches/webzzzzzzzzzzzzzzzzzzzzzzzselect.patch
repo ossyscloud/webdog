@@ -1,0 +1,203 @@
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -116,8 +116,8 @@
+ static css_error node_first_child(void *pw, void *node, void **child);
+ static css_error node_next_sibling(void *pw, void *node, void **sibling);
+ static css_error node_container(void *pw, void *node, bool self,
+-		lwc_string *name, uint8_t type, css_fixed *width,
+-		css_fixed *height, bool *found);
++		lwc_string *name, uint8_t type, const void *cond,
++		css_fixed *width, css_fixed *height, bool *found);
+ 
+ static css_select_handler selection_handler = {
+ 	CSS_SELECT_HANDLER_VERSION_1,
+@@ -167,11 +167,12 @@
+ 
+ /* (OSSys) A node's query container, for @container (html/cq.c). */
+ static css_error node_container(void *pw, void *node, bool self,
+-		lwc_string *name, uint8_t type, css_fixed *width,
+-		css_fixed *height, bool *found)
++		lwc_string *name, uint8_t type, const void *cond,
++		css_fixed *width, css_fixed *height, bool *found)
+ {
+ 	(void) pw;
+-	*found = html_cq_container(node, self, name, type, width, height);
++	*found = html_cq_container(node, self, name, type, cond, width,
++			height);
+ 	return CSS_OK;
+ }
+ 
+@@ -337,6 +338,16 @@
+  * \return Pointer to selection results (containing computed styles),
+  *         or NULL on failure
+  */
++/* (OSSys) The document's state as selection sees it: changed by
++ * nscss_changed whenever anything a selector may test could have changed. */
++static uint32_t nscss_generation = 1;
++
++/* exported interface documented in css/select.h */
++void nscss_changed(void)
++{
++	nscss_generation++;
++}
++
+ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 		const css_media *media,
+ 		const css_unit_ctx *unit_len_ctx,
+@@ -354,7 +365,9 @@
+ 	const css_unit_ctx *pseudo_ctx = own_ctx;
+ 	bool pseudos = false;
+ 
+-	/* Select style for node */
++	/* Select style for node (what libcss kept of :has()'s answers, if
++	 * nothing changed since: OSSys) */
++	css_select_ctx_set_generation(ctx->ctx, nscss_generation);
+ 	error = css_select_style(ctx->ctx, n, own_ctx, media, inline_style,
+ 			&selection_handler, ctx, &styles);
+ 
+@@ -1465,6 +1478,57 @@
+  *
+  * \post \a count will contain the number of siblings
+  */
++/* (OSSys) The last count of each kind (same name or not, before or after),
++ * while nothing changed (nscss_changed): an element's siblings are selected
++ * in order, and the count of the one before it gives its own, where each
++ * element of a long list counted all the others before. The node is not
++ * referenced: the count is not used once anything changed. */
++static struct {
++	void *node;
++	int32_t count;
++	uint32_t generation;
++} count_memo[4];
++
++/* (OSSys) A count from the last one, if that was of an element a few
++ * before this one; false if not. */
++static bool node_count_siblings_memo(dom_node *n, bool same_name, bool after,
++		dom_string *name, int32_t *count)
++{
++	const unsigned k = (same_name ? 2 : 0) + (after ? 1 : 0);
++	dom_node *node = dom_node_ref(n), *prev;
++	int32_t between = 0;
++	int steps = 0;
++
++	if (count_memo[k].generation != nscss_generation ||
++			count_memo[k].node == NULL) {
++		dom_node_unref(node);
++		return false;
++	}
++	while (steps < 16) {
++		if (dom_node_get_previous_sibling(node, &prev) != DOM_NO_ERR ||
++				prev == NULL)
++			break;
++		dom_node_unref(node);
++		node = prev;
++		if (node == count_memo[k].node) {
++			/* (the one counted last: for the same name, one of
++			 * this name) */
++			int32_t m = node_count_siblings_check(node, same_name,
++					name);
++			dom_node_unref(node);
++			if (same_name && m == 0)
++				return false;
++			*count = after ? count_memo[k].count - between - 1 :
++					count_memo[k].count + m + between;
++			return *count >= 0;
++		}
++		between += node_count_siblings_check(node, same_name, name);
++		steps++;
++	}
++	dom_node_unref(node);
++	return false;
++}
++
+ css_error node_count_siblings(void *pw, void *n, bool same_name,
+ 		bool after, int32_t *count)
+ {
+@@ -1480,6 +1544,15 @@
+ 		}
+ 	}
+ 
++	if (node_count_siblings_memo(n, same_name, after, node_name,
++			count)) {
++		if (node_name != NULL)
++			dom_string_unref(node_name);
++		count_memo[(same_name ? 2 : 0) + (after ? 1 : 0)].node = n;
++		count_memo[(same_name ? 2 : 0) + (after ? 1 : 0)].count = *count;
++		return CSS_OK;
++	}
++
+ 	if (after) {
+ 		dom_node *node = dom_node_ref(n);
+ 		dom_node *next;
+@@ -1516,6 +1589,12 @@
+ 	}
+ 
+ 	*count = cnt;
++	{
++		const unsigned k = (same_name ? 2 : 0) + (after ? 1 : 0);
++		count_memo[k].node = n;
++		count_memo[k].count = cnt;
++		count_memo[k].generation = nscss_generation;
++	}
+ 	return CSS_OK;
+ }
+ 
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -76,4 +76,12 @@
+  */
+ void nscss_forget_node_data_one(struct dom_node *n);
+ 
++/**
++ * (OSSys) Says that something a selector may test could have changed (an
++ * element put in, taken out or changed, a state of one): what libcss keeps
++ * of :has()'s answers, and what node_count_siblings keeps of its counts, are
++ * not used again.
++ */
++void nscss_changed(void);
++
+ #endif
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1563,6 +1563,8 @@
+ 
+ 	/* (OSSys: what shadow trees work out for a box tree is kept for it.) */
+ 	shadow_build++;
++	/* (OSSys: nothing selection kept from before is used for it) */
++	nscss_changed();
+ 
+ 	ctx->content = c;
+ 	ctx->n = dom_node_ref(n);
+@@ -1584,6 +1586,8 @@
+ 
+ 	if (c->layout == NULL || c->bctx == NULL || part_root != NULL)
+ 		return false;
++	/* (OSSys: nothing selection kept from before is used for it) */
++	nscss_changed();
+ 	ctx.content = c;
+ 	ctx.n = dom_node_ref(n);
+ 	ctx.root_box = c->layout;
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -46,6 +46,7 @@
+ #include "html/box_construct.h"
+ #include "html/form_internal.h"
+ #include "html/dom_event.h"
++#include "css/select.h"
+ #if defined(NETSURF_USE_QUICKJS)
+ #include "javascript/duktape/ossys_scripts.h"
+ #endif
+@@ -897,6 +898,13 @@
+ 	NSLOG(netsurf, DEEPDEBUG,
+ 	      "phase:%d type:%s", phase, dom_string_data(type));
+ 
++	/* (OSSys: a mutation event, DOMNodeInserted, DOMAttrModified and the
++	 * rest: what selection keeps of :has()'s answers and of counts of
++	 * siblings is not used again) */
++	if (dom_string_byte_length(type) > 3 &&
++			memcmp(dom_string_data(type), "DOM", 3) == 0)
++		nscss_changed();
++
+ 	if (phase == DOM_DEFAULT_ACTION_END) {
+ 		if (dom_string_isequal(type, corestring_dom_DOMNodeInserted)) {
+ 			return dom_default_action_DOMNodeInserted_cb;

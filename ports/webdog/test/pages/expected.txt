@@ -1076,4 +1076,6 @@ keep.moved
 keep.state-sibling
 keep.custom-property
 keep.inline-style
+keep.has-narrow
+keep.container-crossed
 keep.sheet-added

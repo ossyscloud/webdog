@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html><head><title>Selection</title>
+<!-- A large page for measuring style selection (run.ts --busy /select.html --settle 20, with WEBDOG_LAYOUT=times):
+     ?n= cards of 20 elements each (default 500: 10,000 elements and a few more) in sections of 25, under a style
+     sheet of about 330 rules as a site built from utility classes and components has them, with :has() rules
+     (?has=0 leaves them out) and the sections as query containers with @container rules (?cq=0 leaves them out).
+     The page builds its cards and reads offsetHeight at once (the first forced layout), then after load changes
+     one card's class (the badge's "hot", which a :has() rule tests), one section's width across its container
+     query's condition and back, and a class nothing tests, each followed by a read; "SEL <what> <ms>" says what
+     each read took. -->
+<script>
+var q = new URLSearchParams(location.search), N = Number(q.get("n") || 500), HAS = q.get("has") !== "0", CQ = q.get("cq") !== "0";
+var css = [];
+css.push("body { margin: 0; font: 14px sans-serif; color: #202020; }",
+  "main { padding: 8px; }", "h1, h2, h3 { margin: 0 0 4px; }", "a { color: #1050a0; } a:hover { text-decoration: underline; }",
+  "ul { list-style: none; margin: 0; padding: 0; }", "img { display: inline-block; }", "button { font: inherit; }",
+  ".grid { display: block; margin: 4px 0; }", ".card { border: 1px solid #c0c0c0; margin: 4px; padding: 4px; background: #ffffff; }",
+  ".card-head { display: flex; justify-content: space-between; }", ".card .title { font-size: 15px; font-weight: bold; }",
+  ".card .badge { background: #e0e0e0; padding: 0 4px; }", ".card .body p { margin: 2px 0; }", ".card .tags .tag { display: inline-block; margin-right: 4px; }",
+  ".card-foot .btn + .btn { margin-left: 4px; }", ".card-foot img { vertical-align: middle; }", ".meta span { color: #606060; }", ".meta em { font-style: normal; }",
+  ".btn { border: 1px solid #808080; padding: 1px 6px; background: #f0f0f0; }", ".btn-primary { background: #1060c0; color: #ffffff; }",
+  ".btn:focus, .btn:active { outline: 1px solid #000000; }", ".muted { color: #707070; }", ".flex { display: flex; }",
+  "article.wide { border-width: 2px; }", "article[data-state=open] .body { background: #fafafa; }", "[hidden] { display: none; }",
+  ".tag:first-child { font-weight: bold; }", ".tag:nth-child(2n) { color: #305030; }", ".tags li:last-child { color: #503030; }",
+  ".card p a[href^='#'] { text-decoration: none; }", "header nav a { margin-right: 6px; }", "footer.site { border-top: 1px solid #d0d0d0; }",
+  ".c0 .title { color: #800000; } .c1 .title { color: #008000; } .c2 .title { color: #000080; } .c3 .title { color: #808000; }",
+  ".c4 .title { color: #800080; } .c5 .title { color: #008080; } .c6 .title { color: #404040; }",
+  ".card:not(.wide) .meta { font-size: 12px; }", ".body :is(b, strong) { font-weight: 600; }", ".icon:where([width]) { width: 16px; }",
+  ".selected { outline: 2px solid #1060c0; }", ".row:nth-child(2n) { background: #f4f4f4; }", ".x { letter-spacing: 1px; }");
+// (utility classes: spacing, colours, text, borders, as utility frameworks have them; most are not used)
+var sides = { "": ["", ""], "t": ["-top", ""], "b": ["-bottom", ""], "l": ["-left", ""], "r": ["-right", ""] };
+for (var s in sides) for (var k = 0; k <= 6; k++) {
+  css.push(".p" + s + "-" + k + " { padding" + sides[s][0] + ": " + (k * 2) + "px; }", ".m" + s + "-" + k + " { margin" + sides[s][0] + ": " + (k * 2) + "px; }");
+}
+var colours = ["red", "green", "blue", "gray", "teal", "amber", "pink", "indigo"];
+for (var i = 0; i < colours.length; i++) for (var k = 1; k <= 9; k++) {
+  var hex = "#" + ((i * 37 + k * 11) % 16).toString(16) + (k % 10) + ((i * 5) % 10) + "0" + (k % 8) + "0";
+  css.push(".text-" + colours[i] + "-" + k + "00 { color: " + hex + "; }", ".bg-" + colours[i] + "-" + k + "00 { background-color: " + hex + "; }");
+}
+for (var k = 1; k <= 8; k++) css.push(".t-" + ["xs", "sm", "md", "lg", "xl", "2xl", "3xl", "4xl"][k - 1] + " { font-size: " + (10 + k * 2) + "px; }",
+  ".gap-" + k + " { gap: " + k * 2 + "px; }", ".w-" + k + " { width: " + k * 25 + "px; }", ".rounded-" + k + " { border-radius: " + k + "px; }");
+css.push(".hidden { display: none; }", ".block { display: block; }", ".inline { display: inline; }", ".grow { flex-grow: 1; }", ".bold { font-weight: bold; }");
+// (components a site has that this page does not use: rules the hash finds nothing for)
+for (var k = 0; k < 40; k++) css.push(".nav-" + k + " .item > a { color: #303030; }", "#panel-" + k + " .row { padding: 1px; }");
+if (HAS) css.push(
+  ".card:has(.badge.hot) { border-color: #c00000; }",
+  ".card:has(> footer .btn-primary:focus) { background: #f0f8ff; }",
+  "li:has(> a) { text-decoration: underline; }",
+  ".tags:has(.tag.sel) .tag { color: #a0a0a0; }",
+  "body:has(.modal-open) { overflow: hidden; }",
+  ".grid:has(.card.selected) .card { background: #fcfcfc; }",
+  "footer:has(img.icon) { min-height: 18px; }");
+if (CQ) css.push(".grid { container: grid / inline-size; }",
+  "@container grid (max-width: 400px) { .card .meta { display: none; } .card-head { display: block; } }",
+  "@container grid (min-width: 900px) { .card .title { font-size: 17px; } }");
+document.write("<style>" + css.join("\n") + "</style>");
+</script>
+</head>
+<body>
+<header><nav><a href="#">Home</a><a href="#">News</a><a href="#">About</a></nav><h1>Selection</h1></header>
+<main id="main"></main>
+<footer class="site"><p>The end.</p></footer>
+<script>
+var html = "", words = "lorem ipsum dolor sit amet";
+// (?flat=1: as many rows, side by side in one section, striped by :nth-child, as a long table or list has them)
+if (q.get("flat") === "1") {
+  html += "<section class=\"grid\" id=\"g10\">";
+  for (var r = 0; r < N * 10; r++) html += "<div class=\"row card\"><span class=\"badge\">Row " + r + "</span></div>";
+  html += "</section>";
+}
+else for (var g = 0; g < N / 25; g++) {
+  html += "<section class=\"grid\" id=\"g" + g + "\">";
+  for (var c = g * 25; c < (g + 1) * 25 && c < N; c++) {
+    html += "<article class=\"card c" + (c % 7) + (c % 3 ? "" : " wide") + "\" data-state=\"" + (c % 5 ? "closed" : "open") + "\">" +
+      "<header class=\"card-head flex\"><h3 class=\"title t-lg\">Card " + c + "</h3><span class=\"badge p-1\">new</span></header>" +
+      "<div class=\"body p-2\"><p class=\"text muted\">" + words + " <b>" + c + "</b> <a href=\"#c" + c + "\">link</a></p>" +
+      "<ul class=\"tags flex gap-1\"><li class=\"tag\">a</li><li class=\"tag\">b</li><li class=\"tag text-gray-500\">c</li></ul></div>" +
+      "<footer class=\"card-foot\"><button class=\"btn btn-primary\">Go</button><button class=\"btn\">More</button><img class=\"icon\" width=\"16\" height=\"16\" alt=\"\"></footer>" +
+      "<div class=\"meta m-1\"><span class=\"date\">1 Dec</span><span class=\"author\">A. N. Other</span><em class=\"x\">" + c + "</em></div></article>";
+  }
+  html += "</section>";
+}
+var t0 = performance.now();
+document.getElementById("main").innerHTML = html;
+var t1 = performance.now();
+var h = document.body.offsetHeight;
+var t2 = performance.now();
+console.log("SEL elements " + document.getElementsByTagName("*").length + " build " + (t1 - t0).toFixed(1) + " first " + (t2 - t1).toFixed(1) + " height " + h);
+function read(what) {
+  var a = performance.now(), v = document.body.offsetHeight + document.getElementById("g10").offsetHeight;
+  console.log("SEL " + what + " " + (performance.now() - a).toFixed(1) + " " + v);
+}
+var steps = [
+  function () { read("settled"); },
+  function () { read("settled-again"); },
+  function () { document.getElementById("g10").style.width = "600px"; read("cq-wide"); },
+  function () { document.getElementById("g10").style.width = "620px"; read("cq-uncrossed"); },
+  function () { document.getElementById("g10").style.width = ""; read("cq-unset"); },
+  function () { document.querySelectorAll(".badge")[N >> 1].classList.add("hot"); read("has-class"); },
+  function () { document.querySelectorAll(".badge")[N >> 1].classList.remove("hot"); read("has-class-back"); },
+  function () { document.getElementById("g10").style.width = "380px"; read("cq-narrow"); },
+  function () { document.getElementById("g10").style.width = ""; read("cq-back"); },
+  function () { document.querySelectorAll(".card")[N >> 1].classList.add("untested"); read("plain-class"); },
+  function () { document.querySelectorAll(".card")[N >> 1].classList.remove("untested"); read("plain-class-back"); },
+  function () { var k = __ossysKeptCounts && __ossysKeptCounts(); console.log("SEL done " + (k ? k.join(" ") : "")); }
+];
+window.addEventListener("load", function () {
+  var i = 0;
+  (function next() { steps[i++](); if (i < steps.length) setTimeout(next, 1500); })();
+});
+</script>
+</body></html>

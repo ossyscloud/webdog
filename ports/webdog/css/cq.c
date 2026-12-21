@@ -42,12 +42,23 @@
  * were styled again, at most) */
 #define CQ_RUNS 3
 
+/* (conditions kept for a container, at most: past them, any change of its
+ * size matters) */
+#define CQ_CONDS 8
+
 struct cq_entry {
 	dom_node *node;		/* a container (a reference) */
 	css_fixed width, height;	/* its content box, CSS pixels */
 	bool known;		/* its size is known */
 	bool asked;		/* selection was given it (or its absence) */
 	uint8_t type;		/* 2 if its height was asked for */
+	/* what it was asked since its insides were last styled: the
+	 * conditions (libcss's), and whether any change of its size matters
+	 * (container units worked out against it, more conditions than are
+	 * kept, its own pseudo-elements) */
+	const void *conds[CQ_CONDS];
+	uint8_t nconds;
+	bool any;
 };
 
 struct html_cq {
@@ -184,14 +195,27 @@ static struct cq_entry *find(html_content *c, dom_node *n,
 	return NULL;
 }
 
-static bool answer(struct cq_entry *q, uint8_t type, css_fixed *width,
-		css_fixed *height)
+static bool answer(struct cq_entry *q, uint8_t type, const void *cond,
+		css_fixed *width, css_fixed *height)
 {
 	if (q == NULL)
 		return false;
 	q->asked = true;
 	if (type > q->type)
 		q->type = type;
+	if (cond == NULL) {
+		q->any = true;
+	} else if (!q->any) {
+		unsigned i;
+		for (i = 0; i < q->nconds && q->conds[i] != cond; i++)
+			;
+		if (i == q->nconds) {
+			if (q->nconds == CQ_CONDS)
+				q->any = true;
+			else
+				q->conds[q->nconds++] = cond;
+		}
+	}
 	if (!q->known)
 		return false;
 	*width = q->width;
@@ -201,14 +225,15 @@ static bool answer(struct cq_entry *q, uint8_t type, css_fixed *width,
 
 /* exported interface documented in html/cq.h */
 bool html_cq_container(dom_node *n, bool self, lwc_string *name,
-		uint8_t type, css_fixed *width, css_fixed *height)
+		uint8_t type, const void *cond, css_fixed *width,
+		css_fixed *height)
 {
 	html_content *c = content_of(n);
 
 	if (c == NULL)
 		return false;
 	return answer(find(c, n, self ? style_of(n) : NULL, name, type), type,
-			width, height);
+			cond, width, height);
 }
 
 /* exported interface documented in html/cq.h */
@@ -227,9 +252,9 @@ const css_unit_ctx *html_cq_unit_ctx(dom_node *n,
 		return unit_ctx;
 	memcpy(space, unit_ctx, sizeof *space);
 	space->cq_units = true;
-	if (!answer(find(c, n, self, NULL, 1), 1, &w, &ignore))
+	if (!answer(find(c, n, self, NULL, 1), 1, NULL, &w, &ignore))
 		w = unit_ctx->viewport_width;
-	if (!answer(find(c, n, self, NULL, 2), 2, &ignore, &h))
+	if (!answer(find(c, n, self, NULL, 2), 2, NULL, &ignore, &h))
 		h = unit_ctx->viewport_height;
 	space->cq_width = w;
 	space->cq_height = h;
@@ -245,8 +270,10 @@ void html_cq_note(dom_node *n, const css_computed_style *style)
 	if (!fits(style, NULL, 1) || (c = content_of(n)) == NULL)
 		return;
 	q = entry_for(c, n);
-	if (q != NULL)
+	if (q != NULL) {
 		q->asked = true;
+		q->any = true;
+	}
 }
 
 /* exported interface documented in html/cq.h */
@@ -282,11 +309,26 @@ void html_cq_laid_out(html_content *c)
 		}
 		differs = known != e->known || (known && (w != e->width ||
 				(e->type > 1 && h != e->height)));
+		/* (a size that answers every condition asked as the last
+		 * did changes no style: what is under it stays as it is) */
+		if (differs && known && e->known && !e->any) {
+			bool crossed = false;
+			for (unsigned j = 0; j < e->nconds && !crossed; j++)
+				crossed = css_container_condition_holds(
+						e->conds[j], e->width,
+						e->height, &c->unit_len_ctx) !=
+					css_container_condition_holds(
+						e->conds[j], w, h,
+						&c->unit_len_ctx);
+			differs = crossed;
+		}
 		e->width = w;
 		e->height = h;
 		e->known = known;
 		if (differs && e->asked && q->runs < CQ_RUNS) {
 			e->asked = false;
+			e->nconds = 0;
+			e->any = false;
 			html_restyle_state(c, e->node, false, false);
 			changed = true;
 		}

@@ -346,6 +346,16 @@ void html_keep_state(html_content *c, dom_node *e, bool siblings)
 }
 
 /* exported interface documented in html/keep.h */
+void html_keep_has(html_content *c, dom_node *e, bool sub, bool siblings)
+{
+	if (siblings) {
+		html_keep_state(c, e, true);
+		return;
+	}
+	mark(c, e, sub);
+}
+
+/* exported interface documented in html/keep.h */
 void html_keep_forget_at(html_content *c, const char *where, int line)
 {
 	struct html_keep *k = keep_of(c);
@@ -409,7 +419,6 @@ static bool media_same(const css_media *a, const css_media *b)
 bool html_keep_begin(html_content *c, bool whole)
 {
 	struct html_keep *k;
-	uint32_t containers;
 	debug_init();
 	k = keep_of(c);
 	if (k == NULL)
@@ -457,11 +466,13 @@ bool html_keep_begin(html_content *c, bool whole)
 		k->root_unit = root_unit;
 		k->have_conditions = true;
 	}
-	containers = css_select_ctx_containers(c->select_ctx);
-	if ((debug & KEEP_NOKEEP) || shadow_trees_exist || containers != 0) {
+	/* (container queries: a container whose size changes so that a
+	 * condition asked of it is answered otherwise has what is under it
+	 * noted, html/cq.c, as a change of state is) */
+	if ((debug & KEEP_NOKEEP) || shadow_trees_exist) {
 		if (debug & KEEP_WHY)
-			fprintf(stderr, "KEEP off: shadow %d containers %d\n",
-					shadow_trees_exist, containers);
+			fprintf(stderr, "KEEP off: shadow %d\n",
+					shadow_trees_exist);
 		forget(k);
 		return false;
 	}

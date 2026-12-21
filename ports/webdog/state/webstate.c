@@ -32,6 +32,7 @@
 #include <libcss/libcss.h>
 
 #include "utils/corestrings.h"
+#include "css/select.h"
 #include "utils/log.h"
 #include "utils/nsurl.h"
 #include "netsurf/content.h"
@@ -369,6 +370,8 @@ static void changed(struct doc *d, dom_node *n, uint32_t states)
 	html_content *c = d->c;
 	struct index *x;
 	uint32_t m;
+	/* (what selection keeps of :has()'s answers is not used again) */
+	nscss_changed();
 	if (n == NULL || c->had_initial_layout == false || c->layout == NULL)
 		return;
 	x = index_for(d, n);

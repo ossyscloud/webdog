@@ -30,8 +30,10 @@
  * does not hold.
  *
  * So after each layout (html_cq_laid_out) every container that was asked
- * about is looked at again: where its size is not what selection was given,
- * what is under it is selected again and laid out (html_restyle_state), up
+ * about is looked at again: where its size is not what selection was given
+ * and a condition asked of it would now be answered otherwise (or container
+ * units were worked out against it, or its own pseudo-elements asked), what
+ * is under it is selected again and laid out (html_restyle_state), up
  * to a few times running, so that a query whose answer changes the
  * container's size cannot go on for ever.
  *
@@ -53,10 +55,14 @@ struct dom_node;
 
 /**
  * The query container of n (see css_select_handler's node_container): its
- * size in CSS pixels, false if there is none or its size is not known.
+ * size in CSS pixels, false if there is none or its size is not known. The
+ * condition asked of it, cond, is kept with it: when its size changes, what
+ * is under it is styled again only if a condition asked would be answered
+ * otherwise (or container units were worked out against it).
  */
 bool html_cq_container(struct dom_node *n, bool self, lwc_string *name,
-		uint8_t type, css_fixed *width, css_fixed *height);
+		uint8_t type, const void *cond, css_fixed *width,
+		css_fixed *height);
 
 /**
  * The context for composing n's style, in space, with the sizes of its query
@@ -75,7 +81,8 @@ const css_unit_ctx *html_cq_unit_ctx(struct dom_node *n,
  */
 void html_cq_note(struct dom_node *n, const css_computed_style *style);
 
-/** After a layout: containers whose size changed have their insides styled again. */
+/** After a layout: containers whose size changed so that a condition asked of
+ * them is answered otherwise have their insides styled again. */
 void html_cq_laid_out(struct html_content *c);
 
 /** The document is going. */
