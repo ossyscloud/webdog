@@ -21,5 +21,5 @@
     "tests/checkpoint.test.ts",
     "tests/webdog.spec.ts"
   ],
-  "tested-with": "bf21b13fe56d442256dc2f8d0f6dfe0a0fbbdd17"
+  "tested-with": "a1dccebd95f986f0542644cdb3c3f7338f278a3b"
 }
