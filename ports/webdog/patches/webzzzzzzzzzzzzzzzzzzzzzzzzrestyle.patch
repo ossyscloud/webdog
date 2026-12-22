@@ -1,0 +1,50 @@
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -247,10 +247,11 @@
+ 
+ 	/**
+ 	 * (OSSys) When its styles were selected (a number of html/keep.c's
+-	 * counter), and whether what is under it may keep theirs.
++	 * counter), and what is under it may do: keep theirs, or select theirs
++	 * again (KEEP_KIDS_*).
+ 	 */
+ 	unsigned keep_seq;
+-	bool keep_kids;
++	uint8_t keep_kids;
+ 
+ 	/**
+ 	 * INLINE_END box corresponding to this INLINE box, or INLINE
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -360,8 +360,9 @@
+ 	/* (OSSys) with the sizes of its query containers, where the sheets
+ 	 * use container units (html/cq.c) */
+ 	css_unit_ctx cq_space, cq_pseudo_space;
++	struct html_cq_use cq_use, cq_pseudo_use = { NULL, NULL, 0 };
+ 	const css_unit_ctx *own_ctx = html_cq_unit_ctx(n, NULL, ctx->ctx,
+-			inline_style, unit_len_ctx, &cq_space);
++			inline_style, unit_len_ctx, &cq_space, &cq_use);
+ 	const css_unit_ctx *pseudo_ctx = own_ctx;
+ 	bool pseudos = false;
+ 
+@@ -418,7 +419,7 @@
+ 				pseudo_ctx = html_cq_unit_ctx(n,
+ 					styles->styles[CSS_PSEUDO_ELEMENT_NONE],
+ 					ctx->ctx, inline_style, unit_len_ctx,
+-					&cq_pseudo_space);
++					&cq_pseudo_space, &cq_pseudo_use);
+ 			}
+ 		}
+ 
+@@ -440,6 +441,11 @@
+ 		styles->styles[pseudo_element] = composed;
+ 	}
+ 
++	/* (OSSys) the containers whose units it used: a change of their
++	 * sizes styles it again (html/cq.c) */
++	html_cq_used(n, &cq_use);
++	html_cq_used(n, &cq_pseudo_use);
++
+ 	return styles;
+ }
+ 

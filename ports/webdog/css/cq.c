@@ -46,6 +46,11 @@
  * size matters) */
 #define CQ_CONDS 8
 
+/* (elements whose styles used container units worked out against a
+ * container, kept, at most: past them, any change of its size restyles what
+ * is under it) */
+#define CQ_DEPS 64
+
 struct cq_entry {
 	dom_node *node;		/* a container (a reference) */
 	css_fixed width, height;	/* its content box, CSS pixels */
@@ -59,6 +64,10 @@ struct cq_entry {
 	const void *conds[CQ_CONDS];
 	uint8_t nconds;
 	bool any;
+	/* the elements whose styles used container units worked out against
+	 * it (referenced), since what is under it was last styled */
+	dom_node **deps;
+	uint8_t ndeps;
 };
 
 struct html_cq {
@@ -240,11 +249,14 @@ bool html_cq_container(dom_node *n, bool self, lwc_string *name,
 const css_unit_ctx *html_cq_unit_ctx(dom_node *n,
 		const css_computed_style *self, const css_select_ctx *select_ctx,
 		const css_stylesheet *inline_style, const css_unit_ctx *unit_ctx,
-		css_unit_ctx *space)
+		css_unit_ctx *space, struct html_cq_use *use)
 {
 	html_content *c;
-	css_fixed w, h, ignore;
+	struct cq_entry *q;
+	css_fixed w, h;
 
+	use->w = use->h = NULL;
+	use->axes = 0;
 	if (((css_select_ctx_containers(select_ctx) |
 			css_stylesheet_containers(inline_style)) &
 			CSS_CONTAINER_UNITS) == 0 ||
@@ -252,13 +264,62 @@ const css_unit_ctx *html_cq_unit_ctx(dom_node *n,
 		return unit_ctx;
 	memcpy(space, unit_ctx, sizeof *space);
 	space->cq_units = true;
-	if (!answer(find(c, n, self, NULL, 1), 1, NULL, &w, &ignore))
-		w = unit_ctx->viewport_width;
-	if (!answer(find(c, n, self, NULL, 2), 2, NULL, &ignore, &h))
-		h = unit_ctx->viewport_height;
+	space->cq_used = &use->axes;
+	/* (the containers, which the style is noted against only if it
+	 * uses their units: html_cq_used) */
+	q = find(c, n, self, NULL, 1);
+	if (q != NULL)
+		use->w = q->node;
+	w = q != NULL && q->known ? q->width : unit_ctx->viewport_width;
+	q = find(c, n, self, NULL, 2);
+	if (q != NULL)
+		use->h = q->node;
+	h = q != NULL && q->known ? q->height : unit_ctx->viewport_height;
 	space->cq_width = w;
 	space->cq_height = h;
 	return space;
+}
+
+/* Notes an element whose style used a container's units. */
+static void dep_add(struct cq_entry *e, dom_node *n, uint8_t type)
+{
+	if (e == NULL)
+		return;
+	e->asked = true;
+	if (type > e->type)
+		e->type = type;
+	if (e->any)
+		return;
+	for (unsigned i = 0; i < e->ndeps; i++)
+		if (e->deps[i] == n)
+			return;
+	if (e->deps == NULL)
+		e->deps = malloc(CQ_DEPS * sizeof *e->deps);
+	if (e->deps == NULL || e->ndeps == CQ_DEPS) {
+		e->any = true;
+		return;
+	}
+	e->deps[e->ndeps++] = dom_node_ref(n);
+}
+
+static void deps_clear(struct cq_entry *e)
+{
+	for (unsigned i = 0; i < e->ndeps; i++)
+		dom_node_unref(e->deps[i]);
+	e->ndeps = 0;
+}
+
+/* exported interface documented in html/cq.h */
+void html_cq_used(dom_node *n, const struct html_cq_use *use)
+{
+	html_content *c;
+
+	if (use->axes == 0 || (c = content_of(n)) == NULL)
+		return;
+	if ((use->axes & CSS_CQ_USED_WIDTH) && use->w != NULL)
+		dep_add(entry_for(c, use->w), n, 1);
+	if ((use->axes & CSS_CQ_USED_HEIGHT) && use->h != NULL)
+		dep_add(entry_for(c, use->h), n, 2);
 }
 
 /* exported interface documented in html/cq.h */
@@ -290,11 +351,13 @@ void html_cq_laid_out(html_content *c)
 		struct box *b = box_for_node(e->node);
 		dom_node *p = NULL;
 		css_fixed w = 0, h = 0;
-		bool known = false, differs;
+		bool known = false, differs, units;
 
 		/* (a container no longer in a document is forgotten) */
 		if (dom_node_get_parent_node(e->node, &p) != DOM_NO_ERR ||
 				p == NULL) {
+			deps_clear(e);
+			free(e->deps);
 			dom_node_unref(e->node);
 			continue;
 		}
@@ -310,7 +373,10 @@ void html_cq_laid_out(html_content *c)
 		differs = known != e->known || (known && (w != e->width ||
 				(e->type > 1 && h != e->height)));
 		/* (a size that answers every condition asked as the last
-		 * did changes no style: what is under it stays as it is) */
+		 * did changes no style but those that used its units: what is
+		 * under it stays as it is, but for them and what inherits
+		 * from them) */
+		units = false;
 		if (differs && known && e->known && !e->any) {
 			bool crossed = false;
 			for (unsigned j = 0; j < e->nconds && !crossed; j++)
@@ -321,14 +387,32 @@ void html_cq_laid_out(html_content *c)
 						e->conds[j], w, h,
 						&c->unit_len_ctx);
 			differs = crossed;
+			units = !crossed && e->ndeps > 0;
 		}
 		e->width = w;
 		e->height = h;
 		e->known = known;
-		if (differs && e->asked && q->runs < CQ_RUNS) {
+		if (units && q->runs < CQ_RUNS) {
+			unsigned kept = 0;
+			for (unsigned j = 0; j < e->ndeps; j++) {
+				dom_node *d = e->deps[j], *dp = NULL;
+				/* (one taken out since is let go) */
+				if (dom_node_get_parent_node(d, &dp) !=
+						DOM_NO_ERR || dp == NULL) {
+					dom_node_unref(d);
+					continue;
+				}
+				dom_node_unref(dp);
+				e->deps[kept++] = d;
+				html_restyle_element(c, d);
+			}
+			e->ndeps = kept;
+			changed = true;
+		} else if (differs && e->asked && q->runs < CQ_RUNS) {
 			e->asked = false;
 			e->nconds = 0;
 			e->any = false;
+			deps_clear(e);
 			html_restyle_state(c, e->node, false, false);
 			changed = true;
 		}
@@ -345,8 +429,11 @@ void html_cq_destroy(html_content *c)
 
 	if (q == NULL)
 		return;
-	for (unsigned i = 0; i < q->n; i++)
+	for (unsigned i = 0; i < q->n; i++) {
+		deps_clear(&q->e[i]);
+		free(q->e[i].deps);
 		dom_node_unref(q->e[i].node);
+	}
 	free(q->e);
 	free(q);
 	c->cq = NULL;

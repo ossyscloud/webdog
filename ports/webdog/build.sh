@@ -140,7 +140,14 @@
 # the last it counted; libcss lists each :has() of a sheet with what its anchor and its selectors name
 # (css_stylesheet_has_dependencies), from which html/restyle.c works out the elements a change may restyle through
 # it, and tells NetSurf the condition each container is asked, so that css/cq.c restyles what is under a
-# container whose size changed only when a condition asked of it is answered otherwise. Fonts:
+# container whose size changed only when a condition asked of it is answered otherwise. Its second step
+# (patches/libcss-webzzzzzzzzrestyle.patch and webzzzzzzzzzzzzzzzzzzzzzzzzrestyle.patch): libcss lists what the
+# compounds before a descendant or child combinator test (css_stylesheet_descendant_dependencies), says which
+# container units a composed style used (css_unit_ctx's cq_used) and whether any element took a property that is
+# not inherited from its parent (css_select_ctx_inherits_explicitly); from these html/restyle.c and keep.c style
+# an element whose class, id, style, data- or aria- attribute changed, and what is under it only where what it
+# inherits changed, given in place and laid out where the boxes stay as they are, and css/cq.c restyles only the
+# elements that used a container's units when its size changes across no condition. Fonts:
 # FreeType (built here again, as toolchains/ports/sjlj-libs builds it but with Brotli 1.1.0's decoder, MIT, for
 # WOFF2), with the DejaVu fonts in /usr/share/fonts/dejavu and the four faces the image lacks (serif and
 # oblique) in the application's Fonts directory. Loaders of chunks (webpack's, Vite's, Next.js's Turbopack)

@@ -101,6 +101,35 @@ bool html_restyle_deps(struct html_content *c, uint32_t *flags);
  * styles of the element's following siblings (true if not known). */
 bool html_restyle_attr_siblings(struct html_content *c, struct dom_event *evt);
 
+/** (OSSys) Whether an attribute change (DOMAttrModified) can change the
+ * selection of no element under it: a class, id, style, data- or aria-
+ * attribute that no compound before a descendant or child combinator tests
+ * (css_stylesheet_descendant_dependencies). What is under it is then styled
+ * again only where its own style changes what they inherit (html/keep.c);
+ * false if not known. */
+bool html_restyle_attr_own(struct html_content *c, struct dom_event *evt);
+
+/**
+ * (OSSys) An element's own style may have changed, and nothing else (the
+ * size of a query container whose units it used: html/cq.c): it is styled
+ * again soon, and what is under it only where what they inherit changed;
+ * its new styles are given to its boxes in place, and the page laid out
+ * again, where its boxes stay as they are, else its part is built again.
+ */
+void html_restyle_element(struct html_content *c, struct dom_node *node);
+
+/**
+ * (OSSys) Whether the children of an element whose style was a and is now b
+ * would have the same styles as before (whatever their own selection): what
+ * they inherit from it (its inherited properties, custom properties among
+ * them) is the same, it is the same query container, and no element of the
+ * page has taken a property that is not inherited from its parent
+ * (css_select_ctx_inherits_explicitly).
+ */
+bool html_restyle_kids_same(struct html_content *c,
+		const struct css_computed_style *a,
+		const struct css_computed_style *b);
+
 /** What the last part took (ms), for pacing. */
 unsigned html_restyle_took(struct html_content *c);
 

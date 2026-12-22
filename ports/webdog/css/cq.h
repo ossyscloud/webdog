@@ -31,11 +31,14 @@
  *
  * So after each layout (html_cq_laid_out) every container that was asked
  * about is looked at again: where its size is not what selection was given
- * and a condition asked of it would now be answered otherwise (or container
- * units were worked out against it, or its own pseudo-elements asked), what
- * is under it is selected again and laid out (html_restyle_state), up
- * to a few times running, so that a query whose answer changes the
- * container's size cannot go on for ever.
+ * and a condition asked of it would now be answered otherwise (or its own
+ * pseudo-elements asked), what is under it is selected again and laid out
+ * (html_restyle_state), up to a few times running, so that a query whose
+ * answer changes the container's size cannot go on for ever. Where only the
+ * size changed, the elements whose styles used container units worked out
+ * against it (libcss says which, css_unit_ctx's cq_used; a few dozen kept,
+ * past them as before) are styled again, each with what inherits from it
+ * (html_restyle_element).
  *
  * Nothing of this is done for a document whose style sheets have neither
  * @container rules nor container units: libcss never asks, and the check
@@ -64,16 +67,30 @@ bool html_cq_container(struct dom_node *n, bool self, lwc_string *name,
 		uint8_t type, const void *cond, css_fixed *width,
 		css_fixed *height);
 
+/** Which query containers a style's container units were worked out against,
+ * and which of the units it used (CSS_CQ_USED_*). */
+struct html_cq_use {
+	struct dom_node *w, *h;	/**< for cqw and cqi, for cqh and cqb (not
+				 * referenced; NULL: the viewport's) */
+	uint8_t axes;
+};
+
 /**
  * The context for composing n's style, in space, with the sizes of its query
  * containers for container units, if the document's style sheets (or
  * inline_style, n's style attribute) use them; else unit_ctx as it is. With
  * self (n's own style, for its pseudo-elements') n may be the container.
+ * What the style composed in it used is said in *use, for html_cq_used.
  */
 const css_unit_ctx *html_cq_unit_ctx(struct dom_node *n,
 		const css_computed_style *self, const css_select_ctx *select_ctx,
 		const css_stylesheet *inline_style, const css_unit_ctx *unit_ctx,
-		css_unit_ctx *space);
+		css_unit_ctx *space, struct html_cq_use *use);
+
+/** n's style (or its pseudo-elements') was composed with what
+ * html_cq_unit_ctx gave: if it used container units, a change of those
+ * containers' sizes styles n again. */
+void html_cq_used(struct dom_node *n, const struct html_cq_use *use);
 
 /**
  * n's style is style, and it has pseudo-elements: if it is a container,

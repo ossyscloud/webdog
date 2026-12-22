@@ -1077,5 +1077,7 @@ keep.state-sibling
 keep.custom-property
 keep.inline-style
 keep.has-narrow
+keep.own-narrow
 keep.container-crossed
+keep.container-units
 keep.sheet-added

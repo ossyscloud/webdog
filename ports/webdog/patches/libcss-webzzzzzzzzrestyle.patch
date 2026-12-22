@@ -1,0 +1,404 @@
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -264,6 +264,12 @@
+ /* (OSSys) What of container queries the context's sheets use
+  * (css_stylesheet_containers). */
+ uint8_t css_select_ctx_containers(const css_select_ctx *ctx);
++
++/* (OSSys) Whether an element selected in the context has taken a property
++ * that is not inherited from its parent all the same (inherit, or a
++ * presentational hint that inherits): until it has, an element's children
++ * depend on its style only through the properties that are inherited. */
++bool css_select_ctx_inherits_explicitly(const css_select_ctx *ctx);
+ /**
+  * (OSSys) Says which state of the document selection is made against: a
+  * number the program changes whenever anything a selector may test could
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -229,6 +229,33 @@
+ 				lwc_string *name),
+ 		void *pw);
+ 
++/* (OSSys) Descendant dependencies: what the compounds of a sheet's selectors
++ * that are not their last test (those before a descendant or child
++ * combinator, ".open .item", "[data-state=open] > p", and any compound of a
++ * selector list inside one), so that a program that changes an element's
++ * class, id or attribute can tell whether the styles of what is under it
++ * may change through the change itself, and not only through what they
++ * inherit. Flags: */
++/** a sibling combinator ("+", "~") comes before a descendant or child
++ * combinator in a selector (an element's style may depend on its
++ * ancestors' siblings) */
++#define CSS_DESC_DEP_SIBLING	1u
++/** too deep a selector, or no memory: anything may matter */
++#define CSS_DESC_DEP_ANY	2u
++/**
++ * Adds the sheet's flags (and those of the sheets it imports) to *flags,
++ * and calls name() for each class name (CSS_SIBLING_DEP_CLASS), id (_ID),
++ * attribute name (_ATTRIBUTE) and pseudo-class (_PSEUDO, its name: "is",
++ * "not", "where" and "has" for those of selector lists, whose compounds
++ * are reported too) such compounds test (it may be called more than once
++ * for one).
++ */
++css_error css_stylesheet_descendant_dependencies(const css_stylesheet *sheet,
++		uint32_t *flags,
++		void (*name)(void *pw, css_sibling_dep_kind kind,
++				lwc_string *name),
++		void *pw);
++
+ /* (OSSys) Each :has() of a sheet's selectors, for a program that narrows
+  * what a change restyles to the elements whose style it may change. A
+  * :has() is "of" the element its compound is matched against (its anchor);
+--- a/include/libcss/unit.h
++++ b/include/libcss/unit.h
+@@ -84,8 +84,18 @@
+ 	bool cq_units;
+ 	css_fixed cq_width;
+ 	css_fixed cq_height;
++	/**
++	 * (OSSys) With cq_units, where to say which container units the
++	 * style computed used (NULL: nowhere): CSS_CQ_USED_WIDTH for cqw and
++	 * cqi, CSS_CQ_USED_HEIGHT for cqh and cqb, both for cqmin and cqmax,
++	 * added to what is there.
++	 */
++	uint8_t *cq_used;
+ } css_unit_ctx;
+ 
++#define CSS_CQ_USED_WIDTH	1u
++#define CSS_CQ_USED_HEIGHT	2u
++
+ /**
+  * Convert css pixels to physical pixels.
+  *
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -253,6 +253,16 @@
+ 	 * (css_stylesheet_state_dependencies): CSS_STATE_* tested by a
+ 	 * compound that names nothing, before a sibling combinator, inside
+ 	 * :has(); and by the names compounds that test them name. */
++	/** (OSSys) What the compounds before a descendant or child
++	 * combinator test (css_stylesheet_descendant_dependencies):
++	 * CSS_DESC_DEP_* flags, and the names, with a table of them by
++	 * string and kind (0 empty, else entry + 1; a power of two in size) */
++	uint32_t desc_flags;
++	lwc_string **desc_names;
++	uint8_t *desc_kinds;
++	uint32_t desc_n, desc_cap;
++	uint32_t *desc_index;
++	uint32_t desc_index_l;
+ 	uint32_t state_any, state_sibling, state_has;
+ 	lwc_string **state_names;
+ 	uint8_t *state_kinds;
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -315,6 +315,13 @@
+ 	free(sheet->sibling_names);
+ 	free(sheet->sibling_kinds);
+ 
++	/* (OSSys) descendant dependencies */
++	for (index = 0; index < sheet->desc_n; index++)
++		lwc_string_unref(sheet->desc_names[index]);
++	free(sheet->desc_names);
++	free(sheet->desc_kinds);
++	free(sheet->desc_index);
++
+ 	/* (OSSys) state dependencies */
+ 	for (index = 0; index < sheet->state_n; index++)
+ 		lwc_string_unref(sheet->state_names[index]);
+@@ -712,6 +719,30 @@
+ }
+ 
+ /* exported interface documented in libcss/stylesheet.h */
++css_error css_stylesheet_descendant_dependencies(const css_stylesheet *sheet,
++		uint32_t *flags,
++		void (*name)(void *pw, css_sibling_dep_kind kind,
++				lwc_string *name),
++		void *pw)
++{
++	uint32_t i;
++	if (sheet == NULL || flags == NULL)
++		return CSS_BADPARM;
++	*flags |= sheet->desc_flags;
++	if (name != NULL)
++		for (i = 0; i < sheet->desc_n; i++)
++			name(pw, (css_sibling_dep_kind) sheet->desc_kinds[i],
++					sheet->desc_names[i]);
++	for (const css_rule *r = sheet->rule_list; r != NULL; r = r->next) {
++		const css_rule_import *imp = (const css_rule_import *) r;
++		if (r->type == CSS_RULE_IMPORT && imp->sheet != NULL)
++			css_stylesheet_descendant_dependencies(imp->sheet,
++					flags, name, pw);
++	}
++	return CSS_OK;
++}
++
++/* exported interface documented in libcss/stylesheet.h */
+ css_error css_stylesheet_state_dependencies(const css_stylesheet *sheet,
+ 		uint32_t *any, uint32_t *sibling, uint32_t *has,
+ 		void (*key)(void *pw, uint32_t states,
+@@ -1958,6 +1989,144 @@
+ 	}
+ }
+ 
++/* (OSSys) Descendant dependencies: css_stylesheet_descendant_dependencies.
++ * The names are kept once each (by string, which is interned, and kind),
++ * found through a table. */
++static uint32_t desc_slot(const css_stylesheet *sheet, lwc_string *name,
++		uint8_t kind)
++{
++	uintptr_t h = (uintptr_t) name ^ ((uintptr_t) kind << 3);
++	h ^= h >> 9;
++	return (uint32_t) ((h * 2654435761u) >> 4) &
++			(sheet->desc_index_l - 1);
++}
++
++static void desc_note_name(css_stylesheet *sheet, css_sibling_dep_kind kind,
++		lwc_string *name)
++{
++	uint32_t i;
++	if (name == NULL || (sheet->desc_flags & CSS_DESC_DEP_ANY))
++		return;
++	if (sheet->desc_index_l > 0) {
++		for (i = desc_slot(sheet, name, kind);
++				sheet->desc_index[i] != 0;
++				i = (i + 1) & (sheet->desc_index_l - 1)) {
++			uint32_t e = sheet->desc_index[i] - 1;
++			if (sheet->desc_names[e] == name &&
++					sheet->desc_kinds[e] == kind)
++				return;
++		}
++	}
++	if (sheet->desc_n == sheet->desc_cap) {
++		uint32_t cap = sheet->desc_cap == 0 ? 16 : sheet->desc_cap * 2;
++		lwc_string **names = realloc(sheet->desc_names,
++				cap * sizeof *names);
++		uint8_t *kinds;
++		uint32_t *index;
++		if (names == NULL) {
++			sheet->desc_flags |= CSS_DESC_DEP_ANY;
++			return;
++		}
++		sheet->desc_names = names;
++		kinds = realloc(sheet->desc_kinds, cap);
++		if (kinds == NULL) {
++			sheet->desc_flags |= CSS_DESC_DEP_ANY;
++			return;
++		}
++		sheet->desc_kinds = kinds;
++		/* (the table, twice the entries' room, made again) */
++		index = calloc(cap * 2, sizeof *index);
++		if (index == NULL) {
++			sheet->desc_flags |= CSS_DESC_DEP_ANY;
++			return;
++		}
++		free(sheet->desc_index);
++		sheet->desc_index = index;
++		sheet->desc_index_l = cap * 2;
++		sheet->desc_cap = cap;
++		for (uint32_t e = 0; e < sheet->desc_n; e++) {
++			for (i = desc_slot(sheet, sheet->desc_names[e],
++					sheet->desc_kinds[e]);
++					index[i] != 0;
++					i = (i + 1) & (sheet->desc_index_l - 1))
++				;
++			index[i] = e + 1;
++		}
++	}
++	sheet->desc_names[sheet->desc_n] = lwc_string_ref(name);
++	sheet->desc_kinds[sheet->desc_n] = kind;
++	for (i = desc_slot(sheet, name, kind); sheet->desc_index[i] != 0;
++			i = (i + 1) & (sheet->desc_index_l - 1))
++		;
++	sheet->desc_index[i] = sheet->desc_n + 1;
++	sheet->desc_n++;
++}
++
++static void desc_note_chain(css_stylesheet *sheet, const css_selector *s,
++		int depth);
++
++/* What one compound tests, and the compounds of the selector lists in it. */
++static void desc_note_compound(css_stylesheet *sheet, const css_selector *s,
++		int depth)
++{
++	const css_selector_detail *det;
++	for (det = &s->data; det != NULL;
++			det = (det->next != 0) ? det + 1 : NULL) {
++		switch (det->type) {
++		case CSS_SELECTOR_CLASS:
++			desc_note_name(sheet, CSS_SIBLING_DEP_CLASS,
++					det->qname.name);
++			break;
++		case CSS_SELECTOR_ID:
++			desc_note_name(sheet, CSS_SIBLING_DEP_ID,
++					det->qname.name);
++			break;
++		case CSS_SELECTOR_ATTRIBUTE:
++		case CSS_SELECTOR_ATTRIBUTE_EQUAL:
++		case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
++		case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
++		case CSS_SELECTOR_ATTRIBUTE_PREFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
++			desc_note_name(sheet, CSS_SIBLING_DEP_ATTRIBUTE,
++					det->qname.name);
++			break;
++		case CSS_SELECTOR_PSEUDO_CLASS:
++			desc_note_name(sheet, CSS_SIBLING_DEP_PSEUDO,
++					det->qname.name);
++			if (det->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_SELECTORS &&
++					det->value.list != NULL) {
++				for (uint32_t i = 0; i < det->value.list->n;
++						i++)
++					desc_note_chain(sheet,
++						det->value.list->sel[i],
++						depth + 1);
++			}
++			break;
++		default:
++			break;
++		}
++	}
++}
++
++static void desc_note_chain(css_stylesheet *sheet, const css_selector *s,
++		int depth)
++{
++	if (depth > 8) {
++		sheet->desc_flags |= CSS_DESC_DEP_ANY;
++		return;
++	}
++	for (; s != NULL; s = s->combinator) {
++		desc_note_compound(sheet, s, depth);
++		if (s->combinator != NULL &&
++				(s->data.comb == CSS_COMBINATOR_SIBLING ||
++				s->data.comb ==
++				CSS_COMBINATOR_GENERIC_SIBLING))
++			sheet->desc_flags |= CSS_DESC_DEP_SIBLING;
++	}
++}
++
+ css_error css__stylesheet_selector_combine(css_stylesheet *sheet,
+ 		css_combinator type, css_selector *a, css_selector *b)
+ {
+@@ -1997,6 +2166,12 @@
+ 		}
+ 	}
+ 
++	/* (OSSys) A descendant or child combinator: what the compounds
++	 * before it test (all of them, those joined by sibling combinators
++	 * too). */
++	if (type == CSS_COMBINATOR_ANCESTOR || type == CSS_COMBINATOR_PARENT)
++		desc_note_chain(sheet, a, 0);
++
+ 	/* And propagate A's specificity to B */
+ 	b->specificity += a->specificity;
+ 
+--- a/src/select/calc.h
++++ b/src/select/calc.h
+@@ -45,7 +45,7 @@
+ 
+ bool css__calc_intern(const css_calc_op *ops, uint32_t n, uint32_t *id);
+ bool css__calc_containers(css_fixed id, double width, double height,
+-		css_fixed *value, css_unit *unit);
++		css_fixed *value, css_unit *unit, uint8_t *axes);
+ const css_calc_op *css__calc_program(css_fixed id, uint32_t *n);
+ double css__calc_eval(css_fixed id,
+ 		double (*term)(void *pw, float value, css_unit unit), void *pw);
+--- a/src/select/calc.c
++++ b/src/select/calc.c
+@@ -196,7 +196,8 @@
+ /* (OSSys) The container units' terms worked out, the query containers'
+  * sizes being width (for cqw and cqi) and height (cqh and cqb), in CSS
+  * pixels: as a length in px if the program comes to one, else as a program
+- * of the rest. False if it has no such term. */
++ * of the rest. False if it has no such term. The axes of the terms (1 width,
++ * 2 height) are added to *axes. */
+ static double px_term(void *pw, float value, css_unit unit)
+ {
+ 	(void) pw;
+@@ -205,7 +206,7 @@
+ }
+ 
+ bool css__calc_containers(css_fixed id, double width, double height,
+-		css_fixed *value, css_unit *unit)
++		css_fixed *value, css_unit *unit, uint8_t *axes)
+ {
+ 	css_calc_op ops[64];
+ 	uint32_t n, nid;
+@@ -226,10 +227,10 @@
+ 			continue;
+ 		}
+ 		switch (ops[i].unit - CSS_CALC_CQW) {
+-		case 0: case 2: per = width; break;
+-		case 1: case 3: per = height; break;
+-		case 4: per = width < height ? width : height; break;
+-		default: per = width > height ? width : height; break;
++		case 0: case 2: per = width; *axes |= 1; break;
++		case 1: case 3: per = height; *axes |= 2; break;
++		case 4: per = width < height ? width : height; *axes |= 3; break;
++		default: per = width > height ? width : height; *axes |= 3; break;
+ 		}
+ 		ops[i].unit = CSS_UNIT_PX;
+ 		ops[i].value = (float) (ops[i].value * per / 100);
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -1726,12 +1726,18 @@
+ {
+ 	css_fixed v;
+ 	css_unit u;
++	uint8_t axes = 0;
+ 
+ 	if (cq_unit_ctx == NULL || *unit != CSS_UNIT_CALC ||
+ 			!css__calc_containers(*length,
+ 				FIXTOFLT(cq_unit_ctx->cq_width),
+-				FIXTOFLT(cq_unit_ctx->cq_height), &v, &u))
++				FIXTOFLT(cq_unit_ctx->cq_height), &v, &u,
++				&axes))
+ 		return false;
++	/* (which, for the program: a change of those containers' sizes
++	 * changes this style) */
++	if (cq_unit_ctx->cq_used != NULL)
++		*cq_unit_ctx->cq_used |= axes;
+ 	*length = v;
+ 	*unit = u;
+ 	return true;
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -59,6 +59,9 @@
+ 	bool uses_revert;  /**< A sheet used revert property value */
+ 	uint8_t containers;	/**< (OSSys) what the sheets use of container
+ 				 * queries (css_stylesheet_containers) */
++	bool explicit_inherit;	/**< (OSSys) an element took a property not
++				 * inherited from its parent
++				 * (css_select_ctx_inherits_explicitly) */
+ 
+ 	css_select_strings str;
+ 
+@@ -444,6 +447,12 @@
+ }
+ 
+ /* exported interface documented in libcss/select.h */
++bool css_select_ctx_inherits_explicitly(const css_select_ctx *ctx)
++{
++	return ctx == NULL || ctx->explicit_inherit;
++}
++
++/* exported interface documented in libcss/select.h */
+ void css_select_ctx_set_generation(css_select_ctx *ctx, uint32_t generation)
+ {
+ 	if (ctx == NULL)
+@@ -1574,6 +1583,13 @@
+ 			}
+ 		}
+ 
++		/* (OSSys) one not inherited, taken from the parent all the
++		 * same */
++		if (prop->explicit_default == FLAG_VALUE_INHERIT &&
++				prop->set && parent != NULL &&
++				prop_dispatch[i].inherited == false)
++			ctx->explicit_inherit = true;
++
+ 		/* If the property is still unset or it's set to inherit
+ 		 * and we're the root element, then set it to its initial
+ 		 * value. */

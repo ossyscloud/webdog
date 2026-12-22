@@ -279,7 +279,10 @@ void html_keep_attr(html_content *c, dom_node *e, struct dom_event *evt)
 		html_keep_forget(c);
 		return;
 	}
-	mark(c, e, true);
+	/* (a class, id, style, data- or aria- attribute no compound before a
+	 * descendant or child combinator tests: its own style, and what is
+	 * under it through what they inherit) */
+	mark(c, e, !html_restyle_attr_own(c, evt));
 	if (html_restyle_attr_siblings(c, evt)) {
 		dom_node *p = parent_element(e);
 		if (p != NULL) {
@@ -537,18 +540,27 @@ css_select_results *html_keep_style(html_content *c, dom_node *n,
 	css_select_results *r;
 
 	note->seq = k != NULL ? k->count : 0;
-	note->kids = false;
+	note->kids = KEEP_KIDS_NONE;
 	note->kept = false;
 	note->own = false;
+	note->below = false;
 	if (k == NULL || !k->on || old == NULL || old->node != n ||
 			old->styles == NULL || old->keep_seq < k->floor)
 		return NULL;
 	m = mark_find(k, n);
 	if (m != NULL && m->sub > old->keep_seq)
 		return NULL;
-	if (top ? ancestors_changed(k, n, old->keep_seq) :
-			(parent != NULL && !parent->keep_kids))
+	if (top) {
+		if (ancestors_changed(k, n, old->keep_seq))
+			return NULL;
+	} else if (parent != NULL && parent->keep_kids != KEEP_KIDS_ALL) {
+		/* (its parent's style changed, which alone it depends on:
+		 * selected again, and what is under it keeps theirs if its
+		 * own comes out the same) */
+		if (parent->keep_kids == KEEP_KIDS_OWN)
+			note->own = note->below = true;
 		return NULL;
+	}
 	if (m != NULL && m->own > old->keep_seq) {
 		note->own = true;
 		return NULL;
@@ -557,10 +569,24 @@ css_select_results *html_keep_style(html_content *c, dom_node *n,
 	if (r == NULL)
 		return NULL;
 	note->seq = old->keep_seq;
-	note->kids = true;
+	note->kids = KEEP_KIDS_ALL;
 	note->kept = true;
 	k->kept++;
 	return r;
+}
+
+/* Whether two styles make an element the same query container, or none. */
+static bool container_same(const css_computed_style *a,
+		const css_computed_style *b)
+{
+	lwc_string *na = NULL, *nb = NULL;
+	if (a == NULL || b == NULL)
+		return false;
+	if (css_computed_container_type(a) != css_computed_container_type(b))
+		return false;
+	css_computed_container_name(a, &na);
+	css_computed_container_name(b, &nb);
+	return na == nb;
 }
 
 /* exported interface documented in html/keep.h */
@@ -569,10 +595,10 @@ void html_keep_selected(html_content *c, dom_node *n, const struct box *old,
 		struct keep_note *note)
 {
 	struct html_keep *k = c->keep;
-	bool same, own;
+	bool same, own, below;
 
 	note->kept = false;
-	note->kids = false;
+	note->kids = KEEP_KIDS_NONE;
 	if (k == NULL) {
 		note->seq = 0;
 		return;
@@ -583,16 +609,41 @@ void html_keep_selected(html_content *c, dom_node *n, const struct box *old,
 			styles->styles[CSS_PSEUDO_ELEMENT_NONE] ==
 			old->styles->styles[CSS_PSEUDO_ELEMENT_NONE];
 	own = note->own;
-	note->own = false;
+	below = note->below;
+	note->own = note->below = false;
 	/* (the root's style: every length in rem, and everything under it) */
 	if (root && k->on && !same)
 		k->floor = ++k->count;
 	note->seq = k->count;
 	/* (what is under it keeps its styles only if nothing changed that
 	 * they depend on beyond the element's own style, and that came out
-	 * the same) */
-	if (same && own)
-		note->kids = true;
+	 * the same; if it came out otherwise, they are selected again, and
+	 * what is under them keeps theirs below each that comes out the
+	 * same, unless what makes it a query container changed: what is
+	 * under it asks its containers, html/cq.c) */
+	if (same && own) {
+		note->kids = KEEP_KIDS_ALL;
+	} else if (own && k->on && !root && old != NULL && old->node == n &&
+			old->styles != NULL && old->keep_seq >= k->floor &&
+			styles != NULL && container_same(
+			old->styles->styles[CSS_PSEUDO_ELEMENT_NONE],
+			styles->styles[CSS_PSEUDO_ELEMENT_NONE])) {
+		/* (nor if nothing they would take from it changed; asked
+		 * only of the element whose own change it was: below it, a
+		 * style that changed did so in what it inherited, and what is
+		 * under it takes that too) */
+		note->kids = !below && html_restyle_kids_same(c,
+				old->styles->styles[CSS_PSEUDO_ELEMENT_NONE],
+				styles->styles[CSS_PSEUDO_ELEMENT_NONE]) ?
+				KEEP_KIDS_ALL : KEEP_KIDS_OWN;
+	}
+}
+
+/* exported interface documented in html/keep.h */
+void html_keep_selected_in_place(html_content *c)
+{
+	if (c->keep != NULL)
+		c->keep->selected++;
 }
 
 /* exported interface documented in html/keep.h */

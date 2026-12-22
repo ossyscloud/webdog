@@ -22,7 +22,9 @@ input:checked + .lab { color: rgb(0, 150, 150); }
 .lab { color: rgb(1, 2, 3); }
 #vr .vin { width: var(--w, 5px); height: 2px; }
 .hs { width: 10px; height: 2px; } .hs:has(.hot) { width: 30px; }
+.own-pad { padding-left: 7px; } .own-ink { color: rgb(9, 8, 7); }
 .cq { container-type: inline-size; } .cq-in { height: 2px; }
+.cu { container-type: inline-size; } .cu-in { width: 10cqw; height: 2px; } .cu p { margin: 0; height: 1px; }
 @container (min-width: 300px) { .cq-in { width: 111px; } } @container (width < 300px) { .cq-in { width: 112px; } }
 </style></head>
 <body>
@@ -43,18 +45,21 @@ input:checked + .lab { color: rgb(0, 150, 150); }
 <div id="st" style="width: 30px; height: 3px"></div>
 <div class="hs" id="hs"><div><span id="hin"></span></div></div>
 <div style="display: inline-block"><div id="cq-grow" style="width: 400px; height: 1px"></div><div class="cq"><div class="cq-in" id="cq-in"></div></div></div>
+<div style="display: inline-block"><div id="cu-grow" style="width: 400px; height: 1px"></div><div class="cu" id="cu"><div class="cu-in" id="cu-in"></div></div></div>
 <script>
 function $(id) { return document.getElementById(id); }
 for (var i = 0; i < 40; i++) $("pad").appendChild(document.createElement("div"));
 for (var i = 0; i < 200; i++) { var p = document.createElement("p"); p.textContent = "p" + i; $("big").appendChild(p); }
+for (var i = 0; i < 50; i++) $("cu").appendChild(document.createElement("p"));
 var z = 0;
 // (more changes than are noted one by one: the whole tree is built again when the layout is next asked for)
 function many() { for (var i = 0; i < 40; i++) $("pad").children[i].setAttribute("data-z", String(z++)); }
 function kept() { var k = __ossysKeptCounts(); return k[0]; }
 function col(id) { return getComputedStyle($(id)).color; }
 window.addEventListener("load", function () { setTimeout(function () {
-  // (the first tree built again after load: the units it was selected against become known)
-  many(); document.body.offsetHeight;
+  // (the first trees built again after load: the units it was selected against become known, and the containers'
+  // sizes, whose restyle may come first)
+  many(); document.body.offsetHeight; many(); document.body.offsetHeight;
   T("keep.kept-elsewhere", function () {
     var k0 = kept();
     many(); $("sa").setAttribute("data-q", "1");
@@ -120,19 +125,20 @@ window.addEventListener("load", function () { setTimeout(function () {
     var w = $("hs").offsetWidth, s1 = __ossysKeptCounts()[1];
     return (w === 30 && s1 - s0 < 20) || w + " after " + (s1 - s0) + " selected";
   });
-  // (a container's size changed by what is beside it: on the same side of every condition asked, nothing under it
-  // is styled again; across one, what is under it is)
-  function built() { var r = __ossysRestyleCounts(); return r[0] + r[1] + r[2]; }
-  var b0 = built();
-  $("cq-grow").style.width = "420px"; $("cq-in").offsetWidth;
-  setTimeout(function () {
-    var w0 = $("cq-in").offsetWidth, b1 = built();
-    $("cq-grow").style.width = "200px"; $("cq-in").offsetWidth;
-    setTimeout(function () {
-      var w1 = $("cq-in").offsetWidth, b2 = built();
-      R("keep.container-crossed", w0 === 111 && w1 === 112 && b1 - b0 < b2 - b1, [w0, w1, b1 - b0, b2 - b1].join(","));
-    }, 300);
-  }, 300);
+  // (a class no selector tests above another element: the element is selected again, and what is under it only
+  // for what it inherits, laid out where it was: not the 200 paragraphs for a padding, all of them for a colour)
+  T("keep.own-narrow", function () {
+    document.body.offsetHeight;
+    var p = $("big").children[5], s0 = __ossysKeptCounts()[1];
+    $("big").classList.add("own-pad");
+    var x1 = p.offsetLeft, s1 = __ossysKeptCounts()[1];
+    $("big").classList.add("own-ink");
+    var c1 = getComputedStyle(p).color;
+    $("big").classList.remove("own-pad", "own-ink");
+    var x2 = p.offsetLeft, c2 = getComputedStyle(p).color;
+    return (x1 === 7 && /9, 8, 7/.test(c1) && x2 === 0 && !/9, 8, 7/.test(c2) && s1 - s0 < 20) ||
+      [x1, c1, x2, c2, s1 - s0].join(" ");
+  });
   // (a style sheet added: nothing is kept, and the new rule applies to what was kept before)
   var s = document.createElement("style"); s.textContent = ".big p { height: 3px; }";
   document.head.appendChild(s);
@@ -140,7 +146,31 @@ window.addEventListener("load", function () { setTimeout(function () {
     many();
     var h = $("big").offsetHeight;
     R("keep.sheet-added", h === 600, h);
+    containers();
   }, 300);
+  // (a container's size changed by what is beside it: on the same side of every condition asked, nothing under it
+  // is styled again; across one, what is under it is; counted as elements selected, after the sheet's change)
+  function containers() {
+    function built() { return __ossysKeptCounts()[1]; }
+    var b0 = built();
+    $("cq-grow").style.width = "420px"; $("cq-in").offsetWidth;
+    setTimeout(function () {
+      var w0 = $("cq-in").offsetWidth, b1 = built();
+      $("cq-grow").style.width = "200px"; $("cq-in").offsetWidth;
+      setTimeout(function () {
+        var w1 = $("cq-in").offsetWidth, b2 = built();
+        R("keep.container-crossed", w0 === 111 && w1 === 112 && b1 - b0 < b2 - b1, [w0, w1, b1 - b0, b2 - b1].join(","));
+        // (a container's size changed with no condition asked of it: only what used its units is styled again, not
+        // the 50 paragraphs beside it)
+        var u0 = $("cu-in").offsetWidth, s0 = built();
+        $("cu-grow").style.width = "500px"; $("cu-in").offsetWidth;
+        setTimeout(function () {
+          var u1 = $("cu-in").offsetWidth, s1 = built();
+          R("keep.container-units", u0 === 40 && u1 === 50 && s1 - s0 < 10, [u0, u1, s1 - s0].join(","));
+        }, 300);
+      }, 300);
+    }, 300);
+  }
 }, 100); });
 </script>
 </body></html>

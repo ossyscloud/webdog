@@ -3,13 +3,16 @@
 <!-- A large page for measuring style selection (run.ts --busy /select.html --settle 20, with WEBDOG_LAYOUT=times):
      ?n= cards of 20 elements each (default 500: 10,000 elements and a few more) in sections of 25, under a style
      sheet of about 330 rules as a site built from utility classes and components has them, with :has() rules
-     (?has=0 leaves them out) and the sections as query containers with @container rules (?cq=0 leaves them out).
+     (?has=0 leaves them out) and the sections as query containers with @container rules (?cq=0 leaves them out;
+     ?units=1 sizes the cards' titles in container units).
      The page builds its cards and reads offsetHeight at once (the first forced layout), then after load changes
      one card's class (the badge's "hot", which a :has() rule tests), one section's width across its container
-     query's condition and back, and a class nothing tests, each followed by a read; "SEL <what> <ms>" says what
-     each read took. -->
+     query's condition and back, a class nothing tests, classes of the container holding every card (#main: one
+     that changes its layout, one only what is drawn, one inherited) and one of a leaf (a badge), each followed by
+     a read; "SEL <what> <ms>" says what each read took. -->
 <script>
-var q = new URLSearchParams(location.search), N = Number(q.get("n") || 500), HAS = q.get("has") !== "0", CQ = q.get("cq") !== "0";
+var q = new URLSearchParams(location.search), N = Number(q.get("n") || 500), HAS = q.get("has") !== "0", CQ = q.get("cq") !== "0",
+  UNITS = q.get("units") === "1";
 var css = [];
 css.push("body { margin: 0; font: 14px sans-serif; color: #202020; }",
   "main { padding: 8px; }", "h1, h2, h3 { margin: 0 0 4px; }", "a { color: #1050a0; } a:hover { text-decoration: underline; }",
@@ -26,7 +29,8 @@ css.push("body { margin: 0; font: 14px sans-serif; color: #202020; }",
   ".c0 .title { color: #800000; } .c1 .title { color: #008000; } .c2 .title { color: #000080; } .c3 .title { color: #808000; }",
   ".c4 .title { color: #800080; } .c5 .title { color: #008080; } .c6 .title { color: #404040; }",
   ".card:not(.wide) .meta { font-size: 12px; }", ".body :is(b, strong) { font-weight: 600; }", ".icon:where([width]) { width: 16px; }",
-  ".selected { outline: 2px solid #1060c0; }", ".row:nth-child(2n) { background: #f4f4f4; }", ".x { letter-spacing: 1px; }");
+  ".selected { outline: 2px solid #1060c0; }", ".row:nth-child(2n) { background: #f4f4f4; }", ".x { letter-spacing: 1px; }",
+  ".roomy { padding: 12px; }", ".card .badge.roomy { padding: 0 12px; }", ".tinted { background-color: #fdfdfd; }", ".ink { color: #181818; }");
 // (utility classes: spacing, colours, text, borders, as utility frameworks have them; most are not used)
 var sides = { "": ["", ""], "t": ["-top", ""], "b": ["-bottom", ""], "l": ["-left", ""], "r": ["-right", ""] };
 for (var s in sides) for (var k = 0; k <= 6; k++) {
@@ -53,6 +57,7 @@ if (HAS) css.push(
 if (CQ) css.push(".grid { container: grid / inline-size; }",
   "@container grid (max-width: 400px) { .card .meta { display: none; } .card-head { display: block; } }",
   "@container grid (min-width: 900px) { .card .title { font-size: 17px; } }");
+if (CQ && UNITS) css.push(".card .title { font-size: calc(12px + 0.4cqw); }");
 document.write("<style>" + css.join("\n") + "</style>");
 </script>
 </head>
@@ -102,6 +107,13 @@ var steps = [
   function () { document.getElementById("g10").style.width = ""; read("cq-back"); },
   function () { document.querySelectorAll(".card")[N >> 1].classList.add("untested"); read("plain-class"); },
   function () { document.querySelectorAll(".card")[N >> 1].classList.remove("untested"); read("plain-class-back"); },
+  function () { document.getElementById("main").classList.add("roomy"); read("main-class"); },
+  function () { document.getElementById("main").classList.remove("roomy"); read("main-class-back"); },
+  function () { document.getElementById("main").classList.add("tinted"); read("main-paint"); },
+  function () { document.getElementById("main").classList.add("ink"); read("main-inherited"); },
+  function () { document.getElementById("main").classList.remove("tinted", "ink"); read("main-paint-back"); },
+  function () { document.querySelectorAll(".badge")[N >> 1].classList.add("roomy"); read("leaf-class"); },
+  function () { document.querySelectorAll(".badge")[N >> 1].classList.remove("roomy"); read("leaf-class-back"); },
   function () { var k = __ossysKeptCounts && __ossysKeptCounts(); console.log("SEL done " + (k ? k.join(" ") : "")); }
 ];
 window.addEventListener("load", function () {

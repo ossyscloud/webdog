@@ -31,7 +31,12 @@
  *    style and every style under it (descendant and child selectors, hints
  *    read from a table above) are selected again; and its following
  *    siblings' and theirs when a selector with "+" or "~" tests what
- *    changed (as html/restyle.c judges), by selecting its parent's again;
+ *    changed (as html/restyle.c judges), by selecting its parent's again.
+ *    A class, id, style, data- or aria- attribute that no compound before a
+ *    descendant or child combinator tests (html_restyle_attr_own) changes
+ *    its own style alone: what is under it is selected again only below an
+ *    element whose style came out otherwise, and keeps its styles below
+ *    one whose style came out the same (KEEP_KIDS_OWN);
  *  - its children, put in, taken out or their text changed: the element's
  *    own (:empty) and, where the style sheets have a structural
  *    pseudo-class or a sibling combinator anywhere, everything under it;
@@ -42,8 +47,8 @@
  *    media, the viewport and the units, the root's style, :has() where what
  *    it tests changed, a custom element defined, the document's base, and
  *    any change the document is told of without saying where.
- * Nothing is kept on a page with shadow trees or container queries, or in a
- * tree built before the page's first layout.
+ * Nothing is kept on a page with shadow trees, or in a tree built before the
+ * page's first layout.
  *
  * Each change is noted against the element with a number from a counter;
  * each box notes the number its styles were selected at. An element keeps
@@ -59,6 +64,7 @@
 #define NETSURF_HTML_KEEP_H
 
 #include <stdbool.h>
+#include <stdint.h>
 #include <libcss/libcss.h>
 
 struct html_content;
@@ -108,14 +114,24 @@ bool html_keep_begin(struct html_content *c, bool whole);
 /** The building begun is over (whole: and succeeded). */
 void html_keep_end(struct html_content *c, bool whole, bool ok);
 
+/** What is under an element may do (box->keep_kids): select theirs again
+ * (or as the notes say), keep theirs, or select theirs again, what is under
+ * them keeping theirs where theirs came out the same (the element's own
+ * style changed, and they depend on it only through what they inherit). */
+#define KEEP_KIDS_NONE	0
+#define KEEP_KIDS_ALL	1
+#define KEEP_KIDS_OWN	2
+
 /** What an element's selection was, for its new box. */
 struct keep_note {
 	unsigned seq;		/**< the number it was selected at */
-	bool kids;		/**< what is under it may keep theirs */
+	uint8_t kids;		/**< what is under it may do: KEEP_KIDS_* */
 	bool kept;		/**< its old box's styles were kept */
 	bool own;		/**< not kept only because its own style may
 				 * have changed (what is under it keeps theirs
 				 * if its style comes out the same) */
+	bool below;		/**< own, only because its parent's style
+				 * changed (KEEP_KIDS_OWN) */
 };
 
 /**
@@ -142,6 +158,10 @@ bool html_keep_on(struct html_content *c);
 bool html_keep_checking(void);
 void html_keep_compare(struct html_content *c, struct dom_node *n,
 		const css_select_results *kept, const css_select_results *fresh);
+
+/** An element's styles were selected again in place (html/restyle.c), counted
+ * as selected. */
+void html_keep_selected_in_place(struct html_content *c);
 
 /** How many elements' styles were kept, and selected, since the page began
  * (for the tests). */
