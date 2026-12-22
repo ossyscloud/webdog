@@ -273,6 +273,7 @@ const preflights = new Map<string, number>();
 // (Fetch metadata, fetchmeta.html: /sfm/<key>.<ext> and /sfm-redirect?key=&to= keep the Sec-Fetch headers of the requests to them
 // ("dest mode site user", - for a header that was not sent) under their key (each different set once), and /sfm-seen?key= says what was kept.)
 const metaSeen = new Map<string, string[]>();
+const beacons = new Map<string, string>();
 const metaKept = (req: import("node:http").IncomingMessage, key: string) =>
   metaSeen.set(key, [...new Set([...(metaSeen.get(key) ?? []), ["dest", "mode", "site", "user"].map((n) => req.headers[`sec-fetch-${n}`] ?? "-").join(" ")])]);
 const handler = (req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) => {
@@ -342,6 +343,17 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
     return;
   }
   if (url.pathname === "/data.json") { res.writeHead(200, { "content-type": "application/json" }); res.end('{"hello":"world","n":3}'); return; }
+  // (/beacon?key=: keeps what a POST brought, "<type> <body>"; /beacon-seen?key= says it, or "-")
+  if (url.pathname === "/beacon" || url.pathname === "/beacon-seen") {
+    const parts: Buffer[] = [];
+    req.on("data", (d: Buffer) => parts.push(d));
+    req.on("end", () => {
+      const key = url.searchParams.get("key") ?? "";
+      if (url.pathname === "/beacon") beacons.set(key, `${req.method} ${req.headers["content-type"] ?? "-"} ${Buffer.concat(parts).toString()}`);
+      res.writeHead(200, { "content-type": "text/plain" }); res.end(url.pathname === "/beacon" ? "" : beacons.get(key) ?? "-");
+    });
+    return;
+  }
   if (url.pathname === "/echo") {
     const parts: Buffer[] = [];
     req.on("data", (d: Buffer) => parts.push(d));
@@ -423,7 +435,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "geometry.html" ? ["geometry.scrolled-shown"]
     : page === "css.html" ? ["css.var-root-shown", "css.var-inherit-shown", "css.var-fallback-shown", "css.var-cycle-shown", "css.var-short-shown", "css.var-script-shown",
       "css.gradient-hard-stop", "css.gradient-down", "css.gradient-angle", "css.gradient-radial", "css.gradient-repeating", "css.gradient-var", "css.selector-has-shown"]
-    : page === "sticky.html" ? ["sticky.held", "sticky.gone", "sticky.no-trails"]
+    : page === "sticky.html" ? ["sticky.held", "sticky.gone", "sticky.no-trails", "sticky.fixed-drawn"]
     : page === "canvas.html" ? ["canvas.drawn-on-page", "canvas.redrawn-after-change"] // (canvas)
     : page === "fonts.html" ? ["fonts.cjk-drawn", "fonts.emoji-colour"] // (fonts)
     : page === "calc.html" ? ["calc.painted"]
@@ -555,6 +567,9 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       let wide = 0;
       if (sf) for (let x = 0; x < sf.width; x++) if (pixel(x, 30 + 12) === 0xf0a030) wide++;
       results["sticky.no-trails"] = { ok: wide > 100 && at(0xf0a030) === 40 * wide, info: `${at(0xf0a030)} orange pixels, the bar ${wide} wide` };
+      // (The fixed box: 30 by 30 in the page area's bottom right corner (above the scroll bar and status
+      // line), once, with no trace of where it was before the scrolls.)
+      results["sticky.fixed-drawn"] = { ok: at(0xa030f0) === 900, info: `${at(0xa030f0)} purple pixels` };
     } else if (page === "transforms.html") {
       // (Under NetSurf's 30-pixel toolbar. The blue box moved to 170, 40 in its row; the orange one, 50 by 20,
       // drawn twice the size; the green square of 60 turned 45 degrees about its centre (130, 50 in the fourth
@@ -897,6 +912,14 @@ async function userInput(id: number, out: () => string): Promise<void> {
   await click(300, 172, 1, 300);
   await key("KeyX", "x");
   await click(40, 220, 1, 700);
+  // (the wheel down over #box2, which prevents it, then over #box, which scrolls the page 100 down; then up over
+  // empty page, back to the top)
+  await act("pointer-move", at(300, 60));
+  await act("wheel", { ...at(300, 60), dy: -1 }, 700);
+  await act("pointer-move", at(100, 60));
+  await act("wheel", { ...at(100, 60), dy: -1 }, 700);
+  await act("pointer-move", at(600, 300));
+  await act("wheel", { ...at(600, 300), dy: 1 }, 700);
   await click(60, 265);
 }
 

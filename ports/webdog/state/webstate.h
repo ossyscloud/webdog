@@ -100,7 +100,8 @@ struct dom_node *html_state_focused(struct html_content *c);
 /** The element the address's fragment names (or NULL) is the target. */
 void html_state_target(struct html_content *c, struct dom_node *n);
 
-/** A state read from the DOM changed at an element (CSS_STATE_CHECKED...). */
+/** A state read from the DOM changed at an element (CSS_STATE_CHECKED...).
+ * (With CSS_STATE_VALID, the form and fieldsets it is in are told too.) */
 void html_state_changed(struct html_content *c, struct dom_node *n, uint32_t states);
 
 /** A dialog shown modally (or no longer), a popover opened (or closed): their states. */
@@ -120,6 +121,25 @@ bool html_state_flag(struct dom_node *n, unsigned which);
 #define HTML_STATE_POPOVER 1
 #define HTML_STATE_MODAL 2
 #define HTML_STATE_INDETERMINATE 4
+#define HTML_STATE_CUSTOM_ERROR 8
+
+/** A form control's custom validity message set (or cleared) by a script. */
+void html_state_set_custom_error(struct html_content *c, struct dom_node *n, bool on);
+
+/**
+ * An element's validity, as the constraints of HTML's forms have it: the
+ * HTML_VALID_ bits of what it fails (0: valid), or HTML_VALID_BARRED if it
+ * is not checked at all (disabled, read-only, a hidden field, not a form
+ * control...). A form or fieldset is invalid if a control in it is.
+ */
+unsigned html_state_validity(struct dom_node *n);
+#define HTML_VALID_MISSING 1	/* required and empty */
+#define HTML_VALID_TYPE 2	/* not an e-mail address, not a URL */
+#define HTML_VALID_PATTERN 4	/* not matched by its pattern */
+#define HTML_VALID_UNDER 8	/* under its min */
+#define HTML_VALID_OVER 16	/* over its max */
+#define HTML_VALID_CUSTOM 32	/* setCustomValidity */
+#define HTML_VALID_BARRED 0x100
 
 /**
  * A key the page's scripts did not prevent: Tab and Shift-Tab move focus,

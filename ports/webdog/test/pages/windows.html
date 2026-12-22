@@ -33,6 +33,7 @@ window.addEventListener("message", function (e) {
       return (cross.contentDocument === null && w !== null && threw && w.closed === false && w.parent === window && w.top === window && w.window === w) || [cross.contentDocument, threw, w.closed].join();
     });
     T("windows.frames", function () { return (frames.length === 2 && window.length === 2 && frames[1] === cross.contentWindow && frames.far === cross.contentWindow) || frames.length; });
+    T("windows.indexed", function () { return (window[0] === same.contentWindow && window[1] === cross.contentWindow && window[2] === undefined && Object.keys(window).indexOf("0") < 0) || [window[0] === same.contentWindow, window[1] === cross.contentWindow, window[2]].join(); });
     // (A message to the other origin, with the wrong target origin first: that one never arrives.)
     cross.contentWindow.postMessage({ ping: "wrong" }, location.origin);
     cross.contentWindow.postMessage({ ping: 1 }, other);

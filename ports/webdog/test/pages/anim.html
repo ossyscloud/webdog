@@ -39,6 +39,12 @@ body { margin: 0; background: #ffffff; }
 #spin { width: 20px; height: 20px; background: #a0a0a0; animation: turn 1s linear infinite; }
 @-webkit-keyframes turn { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 #var { --d: 300ms; transition: opacity var(--d) linear; }
+/* @keyframes inside @media and @supports: the last that applies */
+#kfm { height: 4px; width: 10px; animation: kfm 100s linear; }
+@keyframes kfm { from { width: 30px; } to { width: 30px; } }
+@media (min-width: 1px) { @keyframes kfm { from { width: 31px; } to { width: 31px; } } }
+@media (max-width: 1px) { @keyframes kfm { from { width: 32px; } to { width: 32px; } } }
+@supports (display: nonsense) { @keyframes kfm { from { width: 33px; } to { width: 33px; } } }
 </style></head>
 <body>
 <div id="half" class="box"></div>
@@ -62,6 +68,8 @@ body { margin: 0; background: #ffffff; }
 <div id="mq"></div>
 <div id="var"></div>
 <div id="spin"></div>
+<div id="kfm"></div>
+<div id="wa" style="width: 20px; height: 10px"></div><div id="wp" style="width: 20px; height: 10px"></div><div id="wf" style="width: 20px; height: 10px"></div>
 <script>
 function $(id) { return document.getElementById(id); }
 function cs(id, p) { return getComputedStyle($(id))[p]; }
@@ -70,6 +78,20 @@ var seen = {};
 function note(e) { var k = e.target.id + ":" + e.type; (seen[k] = seen[k] || []).push(e); }
 ["transitionrun", "transitionstart", "transitionend", "transitioncancel", "animationstart", "animationiteration", "animationend", "animationcancel"].forEach(function (t) { document.addEventListener(t, note); });
 function events(id, type) { return (seen[id + ":" + type] || []).length; }
+// (Element.animate: one running, one paused half way, one with fill forwards that finishes.)
+window.addEventListener("load", function () {
+  var a = $("wa").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 3000 });
+  var p = $("wp").animate({ opacity: [0, 1] }, 1000); p.pause(); p.currentTime = 500;
+  var f = $("wf").animate([{ opacity: 1 }, { opacity: 0.25 }], { duration: 300, fill: "forwards", easing: "ease-in" }), fdone = false, heard = 0;
+  f.finished.then(function (x) { fdone = x === f; }); f.onfinish = function () { heard++; };
+  setTimeout(function () {
+    T("anim.element-animate", function () { var o = num("wa", "opacity"), q = num("wp", "opacity"); return (a.playState === "running" && o > 0.05 && o < 0.95 && Math.abs(q - 0.5) < 0.05 && p.playState === "paused" && a instanceof Animation) || [a.playState, o, q, p.playState].join(); });
+  }, 600);
+  setTimeout(function () {
+    a.cancel();
+    T("anim.animate-finished", function () { var g = document.getAnimations(); return (fdone && heard === 1 && f.playState === "finished" && num("wf", "opacity") === 0.25 && a.playState === "idle" && num("wa", "opacity") === 1 && g.indexOf(p) >= 0 && g.indexOf(a) < 0) || [fdone, heard, f.playState, cs("wf", "opacity"), a.playState, cs("wa", "opacity"), g.length].join(); });
+  }, 1500);
+});
 window.addEventListener("load", function () {
   /* the page has been laid out: the changes that start transitions */
   setTimeout(function () {
@@ -78,6 +100,7 @@ window.addEventListener("load", function () {
     T("anim.parse-var", function () { var d = cs("var", "transitionDuration"); return d === "0.3s" || d; });
     T("anim.media-no-preference", function () { return num("mq", "width") === 77 || cs("mq", "width"); });
     T("anim.media-reduce-not", function () { return num("mq", "height") === 5 || cs("mq", "height"); });
+    T("anim.keyframes-in-media", function () { return num("kfm", "width") === 31 || cs("kfm", "width"); });
     T("anim.matchmedia", function () { return (matchMedia("(prefers-reduced-motion: no-preference)").matches && !matchMedia("(prefers-reduced-motion: reduce)").matches) || "wrong"; });
     /* the desktop's reduced-motion setting turned on meanwhile (run.ts, motion): the list hears it, the style sheets see it */
     var mql = matchMedia("(prefers-reduced-motion: reduce)"), heard = [];

@@ -20,6 +20,7 @@ body { margin: 0; font: 14px sans-serif; }
 <a id="lnk" href="#navigated">link</a>
 <div id="done"></div>
 <div id="echo" style="position: absolute; left: 400px; top: 160px">-</div>
+<div style="height: 3000px"></div>
 <script>
 // The runner (../run.ts) moves the pointer, clicks and types at the places above (under NetSurf's toolbar),
 // once this page says input.ready; a click on #done ends it, and the checks are made from what was heard.
@@ -49,6 +50,12 @@ t1.addEventListener("focus", function () { focusedSeen = document.activeElement;
 window.addEventListener("keydown", note);
 document.getElementById("lnk").addEventListener("click", function (e) { note(e); e.preventDefault(); });
 document.getElementById("done").addEventListener("click", function () { setTimeout(report, 400); });
+// (The wheel: over #box2, whose listener prevents it, the page stays put; over #box it scrolls, though the
+// document's listener tries to prevent it too: a listener there is passive unless it says otherwise.)
+var wheels = [], scrolled = [];
+document.getElementById("box2").addEventListener("wheel", function (e) { note(e); e.preventDefault(); setTimeout(function () { scrolled.push(scrollY); }, 300); });
+box.addEventListener("wheel", function (e) { note(e); setTimeout(function () { scrolled.push(scrollY); }, 300); });
+document.addEventListener("wheel", function (e) { e.preventDefault(); wheels.push(e.defaultPrevented); });
 
 function of(type, on) { return log.filter(function (x) { return x.type === type && (!on || x.on === on) && x.at !== "window"; }); }
 function order(on, types) { return log.filter(function (x) { return x.on === on && x.at !== "window" && types.indexOf(x.type) >= 0; }).map(function (x) { return x.type; }).join(","); }
@@ -74,6 +81,10 @@ function report() {
   T("input.change-on-blur", function () { var c = of("change", "t1"); return (c.length === 1 && c[0].v === "h" && order("t1", ["change", "blur"]) === "change,blur") || c.length + " " + order("t1", ["change", "blur"]); });
   T("input.window-listener", function () { var w = log.filter(function (x) { return x.at === "window" && x.type === "keydown" && x.on === "t1"; }); return w.length === 3 || w.length; });
   T("input.key-prevented", function () { return (t2.value === "" && of("keydown", "t2").length === 1 && of("input", "t2").length === 0) || JSON.stringify(t2.value) + " " + of("keydown", "t2").length; });
+  T("input.wheel", function () {
+    var a = of("wheel", "box2")[0], b = of("wheel", "box")[0];
+    return (a && b && a.e instanceof WheelEvent && a.e.deltaY === 100 && a.e.clientX === 300 && b.e.deltaY === 100 && wheels.join() === "true,false,false" && scrolled.join() === "0,100") || [a && a.e.deltaY, b && b.e.deltaY, wheels.join(), scrolled.join()].join(" ");
+  });
   T("input.link-prevented", function () { return (location.hash === "" && of("click", "lnk").length === 1) || location.hash; });
 }
 R("input.ready", true);

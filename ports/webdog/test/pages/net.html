@@ -150,6 +150,11 @@ if (typeof ReadableStream === "function") {
   // A link with the download attribute, clicked by script, saves the Blob (run.ts looks for the file).
   var da = document.createElement("a"); da.href = URL.createObjectURL(new Blob(["downloaded bytes\u0000\u0001"], { type: "application/x-test" })); da.download = "blobdl.bin"; document.body.appendChild(da);
   setTimeout(function () { da.click(); }, 500);
+  // navigator.sendBeacon: a POST the server keeps, read back from it.
+  var bok = navigator.sendBeacon("/beacon?key=b1", "beacon text"), big = navigator.sendBeacon("/beacon?key=b2", new Array(70000).join("x"));
+  setTimeout(function () { fetch("/beacon-seen?key=b1").then(function (r) { return r.text(); }).then(function (t) {
+    R("net.beacon", bok === true && big === false && t === "POST text/plain;charset=UTF-8 beacon text", bok + " " + big + " [" + t + "]");
+  }, function (e) { R("net.beacon", false, "threw " + e); }); }, 800);
 })();
 </script>
 </body></html>

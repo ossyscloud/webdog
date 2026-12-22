@@ -124,6 +124,7 @@ blob.xhr-post-bytes
 blob.formdata
 blob.object-url-fetch
 blob.object-url-revoked
+net.beacon
 blob.object-url-img
 blob.object-url-css
 blob.object-url-frame
@@ -238,6 +239,8 @@ geometry.flex-item-width
 geometry.intrinsic-widths
 style.computed-intrinsic
 geometry.flex-absolute-child
+geometry.baseline-flex
+geometry.baseline-inline-block
 geometry.flex-items-blockified
 geometry.scrollbar-none
 style.computed-contents
@@ -372,6 +375,7 @@ css.gradient-invalid-dropped
 css.var-script
 sticky.scrolled
 sticky.computed
+sticky.fixed-follows
 calc.sub-pct
 calc.pct-rem
 calc.min
@@ -398,6 +402,7 @@ calc.invalid-dropped
 calc.number-length-dropped
 calc.painted
 sticky.no-trails
+sticky.fixed-drawn
 webfonts.swap-fallback-first
 webfonts.block-early
 webfonts.references
@@ -522,6 +527,7 @@ grid.stretched-percent-height
 flex.line-min-height
 css.media-zero-length
 inline.spaces-kept
+inline.button-baseline
 grid.done
 grid.painted
 styles.before
@@ -542,7 +548,10 @@ anim.parse-animation
 anim.parse-var
 anim.media-no-preference
 anim.media-reduce-not
+anim.keyframes-in-media
 anim.matchmedia
+anim.element-animate
+anim.animate-finished
 anim.motion-live-event
 anim.motion-live-css
 anim.transition-midway
@@ -630,6 +639,7 @@ input.typing-kept
 input.change-on-blur
 input.window-listener
 input.key-prevented
+input.wheel
 input.link-prevented
 input.ready
 urlbar.ready
@@ -646,6 +656,7 @@ windows.same-calls
 windows.message-from-cross
 windows.cross-restricted
 windows.frames
+windows.indexed
 windows.message-reply
 windows.target-origin
 windows.self-message
@@ -784,6 +795,8 @@ layer.statement
 layer.nested
 layer.media
 layer.media-not
+layer.order
+selector.lang
 media.nested-not
 media.nested
 supports.declaration
@@ -856,6 +869,8 @@ jsonmodules.unknown-attribute
 # :focus-visible given by the pointer and the keyboard (the runner's stateInput), a hover restyled in place, no
 # restyle for the pointer over elements no rule tests, transitions both ways, details, dialog, popover, [hidden].
 state.ready
+state.invalid
+state.valid-restyle
 state.hidden
 state.details-closed
 state.no-rebuild
@@ -942,6 +957,8 @@ canvas.dash
 canvas.image-data
 canvas.draw-image-element
 canvas.text-ink
+canvas.shadow
+canvas.stroke-text
 canvas.measure-text
 canvas.to-data-url
 canvas.resize-clears

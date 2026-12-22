@@ -71,7 +71,11 @@ function addListener(type, fn, options) {
 	if (o.signal && o.signal.aborted) return;
 	const l = listenersOf(this, type, true);
 	if (l.some((x) => x.fn === fn && x.capture === capture)) return;
-	const entry = { fn, capture, once: !!o.once, removed: false };
+	/* (passive: its preventDefault does nothing; by default so for the wheel and touches on the window,
+	 * the document and its root and body, as browsers have it) */
+	const passive = o.passive !== undefined ? !!o.passive : /^(wheel|mousewheel|touchstart|touchmove)$/.test(type) &&
+		(this === G || this.nodeType === 9 || (this.ownerDocument && (this === this.ownerDocument.documentElement || this === this.ownerDocument.body)));
+	const entry = { fn, capture, once: !!o.once, passive, removed: false };
 	l.push(entry);
 	if (o.signal) o.signal.addEventListener("abort", () => removeListener.call(this, type, fn, capture));
 	/* (The window hears NetSurf's events through the document, the last node libdom brings them to.) */
@@ -89,6 +93,8 @@ function removeListener(type, fn, options) {
 	const i = l.findIndex((x) => x.fn === fn && x.capture === capture);
 	if (i >= 0) { l[i].removed = true; l.splice(i, 1); }
 }
+/* (events in a passive listener's hands: their preventDefault does nothing) */
+const passiveNow = new WeakSet();
 /* Calls the listeners of one target for one phase (1 capture, 2 target, 3 bubble). */
 let currentEvent; /* window.event: the event whose listeners are running */
 function invoke(t, e, phase, st) {
@@ -100,7 +106,9 @@ function invoke(t, e, phase, st) {
 	if (l) for (const x of l.slice()) {
 		if (x.removed || (phase === 1 && !x.capture) || (phase === 3 && x.capture)) continue;
 		if (x.once) removeListener.call(t, e.type, x.fn, x.capture);
+		if (x.passive) passiveNow.add(e);
 		try { typeof x.fn === "function" ? x.fn.call(t, e) : x.fn.handleEvent(e); } catch (err) { reportError(err); }
+		if (x.passive) passiveNow.delete(e);
 		if (st.immediate) break;
 	}
 	/* (The on... handler, for events scripts make: NetSurf's own events reach it in the bindings.) */
@@ -177,6 +185,10 @@ function upgradeNative(e) {
 		try { Object.defineProperty(e, "offsetX", { get: offset(0), configurable: true }); Object.defineProperty(e, "offsetY", { get: offset(1), configurable: true }); } catch (x) { }
 		if (pointer) for (const [k, v] of [["pointerId", 1], ["pointerType", "mouse"], ["isPrimary", true], ["width", 1], ["height", 1],
 			["pressure", d.buttons ? 0.5 : 0], ["tangentialPressure", 0], ["tiltX", 0], ["tiltY", 0], ["twist", 0]]) own(k, v);
+		if (e.type === "wheel") {
+			C = G.WheelEvent;
+			for (const [k, v] of [["deltaX", d.deltaX], ["deltaY", d.deltaY], ["deltaZ", 0], ["deltaMode", 0]]) own(k, v);
+		}
 	} else if (d.kind === 2) {
 		C = G.KeyboardEvent;
 		for (const [k, v] of [["key", d.key], ["code", d.code], ["location", d.location], ["repeat", d.repeat], ["isComposing", false],
@@ -257,12 +269,23 @@ eventClass("TransitionEvent", ["propertyName", "elapsedTime", "pseudoElement"], 
 eventClass("AnimationEvent", ["animationName", "elapsedTime", "pseudoElement"], { animationName: "", elapsedTime: 0, pseudoElement: "" });
 /* (What NetSurf calls for CSS transitions and animations: html/anim.c.) */
 def(N, "animEvent", function (type, el, name, elapsed) {
+	if (type === "ossys-finish" || type === "ossys-cancel") {
+		const a = scriptAnims.get(Number(name));
+		if (!a || a._state !== "running") return;
+		if (type === "ossys-finish") a._finish(); else a.cancel();
+		return;
+	}
 	if (!el) return;
 	const t = type.startsWith("transition");
 	const e = t ? new TransitionEvent(type, { bubbles: true, cancelable: type === "transitionend", propertyName: name, elapsedTime: elapsed })
 		: new AnimationEvent(type, { bubbles: true, animationName: name, elapsedTime: elapsed });
 	el.dispatchEvent(e);
 });
+{
+	/* (in a passive listener, preventDefault does nothing: addListener) */
+	const prevent = EventP.preventDefault;
+	if (prevent) Object.defineProperty(EventP, "preventDefault", { value: function () { if (!passiveNow.has(this)) return prevent.call(this); }, configurable: true, writable: true });
+}
 Object.defineProperty(EventP, "composedPath", { value: function () { const p = []; for (let n = this.target; n; n = parentOrHost(n)) p.push(n); p.push(G); return p; }, configurable: true, writable: true });
 
 /* A plain EventTarget, for objects of our own (XMLHttpRequest, AbortSignal, ...). Its methods are
@@ -325,6 +348,198 @@ def(G, "AbortSignal", AbortSignal);
 /* (new EventTarget() and its subclasses are ours; nodes are still EventTargets to instanceof.) */
 Object.defineProperty(Target, Symbol.hasInstance, { value: (o) => o !== null && typeof o === "object" && (Target.prototype.isPrototypeOf(o) || EventTargetP.isPrototypeOf(o) || o === G) });
 def(G, "EventTarget", Target);
+
+/* ---- Element.animate (the Web Animations API, a minimal one): html/anim.c runs it as it runs CSS animations,
+ * from keyframes written as a @keyframes rule's. What it animates is what CSS animations do there (colours,
+ * lengths, opacity, transform, visibility). Its timeline is the document's; playbackRate stays 1; composite
+ * and iterationStart are not read; getAnimations() lists the script's animations alone. ---- */
+const scriptAnims = new Map(); /* number -> Animation */
+let animCount = 0;
+/* (property names as CSS's: kebab, with the style attribute's) */
+function keyframesText(frames) {
+	if (frames == null) return "";
+	let list = frames;
+	if (!Array.isArray(frames) && typeof frames[Symbol.iterator] !== "function") {
+		/* (property-indexed: { opacity: [0, 1] }) */
+		const keys = Object.keys(frames).filter((k) => k !== "offset" && k !== "easing" && k !== "composite");
+		const n = Math.max(0, ...keys.map((k) => Array.isArray(frames[k]) ? frames[k].length : 1));
+		list = [];
+		for (let i = 0; i < n; i++) {
+			const f = {};
+			for (const k of keys) { const v = frames[k]; const a = Array.isArray(v) ? v : [v]; if (i < a.length) f[k] = a.length === 1 && n > 1 ? (i === n - 1 ? a[0] : undefined) : a[i]; }
+			if (Array.isArray(frames.offset) && frames.offset[i] != null) f.offset = frames.offset[i];
+			if (Array.isArray(frames.easing) ? frames.easing[i] : frames.easing) f.easing = Array.isArray(frames.easing) ? frames.easing[i] : frames.easing;
+			list.push(f);
+		}
+	} else list = [...frames];
+	if (list.length === 0) return "";
+	/* (offsets: those given; the others spread evenly between them; a lone keyframe is the end) */
+	const off = list.map((f) => f.offset == null ? null : Number(f.offset));
+	if (list.length === 1 && off[0] == null) off[0] = 1;
+	if (off[0] == null) off[0] = 0;
+	if (off[off.length - 1] == null) off[off.length - 1] = 1;
+	for (let i = 1; i < off.length; i++) if (off[i] == null) {
+		let j = i; while (off[j] == null) j++;
+		for (let k = i; k < j; k++) off[k] = off[i - 1] + (off[j] - off[i - 1]) * (k - i + 1) / (j - i + 1);
+		i = j;
+	}
+	for (let i = 0; i < off.length; i++) if (!(off[i] >= 0 && off[i] <= 1) || (i > 0 && off[i] < off[i - 1])) throw new TypeError("Offsets must be in order, from 0 to 1");
+	return list.map((f, i) => {
+		const decls = [];
+		for (const k of Object.keys(f)) {
+			if (k === "offset" || k === "composite" || f[k] === undefined) continue;
+			if (k === "easing") { decls.push("animation-timing-function: " + f[k]); continue; }
+			decls.push(kebab(k) + ": " + String(f[k]).replace(/[;{}]/g, ""));
+		}
+		return (off[i] * 100) + "% { " + decls.join("; ") + " }";
+	}).join(" ");
+}
+const playStates = { idle: 1, running: 1, paused: 1, finished: 1 };
+class KeyframeEffect {
+	constructor(target, frames, options) {
+		const o = typeof options === "number" ? { duration: options } : Object(options || {});
+		this.target = target;
+		this._text = keyframesText(frames);
+		this._frames = frames;
+		this._timing = {
+			duration: o.duration === "auto" || o.duration == null ? 0 : Number(o.duration),
+			delay: Number(o.delay || 0), endDelay: Number(o.endDelay || 0),
+			iterations: o.iterations == null ? 1 : Number(o.iterations),
+			direction: o.direction || "normal", fill: o.fill || "auto", easing: o.easing || "linear",
+		};
+		if (!(this._timing.duration >= 0) || !(this._timing.iterations >= 0)) throw new TypeError("Bad timing");
+	}
+	getTiming() { return Object.assign({}, this._timing, { iterationStart: 0 }); }
+	getComputedTiming() {
+		const t = this._timing, active = t.duration * t.iterations;
+		return Object.assign(this.getTiming(), { activeDuration: active, endTime: Math.max(0, t.delay + active + t.endDelay) });
+	}
+	updateTiming(o) { Object.assign(this._timing, o || {}); }
+	getKeyframes() { return Array.isArray(this._frames) ? this._frames.map((f) => Object.assign({}, f)) : []; }
+}
+class Animation extends Target {
+	constructor(effect, timeline) {
+		super();
+		this.effect = effect || null;
+		this.timeline = timeline === undefined ? G.document.timeline : timeline;
+		this.id = "";
+		this.playbackRate = 1;
+		this.onfinish = null; this.oncancel = null; this.onremove = null;
+		Object.defineProperty(this, "_n", { value: ++animCount });
+		this._state = "idle";
+		this._held = null; /* (the current time while paused or finished or idle) */
+		this._started = 0;
+		this._newFinished();
+		this.ready = Promise.resolve(this);
+	}
+	_newFinished() {
+		let ok, no;
+		this.finished = new Promise((a, b) => { ok = a; no = b; });
+		this.finished.catch(() => { });
+		this._done = ok; this._fail = no;
+	}
+	get playState() { return this._state; }
+	get pending() { return false; }
+	get replaceState() { return "active"; }
+	get startTime() { return this._state === "running" ? this._started : null; }
+	set startTime(v) { if (v != null) { this.currentTime = performance.now() - Number(v); } }
+	get currentTime() {
+		if (this._state === "running") return performance.now() - this._started;
+		return this._held;
+	}
+	set currentTime(v) {
+		if (v == null) return;
+		const t = Number(v);
+		if (this._state === "running") this._run(t);
+		else { this._held = t; if (this._state === "idle") this._state = "paused"; this._run(t); N.anim("pause", this.effect && this.effect.target, this._n); }
+	}
+	get _end() { const t = this.effect ? this.effect._timing : null; return t ? Math.max(0, t.delay + t.duration * t.iterations + t.endDelay) : 0; }
+	_fill() {
+		const f = this.effect._timing.fill;
+		return f === "forwards" ? 1 : f === "backwards" ? 2 : f === "both" ? 3 : 0;
+	}
+	_run(from) {
+		const e = this.effect;
+		if (!e || !e.target) return;
+		const t = e._timing, dirs = ["normal", "reverse", "alternate", "alternate-reverse"];
+		scriptAnims.set(this._n, this);
+		this._started = performance.now() - from;
+		if (!N.anim("play", e.target, this._n, e._text, t.easing, t.duration, t.delay, Number.isFinite(t.iterations) ? t.iterations : -1,
+			Math.max(0, dirs.indexOf(t.direction)), this._fill(), from)) {
+			/* (no box: nothing to see; it runs to its end in time all the same) */
+			const left = this._end - from;
+			setTimeout(() => { if (this._state === "running" && this._n) this._finish(); }, Math.max(0, left));
+		}
+	}
+	play() {
+		if (this._state === "running") return;
+		let from = this._held;
+		if (this._state === "paused" && from != null) {
+			const t = N.anim("resume", this.effect && this.effect.target, this._n);
+			this._state = "running";
+			if (t < 0) this._run(from); else this._started = performance.now() - t;
+			return;
+		}
+		if (this._state === "finished" || from == null || from >= this._end) from = 0;
+		if (this._state === "finished") this._newFinished();
+		this._state = "running";
+		this._run(from);
+	}
+	pause() {
+		if (this._state === "paused") return;
+		if (this._state === "idle" || this._state === "finished") { this._held = this._state === "finished" ? this._end : 0; if (this._state === "finished") this._newFinished(); this._state = "paused"; this._run(this._held); }
+		const t = N.anim("pause", this.effect && this.effect.target, this._n);
+		this._held = t >= 0 ? t : this.currentTime;
+		this._state = "paused";
+	}
+	finish() {
+		if (!Number.isFinite(this._end)) throw new DOMException("Cannot finish an infinite animation", "InvalidStateError");
+		if (this._fill() & 1) this._run(this._end);
+		this._finish();
+	}
+	cancel() {
+		if (this._state === "idle") return;
+		if (this.effect && this.effect.target) N.anim("cancel", this.effect.target, this._n);
+		scriptAnims.delete(this._n);
+		this._state = "idle";
+		this._held = null;
+		this._fail(new DOMException("The animation was cancelled", "AbortError"));
+		this._newFinished();
+		this.dispatchEvent(new Event("cancel"));
+	}
+	reverse() { throw new DOMException("reverse() is not supported", "NotSupportedError"); }
+	updatePlaybackRate(r) { if (Number(r) !== 1) throw new DOMException("playbackRate other than 1 is not supported", "NotSupportedError"); }
+	persist() { }
+	commitStyles() { }
+	_finish() {
+		if (this._state === "finished") return;
+		/* (with no fill forwards, its effect goes now) */
+		if (!(this._fill() & 1) && this.effect && this.effect.target) { N.anim("cancel", this.effect.target, this._n); scriptAnims.delete(this._n); }
+		this._state = "finished";
+		this._held = this._end;
+		this._done(this);
+		const ev = new Event("finish");
+		try { Object.defineProperty(ev, "currentTime", { value: this._end }); Object.defineProperty(ev, "timelineTime", { value: performance.now() }); } catch (x) { }
+		/* (onfinish too: Target dispatches to on... handlers) */
+		queueMicrotask(() => this.dispatchEvent(ev));
+	}
+}
+def(G, "Animation", Animation);
+def(G, "KeyframeEffect", KeyframeEffect);
+def(G, "AnimationEffect", KeyframeEffect);
+if (DocumentP) {
+	const timeline = { get currentTime() { return performance.now(); } };
+	getter(DocumentP, "timeline", function () { return timeline; });
+	def(DocumentP, "getAnimations", function () { return [...scriptAnims.values()].filter((a) => a._state !== "idle"); });
+}
+def(ElementP || HTMLElementP, "animate", function (frames, options) {
+	const o = typeof options === "object" && options !== null ? options : {};
+	const a = new Animation(new KeyframeEffect(this, frames, options));
+	if (o.id) a.id = String(o.id);
+	a.play();
+	return a;
+});
+def(ElementP || HTMLElementP, "getAnimations", function () { return [...scriptAnims.values()].filter((a) => a._state !== "idle" && a.effect && a.effect.target === this); });
 
 /* ---- the tree --------------------------------------------------------- */
 
@@ -549,7 +764,7 @@ function matchCompound(e, c, scope) {
 		case "optional": if (e.hasAttribute("required")) return false; break;
 		/* (OSSys element state: html/webstate.c) */
 		case "hover": case "active": case "focus": case "focus-within": case "focus-visible": case "target": case "open": case "modal":
-		case "popover-open": case "placeholder-shown": case "indeterminate": case "read-only": case "read-write":
+		case "popover-open": case "placeholder-shown": case "indeterminate": case "read-only": case "read-write": case "valid": case "invalid":
 			if (!N.state("is", e, p.name)) return false; break;
 		case "visited": case "never": return false;
 		default: break;
@@ -1121,8 +1336,9 @@ if (FormP) {
 		return a;
 	});
 	def(FormP, "requestSubmit", function () { if (this.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })) && this.submit) this.submit(); });
-	def(FormP, "reportValidity", function () { return true; });
-	def(FormP, "checkValidity", function () { return true; });
+	/* (Each invalid control told so, by an "invalid" event; true if none is.) */
+	def(FormP, "checkValidity", function () { let ok = true; for (const e of this.querySelectorAll("input, select, textarea, button")) if (e.checkValidity && !e.checkValidity()) ok = false; return ok; });
+	def(FormP, "reportValidity", function () { return this.checkValidity(); });
 }
 
 /* ---- the document --------------------------------------------------------- */
@@ -1483,6 +1699,9 @@ const framesView = new Proxy(G, {
 	has(t, k) { return (typeof k === "string" && /^(0|[1-9]\d*)$/.test(k)) ? +k < N.frameList().length : k in G; },
 });
 getter(G, "frames", () => framesView, () => { });
+/* (window[i] is the i-th frame's window, as frames[i]: the global object cannot be a view, so the first 64
+ * indices are accessors on it, not enumerated; past the frames they give undefined.) */
+for (let i = 0; i < 64; i++) Object.defineProperty(G, i, { get() { const l = frameWindows(); return l[i] ? windowOf(l[i][1]) : undefined; }, set() { }, configurable: true, enumerable: false });
 def(G, "postMessage", function postMessage(data, o) { N.postMessage(null, cloneOut(data), targetOf(o)); });
 /* (What ossys_native.c calls when a message comes: a MessageEvent at the window, its source the sender's
  * window as this page may see it.) */
@@ -1507,7 +1726,26 @@ def(G, "reportError", reportError);
 const nav = G.navigator;
 for (const [k, v] of Object.entries({ language: "en-GB", languages: ["en-GB", "en"], onLine: true, maxTouchPoints: 0, hardwareConcurrency: 1, webdriver: false, doNotTrack: null, cookieEnabled: true }))
 	try { if (!(k in nav)) Object.defineProperty(nav, k, { value: v, configurable: true }); } catch (e) { }
-try { if (!("sendBeacon" in nav)) def(nav, "sendBeacon", () => true); } catch (e) { }
+/* (navigator.sendBeacon: a POST of the data through the page's own fetch, sent with the cookies and never
+ * read; no-cors unless a Blob's type is not one a form may send, as browsers have it. False for more than
+ * 64 KiB; a URL that cannot be parsed, or not http(s), is a TypeError.) */
+try {
+	def(nav, "sendBeacon", function sendBeacon(url, data) {
+		if (arguments.length < 1) throw new TypeError("sendBeacon: 1 argument required");
+		const u = new URL(String(url), G.document.baseURI || G.location.href);
+		if (!/^https?:$/.test(u.protocol)) throw new TypeError("sendBeacon: the URL must be http or https");
+		let size = 0, cors = false;
+		if (data === undefined || data === null) data = null;
+		else if (typeof data === "string" || typeof data !== "object") { data = String(data); size = new TextEncoder().encode(data).length; }
+		else if (typeof Blob === "function" && data instanceof Blob) { size = data.size; cors = data.type !== "" && !/^(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)(;|$)/i.test(data.type); }
+		else if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) size = data.byteLength;
+		else if (typeof URLSearchParams === "function" && data instanceof URLSearchParams) size = String(data).length;
+		if (size > 65536) return false;
+		try { G.fetch(u.href, { method: "POST", body: data, mode: cors ? "cors" : "no-cors", credentials: "include", keepalive: true, cache: "no-store" }).catch(() => { }); }
+		catch (e) { return false; }
+		return true;
+	});
+} catch (e) { }
 try { if (!("clipboard" in nav)) def(nav, "clipboard", { writeText: () => Promise.resolve(), readText: () => Promise.resolve("") }); } catch (e) { }
 
 /* Base64. */
@@ -3114,12 +3352,52 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 		Object.defineProperty(P, name, { get: d.get, set(v) { d.set.call(this, v); S("changed", this, bits); }, configurable: true, enumerable: true });
 	};
 	const InputP = protoOf("HTMLInputElement");
-	after(InputP, "checked", 0x40);
-	after(InputP, "value", 0x100);
-	after(protoOf("HTMLTextAreaElement"), "value", 0x100);
+	/* (and :valid, :invalid: 0x8000) */
+	after(InputP, "checked", 0x8040);
+	after(InputP, "value", 0x8100);
+	after(protoOf("HTMLTextAreaElement"), "value", 0x8100);
+	after(protoOf("HTMLOptionElement"), "selected", 0x8040);
+	after(protoOf("HTMLSelectElement"), "value", 0x8000);
+	after(protoOf("HTMLSelectElement"), "selectedIndex", 0x8000);
 	const indeterminate = new WeakSet();
 	if (InputP) getter(InputP, "indeterminate", function () { return indeterminate.has(this); },
 		function (v) { if (v) indeterminate.add(this); else indeterminate.delete(this); S("indeterminate", this, !!v); });
+	/* (Constraint validation: what a control fails is html/webstate.c's, as :valid and :invalid have
+	 * it; a script's message, setCustomValidity's, kept here and told there.) */
+	const customs = new WeakMap();
+	const flags = { valueMissing: 1, typeMismatch: 2, patternMismatch: 4, rangeUnderflow: 8, rangeOverflow: 16, customError: 32 };
+	const vbits = (e) => { const v = S("validity", e); return typeof v === "number" ? v : 0x100; };
+	class ValidityState {
+		constructor(key, e) { if (key !== flags) throw new TypeError("Illegal constructor"); Object.defineProperty(this, "_e", { value: e }); }
+		get valid() { const v = vbits(this._e); return v === 0 || v === 0x100; }
+		get badInput() { return false; }
+		get stepMismatch() { return false; }
+		get tooLong() { return false; }
+		get tooShort() { return false; }
+	}
+	for (const k of Object.keys(flags)) Object.defineProperty(ValidityState.prototype, k, { get() { const v = vbits(this._e); return v !== 0x100 && (v & flags[k]) !== 0; }, configurable: true, enumerable: true });
+	def(G, "ValidityState", ValidityState);
+	const messages = [[32, null], [1, "Please fill in this field."], [2, "Please enter a valid value."], [4, "Please match the requested format."], [8, "Value must be greater than or equal to the minimum."], [16, "Value must be less than or equal to the maximum."]];
+	const states = new WeakMap();
+	for (const P of [InputP, protoOf("HTMLSelectElement"), protoOf("HTMLTextAreaElement"), protoOf("HTMLButtonElement"), protoOf("HTMLFieldSetElement"), protoOf("HTMLOutputElement")]) {
+		if (!P) continue;
+		getter(P, "validity", function () { let v = states.get(this); if (!v) states.set(this, v = new ValidityState(flags, this)); return v; });
+		getter(P, "willValidate", function () { return vbits(this) !== 0x100 && this.localName !== "fieldset" && this.localName !== "output"; });
+		getter(P, "validationMessage", function () {
+			const v = vbits(this);
+			if (v === 0x100) return "";
+			for (const [bit, text] of messages) if (v & bit) return text === null ? customs.get(this) || "" : text;
+			return "";
+		});
+		def(P, "setCustomValidity", function (message) { const m = String(message); if (m) customs.set(this, m); else customs.delete(this); S("custom", this, m !== ""); });
+		def(P, "checkValidity", function () {
+			const v = this.localName === "fieldset" || this.localName === "output" ? 0x100 : vbits(this);
+			if (v === 0 || v === 0x100) return true;
+			this.dispatchEvent(new Event("invalid", { cancelable: true }));
+			return false;
+		});
+		def(P, "reportValidity", function () { return this.checkValidity(); });
+	}
 	/* (details and dialog elements: open; a dialog's methods. Their elements are HTMLElements here.) */
 	const isA = (e, name) => e.localName === name;
 	getter(HTMLElementP, "open", function () { return isA(this, "details") || isA(this, "dialog") ? this.hasAttribute("open") : undefined; },
@@ -3163,7 +3441,7 @@ if (HCP && N.canvas) {
 	/* (canvas2d.c's operations and path commands, by number) */
 	const ATTACH = 0, RESIZE = 1, SAVE = 2, RESTORE = 3, COLOR = 4, STYLE_COLOR = 5, STYLE_GRADIENT = 6, STYLE_PATTERN = 7,
 		ALPHA = 8, COMPOSITE = 9, LINE = 10, DASH = 11, TRANSFORM = 12, MATRIX = 13, PATH = 14, FILL = 15, STROKE = 16,
-		CLIP = 17, POINT = 18, RECT = 19, DRAWIMAGE = 20, GETIMAGE = 21, PUTIMAGE = 22, TEXT = 23, MEASURE = 24, DATAURL = 25, PNG = 26;
+		CLIP = 17, POINT = 18, RECT = 19, DRAWIMAGE = 20, GETIMAGE = 21, PUTIMAGE = 22, TEXT = 23, MEASURE = 24, DATAURL = 25, PNG = 26, SHADOW = 27;
 	const P_MOVE = 0, P_LINE = 1, P_BEZIER = 2, P_QUAD = 3, P_ARC = 4, P_ELLIPSE = 5, P_RECT = 6, P_ROUNDRECT = 7, P_ARCTO = 8, P_CLOSE = 9, P_NEW = 10;
 	const names = ["CanvasRenderingContext2D", "Path2D", "ImageData", "CanvasGradient", "CanvasPattern", "TextMetrics"];
 	const contexts = new WeakMap();
@@ -3332,7 +3610,7 @@ if (HCP && N.canvas) {
 			this._canvas = canvas; this._id = id; this._s = defaults(); this._stack = [];
 		}
 		get canvas() { return this._canvas; }
-		_reset() { this._s = defaults(); this._stack.length = 0; CV(RESIZE, this._id, this._canvas.width, this._canvas.height); }
+		_reset() { this._s = defaults(); this._stack.length = 0; this._sh = undefined; CV(RESIZE, this._id, this._canvas.width, this._canvas.height); }
 		reset() { this._reset(); }
 		isContextLost() { return false; }
 		getContextAttributes() { return { alpha: true, colorSpace: "srgb", desynchronized: false, willReadFrequently: false }; }
@@ -3358,6 +3636,15 @@ if (HCP && N.canvas) {
 		_sync(which) {
 			const s = this._s, v = which ? s.ss : s.fs;
 			if (typeof v !== "string" && v instanceof CanvasGradient && v._ver !== (which ? s.sv : s.fv)) this._style(which, v);
+			this._shadow();
+		}
+		/* (the shadow, sent before drawing when it is not what was sent last) */
+		_shadow() {
+			const s = this._s, key = s.shadowColor + " " + s.shadowBlur + " " + s.shadowOffsetX + " " + s.shadowOffsetY;
+			if (key === this._sh) return;
+			this._sh = key;
+			const c = parseColour(s.shadowColor) || [0, 0, 0, 0];
+			CV(SHADOW, this._id, c[0], c[1], c[2], c[3], s.shadowBlur, s.shadowOffsetX, s.shadowOffsetY);
 		}
 		get fillStyle() { return this._s.fs; } set fillStyle(v) { this._style(0, v); }
 		get strokeStyle() { return this._s.ss; } set strokeStyle(v) { this._style(1, v); }
@@ -3394,7 +3681,7 @@ if (HCP && N.canvas) {
 		get lineDashOffset() { return this._s.doff; } set lineDashOffset(v) { v = +v; if (Number.isFinite(v)) { this._s.doff = v; CV(DASH, this._id, this._s.dash.some((x) => x > 0) ? this._s.dash : [], v); } }
 		get imageSmoothingEnabled() { return this._s.smooth; } set imageSmoothingEnabled(v) { this._s.smooth = !!v; }
 		get imageSmoothingQuality() { return this._s.quality; } set imageSmoothingQuality(v) { if (["low", "medium", "high"].includes(v)) this._s.quality = v; }
-		/* (shadows and filters are kept and not drawn) */
+		/* (shadows are drawn; filters are kept and not drawn) */
 		get shadowColor() { return this._s.shadowColor; } set shadowColor(v) { const c = parseColour(String(v)); if (c) this._s.shadowColor = serialise(c); }
 		get shadowBlur() { return this._s.shadowBlur; } set shadowBlur(v) { v = +v; if (v >= 0 && Number.isFinite(v)) this._s.shadowBlur = v; }
 		get shadowOffsetX() { return this._s.shadowOffsetX; } set shadowOffsetX(v) { v = +v; if (Number.isFinite(v)) this._s.shadowOffsetX = v; }
@@ -3434,6 +3721,7 @@ if (HCP && N.canvas) {
 			else if (img && img.nodeType === 1 && img.localName === "img") { if (!N.imageDrawable(img)) return; src = img; }
 			else throw new TypeError("The provided value is not of type 'CanvasImageSource'.");
 			if (a.length !== 2 && a.length !== 4 && a.length !== 8) throw new TypeError("Failed to execute 'drawImage': " + (a.length + 1) + " arguments is not valid.");
+			this._shadow();
 			CV(DRAWIMAGE, this._id, 0, src, a.length + 1, ...a.map(Number));
 		}
 		createImageData(a, b) { return a instanceof ImageData ? new ImageData(a.width, a.height) : new ImageData(Math.abs(a), Math.abs(b)); }
@@ -3453,7 +3741,7 @@ if (HCP && N.canvas) {
 			const a = d.data, buf = a.byteOffset === 0 && a.byteLength === a.buffer.byteLength ? a.buffer : a.slice().buffer;
 			CV(PUTIMAGE, this._id, buf, d.width, d.height, dx, dy, x, y, w, h);
 		}
-		/* text (filled; an outline is not drawn) */
+		/* text (filled, or its outline stroked) */
 		get font() { return this._s.font; }
 		set font(v) { const f = parseFont(v); if (f) { this._s.font = String(v); this._s.F = f; } }
 		get textAlign() { return this._s.align; } set textAlign(v) { if (v in ALIGN) this._s.align = v; }
@@ -3465,14 +3753,15 @@ if (HCP && N.canvas) {
 		get fontStretch() { return this._s.fontStretch; } set fontStretch(v) { this._s.fontStretch = String(v); }
 		get fontVariantCaps() { return this._s.fontVariantCaps; } set fontVariantCaps(v) { this._s.fontVariantCaps = String(v); }
 		get textRendering() { return this._s.textRendering; } set textRendering(v) { this._s.textRendering = String(v); }
-		fillText(text, x, y, max) {
+		_text(stroke, text, x, y, max) {
 			const s = this._s, F = s.F;
 			let al = ALIGN[s.align];
 			if (s.dir === "rtl" && (s.align === "start" || s.align === "end")) al = 2 - al;
-			this._sync(0);
-			CV(TEXT, this._id, 0, String(text).replace(/[\t\n\r\f\v]/g, " "), +x, +y, F.px, F.weight, F.italic ? 1 : 0, F.family, al, BASE[s.base], max === undefined ? NaN : +max);
+			this._sync(stroke);
+			CV(TEXT, this._id, stroke, String(text).replace(/[\t\n\r\f\v]/g, " "), +x, +y, F.px, F.weight, F.italic ? 1 : 0, F.family, al, BASE[s.base], max === undefined ? NaN : +max);
 		}
-		strokeText() { }
+		fillText(text, x, y, max) { this._text(0, text, x, y, max); }
+		strokeText(text, x, y, max) { this._text(1, text, x, y, max); }
 		measureText(text) { const F = this._s.F, m = CV(MEASURE, String(text), F.px, F.weight, F.italic ? 1 : 0, F.family); return new TextMetrics(m[0], m[1], m[2]); }
 	}
 	Object.assign(CanvasRenderingContext2D.prototype, pathMethods);

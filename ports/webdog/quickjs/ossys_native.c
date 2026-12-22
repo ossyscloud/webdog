@@ -99,6 +99,7 @@
 #include "html/html_layer.h"	/* (OSSys painting order) */
 #include "html/form_internal.h"	/* (OSSys platform: form submission) */
 #include "html/webfont.h"	/* (OSSys platform: document.fonts) */
+#include "html/anim.h"	/* (OSSys: Element.animate) */
 #include "desktop/scrollbar.h"
 #include "desktop/browser_private.h"
 #include "netsurf/window.h"
@@ -2415,7 +2416,10 @@ static bool laid_out_(struct page *p)
 static struct box *box_of_(struct page *p, struct dom_node *n)
 {
 	if (n == NULL || !laid_out_(p)) return NULL;
-	return box_for_node(n);
+	struct box *b = box_for_node(n);
+	/* (OSSys: a position: fixed box, and what is in it, where the scroll has it now) */
+	if (b != NULL) html_redraw_place_fixed(p->htmlc, b);
+	return b;
 }
 #define box_of(p, n) (laid_out_by = __func__, box_of_(p, n))
 
@@ -3532,11 +3536,40 @@ static duk_ret_t n_frame_loaded(duk_context *ctx)
 }
 
 
+/* ---- (OSSys) a script's animations: html/anim.c ----------------------------- */
+
+/* anim("play", el, id, keyframes, easing, duration, delay, iterations, direction, fill, current) -> whether it
+ * runs; anim("cancel", el, id); anim("pause"|"resume", el, id) -> how far through it is (ms), or -1. */
+static duk_ret_t n_anim(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	const char *what = duk_safe_to_string(ctx, 0);
+	struct dom_node *n = node_arg(ctx, 1);
+	int id = duk_to_int(ctx, 2);
+	struct html_content *c = p != NULL ? p->htmlc : NULL;
+	if (c == NULL || n == NULL) { duk_push_boolean(ctx, false); return 1; }
+	if (strcmp(what, "play") == 0) {
+		/* (its box made, as a script's question of geometry would) */
+		laid_out(p);
+		duk_push_boolean(ctx, html_anim_script_play(c, n, id, duk_safe_to_string(ctx, 3), duk_safe_to_string(ctx, 4),
+				duk_get_number(ctx, 5), duk_get_number(ctx, 6), duk_get_number(ctx, 7), duk_to_int(ctx, 8),
+				duk_to_int(ctx, 9), duk_get_number(ctx, 10)));
+	} else if (strcmp(what, "cancel") == 0) {
+		html_anim_script_cancel(c, n, id);
+		duk_push_boolean(ctx, true);
+	} else {
+		double t = -1;
+		if (!html_anim_script_pause(c, n, id, strcmp(what, "pause") == 0, &t)) t = -1;
+		duk_push_number(ctx, t);
+	}
+	return 1;
+}
+
 /* ---- the user's input --------------------------------------------------------- */
 
 /* inputDetails(type) -> what the input event of that type NetSurf is dispatching carries (html/webinput.c),
  * or null: {kind, clientX, clientY, pageX, pageY, button, buttons, detail, mods, related, key, code,
- * location, repeat, keyCode, charCode, inputType, data}. */
+ * location, repeat, keyCode, charCode, inputType, data, deltaX, deltaY}. */
 static duk_ret_t n_input_details(duk_context *ctx)
 {
 	const struct html_input_details *d = html_input_current();
@@ -3547,6 +3580,7 @@ static duk_ret_t n_input_details(duk_context *ctx)
 		{ "kind", d->kind }, { "clientX", d->client_x }, { "clientY", d->client_y }, { "pageX", d->page_x },
 		{ "pageY", d->page_y }, { "button", d->button }, { "buttons", d->buttons }, { "detail", d->detail },
 		{ "mods", (int)d->mods }, { "location", d->location }, { "keyCode", (int)d->key_code }, { "charCode", (int)d->char_code },
+		{ "deltaX", d->delta_x }, { "deltaY", d->delta_y },
 	};
 	for (size_t i = 0; i < sizeof ints / sizeof ints[0]; i++) { duk_push_int(ctx, ints[i].v); duk_put_prop_string(ctx, -2, ints[i].name); }
 	duk_push_boolean(ctx, d->repeat);
@@ -3613,7 +3647,8 @@ void ossys_native_media_changed(struct html_content *c)
 /* state(what, element, arg): "is" (arg a pseudo-class's name), "focus" (arg: as by the keyboard), "blur",
  * "focused", "modal", "popover", "indeterminate" (arg: on), "changed" (arg: libcss's CSS_STATE_ bits),
  * "clicked" (a script's click() not prevented), "close" (a dialog), "counts" (parts built again, restyled
- * in place, wholes: for the tests). */
+ * in place, wholes: for the tests), "validity" (html_state_validity's bits), "custom" (arg: a custom
+ * validity message set). */
 static duk_ret_t n_state(duk_context *ctx)
 {
 	struct page *p = page_of(ctx);
@@ -3652,6 +3687,14 @@ static duk_ret_t n_state(duk_context *ctx)
 		return 1;
 	}
 	if (n == NULL) return 0;
+	if (strcmp(what, "validity") == 0) {
+		duk_push_uint(ctx, html_state_validity(n));
+		return 1;
+	}
+	if (strcmp(what, "custom") == 0) {
+		html_state_set_custom_error(c, n, duk_to_boolean(ctx, 2));
+		return 0;
+	}
 	if (strcmp(what, "focus") == 0) {
 		html_state_focus(c, n, duk_to_boolean(ctx, 2));
 		duk_push_boolean(ctx, html_state_focused(c) == n);
@@ -3899,7 +3942,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "decode", n_decode, 1 }, { "encode", n_encode, 1 }, { "now", n_now, 0 },
 		{ "random", n_random, 1 }, { "currentScript", n_current_script, 0 },
 		{ "scriptAsync", n_script_async, 2 }, { "geometry", n_geometry, 1 }, { "rects", n_rects, 1 }, { "elementAt", n_element_at, 2 },
-		{ "offsetParent", n_offset_parent, 1 }, { "viewport", n_viewport, 1 }, { "scrollWindow", n_scroll_window, 2 },
+		{ "anim", n_anim, DUK_VARARGS }, { "offsetParent", n_offset_parent, 1 }, { "viewport", n_viewport, 1 }, { "scrollWindow", n_scroll_window, 2 },
 		{ "scrollElement", n_scroll_element, 3 }, { "computedStyle", n_computed_style, 2 },
 		{ "ceActive", n_ce_active, 1 }, { "ceDefined", n_ce_defined, 1 }, { "shadowAttach", n_shadow_attach, 2 },
 		{ "shadowAdopted", n_shadow_adopted, 2 }, { "inputDetails", n_input_details, 1 }, { "focused", n_focused, 0 },

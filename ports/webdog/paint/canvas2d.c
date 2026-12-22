@@ -82,6 +82,9 @@ struct canvas2d {
 	struct paints *stack;
 	int depth, cap;
 	bool scheduled;
+	/* the shadow (ossys.js sends it when it changes): its colour, 0 to 1,
+	 * its blur and offsets, in the canvas's pixels */
+	float sh_r, sh_g, sh_b, sh_a, sh_blur, sh_x, sh_y;
 };
 
 static struct canvas2d **table;
@@ -93,7 +96,7 @@ enum {
 	OP_STYLE_GRADIENT, OP_STYLE_PATTERN, OP_ALPHA, OP_COMPOSITE, OP_LINE,
 	OP_DASH, OP_TRANSFORM, OP_MATRIX, OP_PATH, OP_FILL, OP_STROKE, OP_CLIP,
 	OP_POINT, OP_RECT, OP_DRAWIMAGE, OP_GETIMAGE, OP_PUTIMAGE, OP_TEXT,
-	OP_MEASURE, OP_DATAURL, OP_PNG
+	OP_MEASURE, OP_DATAURL, OP_PNG, OP_SHADOW
 };
 
 /* The path commands, and how many numbers each takes. */
@@ -988,6 +991,83 @@ static void font_of(duk_context *ctx, int i, struct canvas_font *f)
 		f->px = 1000;
 }
 
+/* strokeText's outline: a text's coverage made the band of points within
+ * r of its glyphs' edges (the stroke of their outlines with round joins),
+ * by the distances of the pixels to the nearest inside and outside ones
+ * (Felzenszwalb and Huttenlocher's transform), smoothed over a pixel. */
+static void edt_1d(const float *f, int n, float *d, int *v, float *z)
+{
+	int k = 0;
+	v[0] = 0;
+	z[0] = -INFINITY;
+	z[1] = INFINITY;
+	for (int q = 1; q < n; q++) {
+		float sq = ((f[q] + (float) q * q) - (f[v[k]] + (float) v[k] * v[k])) /
+				(2.0f * q - 2.0f * v[k]);
+		while (sq <= z[k]) {
+			k--;
+			sq = ((f[q] + (float) q * q) - (f[v[k]] + (float) v[k] * v[k])) /
+					(2.0f * q - 2.0f * v[k]);
+		}
+		k++;
+		v[k] = q;
+		z[k] = sq;
+		z[k + 1] = INFINITY;
+	}
+	k = 0;
+	for (int q = 0; q < n; q++) {
+		while (z[k + 1] < q)
+			k++;
+		d[q] = ((float) q - v[k]) * ((float) q - v[k]) + f[v[k]];
+	}
+}
+
+/* The squared distance of each pixel to the nearest pixel with (inside) or
+ * without (!inside) the glyphs' coverage. */
+static bool edt(const uint8_t *mask, int w, int h, bool inside, float *out)
+{
+	int n = w > h ? w : h;
+	float *f = malloc(sizeof *f * n), *d = malloc(sizeof *d * n);
+	float *z = malloc(sizeof *z * (n + 1));
+	int *v = malloc(sizeof *v * n);
+	bool ok = f != NULL && d != NULL && z != NULL && v != NULL;
+	const float big = 1e10f;
+	if (ok) {
+		for (int i = 0; i < w * h; i++)
+			out[i] = ((mask[i] >= 128) == inside) ? 0 : big;
+		for (int x = 0; x < w; x++) {
+			for (int y = 0; y < h; y++)
+				f[y] = out[y * w + x];
+			edt_1d(f, h, d, v, z);
+			for (int y = 0; y < h; y++)
+				out[y * w + x] = d[y];
+		}
+		for (int y = 0; y < h; y++) {
+			edt_1d(out + y * w, w, d, v, z);
+			memcpy(out + y * w, d, sizeof *d * w);
+		}
+	}
+	free(f); free(d); free(z); free(v);
+	return ok;
+}
+
+static bool outline_of(uint8_t *mask, int w, int h, float r)
+{
+	float *din = malloc(sizeof *din * w * h), *dout = malloc(sizeof *dout * w * h);
+	bool ok = din != NULL && dout != NULL && edt(mask, w, h, true, din) &&
+			edt(mask, w, h, false, dout);
+	if (ok)
+		for (int i = 0; i < w * h; i++) {
+			float e = mask[i] >= 128 ? sqrtf(dout[i]) - 0.5f :
+					sqrtf(din[i]) - 0.5f;
+			float k = r + 0.5f - e;
+			mask[i] = k <= 0 ? 0 : k >= 1 ? 255 : (uint8_t) (k * 255 + 0.5f);
+		}
+	free(din);
+	free(dout);
+	return ok;
+}
+
 static void draw_text(struct canvas2d *c, duk_context *ctx)
 {
 	/* (id, text, x, y, size, weight, italic, family, align, baseline,
@@ -997,6 +1077,8 @@ static void draw_text(struct canvas2d *c, duk_context *ctx)
 	duk_size_t len = 0;
 	const char *text = duk_get_lstring(ctx, 3, &len);
 	double x = num(ctx, 4), y = num(ctx, 5), maxw = num(ctx, 12);
+	bool stroke = duk_get_int(ctx, 2) != 0;
+	float lw = stroke ? plutovg_canvas_get_line_width(c->cv) : 0;
 	int align = duk_get_int(ctx, 10), baseline = duk_get_int(ctx, 11);
 	struct canvas_font f;
 	plutovg_matrix_t m;
@@ -1044,6 +1126,8 @@ static void draw_text(struct canvas2d *c, duk_context *ctx)
 		struct canvas_font big = f;
 		float spx = f.px * scale;
 		big.px = spx;
+		if (stroke)
+			pad += (int) ceilf(lw * scale / 2) + 1;
 		mw = (int) ceilf(canvas_text_width(&big, text, len)) + 2 * pad + 2;
 		bl = pad + (int) ceilf(spx * 1.2f);
 		mh = bl + (int) ceilf(spx * 0.5f) + pad;
@@ -1053,6 +1137,10 @@ static void draw_text(struct canvas2d *c, duk_context *ctx)
 		if (mask == NULL)
 			return;
 		canvas_text_draw(&big, text, len, mask, mw, mh, (float) pad, (float) bl);
+		if (stroke && !outline_of(mask, mw, mh, lw * scale / 2)) {
+			free(mask);
+			return;
+		}
 		/* the picture of the text, in the pixels of its own scale:
 		 * pixel (i, j) is the point (x + (i - pad) / scale,
 		 * y + (j - bl) / scale), the paint's colours in it */
@@ -1064,7 +1152,7 @@ static void draw_text(struct canvas2d *c, duk_context *ctx)
 				plutovg_surface_destroy(t);
 			return;
 		}
-		plutovg_canvas_set_paint(tc, c->fill);
+		plutovg_canvas_set_paint(tc, stroke ? c->stroke : c->fill);
 		plutovg_canvas_translate(tc, pad - (float) (x * scale), bl - (float) (y * scale));
 		plutovg_canvas_scale(tc, scale, scale);
 		plutovg_canvas_paint(tc);
@@ -1108,6 +1196,148 @@ static void draw_text(struct canvas2d *c, duk_context *ctx)
 	plutovg_surface_destroy(t);
 }
 
+/* --- shadows ------------------------------------------------------------------ */
+
+/* Whether what is drawn casts a shadow: a colour that shows, and a blur or
+ * an offset. */
+static bool shadow_on(const struct canvas2d *c)
+{
+	return c->sh_a > 0 && (c->sh_blur > 0 || c->sh_x != 0 || c->sh_y != 0);
+}
+
+/* The shadow's pass: what is drawn next goes onto a clear surface of the
+ * canvas's size, with the canvas's matrix and lines but no clip, opacity
+ * or compositing (shadow_end puts those on the shadow); the canvas the
+ * drawing was for is given back. NULL if there is no room. */
+static plutovg_canvas_t *shadow_begin(struct canvas2d *c)
+{
+	plutovg_surface_t *t = plutovg_surface_create(c->w, c->h);
+	plutovg_canvas_t *tc = t != NULL ? plutovg_canvas_create(t) : NULL, *was = c->cv;
+	plutovg_matrix_t m;
+	const float *dash = NULL;
+	int nd;
+	if (t != NULL)
+		plutovg_surface_destroy(t);
+	if (tc == NULL)
+		return NULL;
+	plutovg_canvas_get_matrix(was, &m);
+	plutovg_canvas_set_matrix(tc, &m);
+	plutovg_canvas_set_line_width(tc, plutovg_canvas_get_line_width(was));
+	plutovg_canvas_set_line_cap(tc, plutovg_canvas_get_line_cap(was));
+	plutovg_canvas_set_line_join(tc, plutovg_canvas_get_line_join(was));
+	plutovg_canvas_set_miter_limit(tc, plutovg_canvas_get_miter_limit(was));
+	nd = plutovg_canvas_get_dash_array(was, &dash);
+	plutovg_canvas_set_dash(tc, plutovg_canvas_get_dash_offset(was), dash, nd);
+	plutovg_canvas_set_fill_rule(tc, plutovg_canvas_get_fill_rule(was));
+	c->cv = tc;
+	return was;
+}
+
+/* One pass of a box blur of a row or column of n values, s apart, radius r. */
+static void box_pass(float *p, int n, int s, int r, float *tmp)
+{
+	float acc = 0, inv = 1.0f / (2 * r + 1);
+	for (int i = 0; i < n; i++)
+		tmp[i] = p[i * s];
+	for (int i = -r; i <= r; i++)
+		acc += i >= 0 && i < n ? tmp[i] : 0;
+	for (int i = 0; i < n; i++) {
+		p[i * s] = acc * inv;
+		acc += (i + r + 1 < n ? tmp[i + r + 1] : 0) - (i - r >= 0 ? tmp[i - r] : 0);
+	}
+}
+
+/* The end of the shadow's pass: the coverage drawn, blurred as a Gaussian
+ * of deviation blur / 2 (three box blurs), in the shadow's colour, drawn
+ * onto the canvas at its offset (not moved by the matrix) under the
+ * canvas's clip, opacity and compositing. */
+static void shadow_end(struct canvas2d *c, plutovg_canvas_t *was)
+{
+	plutovg_canvas_t *tc = c->cv;
+	plutovg_surface_t *t = plutovg_canvas_get_surface(tc);
+	uint8_t *px = plutovg_surface_get_data(t);
+	int stride = plutovg_surface_get_stride(t), w = c->w, h = c->h;
+	int x0 = w, y0 = h, x1 = -1, y1 = -1, bw, bh, r[3] = { 0, 0, 0 };
+	float sigma = c->sh_blur / 2, *a = NULL, *tmp = NULL;
+	c->cv = was;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++)
+			if (px[(size_t) y * stride + (size_t) x * 4 + 3] != 0) {
+				if (x < x0) x0 = x;
+				if (x > x1) x1 = x;
+				if (y < y0) y0 = y;
+				if (y > y1) y1 = y;
+			}
+	if (x1 < 0)
+		goto done;
+	if (sigma > 0) {
+		/* (the boxes whose three passes come nearest the Gaussian) */
+		float ideal = sqrtf(12 * sigma * sigma / 3 + 1);
+		int wl = (int) floorf(ideal), m;
+		if (wl % 2 == 0) wl--;
+		m = (int) roundf((12 * sigma * sigma - 3.0f * wl * wl - 12.0f * wl - 9) / (-4.0f * wl - 4));
+		for (int i = 0; i < 3; i++)
+			r[i] = ((i < m ? wl : wl + 2) - 1) / 2;
+	}
+	{
+		int grow = r[0] + r[1] + r[2];
+		x0 -= grow; y0 -= grow; x1 += grow; y1 += grow;
+	}
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 >= w) x1 = w - 1;
+	if (y1 >= h) y1 = h - 1;
+	bw = x1 - x0 + 1;
+	bh = y1 - y0 + 1;
+	a = malloc(sizeof *a * bw * bh);
+	tmp = malloc(sizeof *tmp * (bw > bh ? bw : bh));
+	if (a == NULL || tmp == NULL)
+		goto done;
+	for (int y = 0; y < bh; y++)
+		for (int x = 0; x < bw; x++)
+			a[y * bw + x] = px[(size_t) (y + y0) * stride + (size_t) (x + x0) * 4 + 3];
+	for (int i = 0; i < 3; i++)
+		if (r[i] > 0) {
+			for (int y = 0; y < bh; y++)
+				box_pass(a + y * bw, bw, 1, r[i], tmp);
+			for (int x = 0; x < bw; x++)
+				box_pass(a + x, bh, bw, r[i], tmp);
+		}
+	memset(px, 0, (size_t) stride * h);
+	for (int y = 0; y < bh; y++)
+		for (int x = 0; x < bw; x++) {
+			float k = a[y * bw + x] / 255 * c->sh_a;
+			uint32_t al = (uint32_t) (k * 255 + 0.5f);
+			uint32_t *q = (uint32_t *) (px + (size_t) (y + y0) * stride + (size_t) (x + x0) * 4);
+			if (al == 0)
+				continue;
+			*q = (al << 24) | ((uint32_t) (c->sh_r * k * 255 + 0.5f) << 16) |
+					((uint32_t) (c->sh_g * k * 255 + 0.5f) << 8) |
+					(uint32_t) (c->sh_b * k * 255 + 0.5f);
+		}
+	{
+		plutovg_matrix_t id, tm;
+		plutovg_paint_t *paint;
+		plutovg_matrix_init_identity(&id);
+		plutovg_matrix_init_translate(&tm, c->sh_x, c->sh_y);
+		paint = plutovg_paint_create_texture(t, PLUTOVG_TEXTURE_TYPE_PLAIN, 1, &tm);
+		if (paint != NULL) {
+			plutovg_canvas_save(c->cv);
+			plutovg_canvas_set_matrix(c->cv, &id);
+			plutovg_canvas_set_paint(c->cv, paint);
+			plutovg_canvas_set_fill_rule(c->cv, PLUTOVG_FILL_RULE_NON_ZERO);
+			plutovg_canvas_fill_rect(c->cv, x0 + c->sh_x, y0 + c->sh_y, (float) bw, (float) bh);
+			plutovg_canvas_restore(c->cv);
+			plutovg_paint_destroy(paint);
+			changed(c);
+		}
+	}
+done:
+	free(a);
+	free(tmp);
+	plutovg_canvas_destroy(tc);
+}
+
 /* --- gradients and patterns ------------------------------------------------- */
 
 static plutovg_paint_t *gradient(duk_context *ctx)
@@ -1138,6 +1368,71 @@ static plutovg_paint_t *gradient(duk_context *ctx)
 }
 
 /* --- the call ---------------------------------------------------------------- */
+
+/* What fill, stroke, the rectangles, drawImage and the text draw, onto
+ * c->cv (the canvas, or the shadow's pass). */
+static void draw_op(struct canvas2d *c, duk_context *ctx, int op)
+{
+	double a[16];
+	switch (op) {
+	case OP_FILL:
+	case OP_STROKE: {
+		/* (id, rule, a Path2D's commands or none) */
+		plutovg_path_t *own = path_from(ctx, 3), *p = own != NULL ? own : c->path;
+		set_paint(c, op == OP_STROKE);
+		plutovg_canvas_set_fill_rule(c->cv, duk_get_int(ctx, 2) ?
+				PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
+		if (op == OP_FILL) {
+			plutovg_canvas_fill_path(c->cv, p);
+			changed(c);
+		} else {
+			plutovg_canvas_stroke_path(c->cv, p);
+			changed(c);
+		}
+		if (own != NULL)
+			plutovg_path_destroy(own);
+		break;
+	}
+	case OP_RECT: {
+		/* (id, 0 fill, 1 stroke or 2 clear, x, y, width, height) */
+		int mode = duk_get_int(ctx, 2);
+		float x, y, w, h;
+		for (int i = 0; i < 4; i++)
+			a[i] = num(ctx, 3 + i);
+		if (!finite_args(a, 4))
+			break;
+		x = (float) a[0]; y = (float) a[1]; w = (float) a[2]; h = (float) a[3];
+		if (mode != 1 && (w == 0 || h == 0))
+			break;
+		if (w < 0) { x += w; w = -w; }
+		if (h < 0) { y += h; h = -h; }
+		if (mode == 2) {
+			plutovg_canvas_save(c->cv);
+			plutovg_canvas_set_operator(c->cv, PLUTOVG_OPERATOR_CLEAR);
+			plutovg_canvas_set_opacity(c->cv, 1);
+			plutovg_canvas_fill_rect(c->cv, x, y, w, h);
+			plutovg_canvas_restore(c->cv);
+		} else {
+			set_paint(c, mode == 1);
+			plutovg_canvas_set_fill_rule(c->cv, PLUTOVG_FILL_RULE_NON_ZERO);
+			if (mode == 1)
+				plutovg_canvas_stroke_rect(c->cv, x, y, w, h);
+			else
+				plutovg_canvas_fill_rect(c->cv, x, y, w, h);
+		}
+		changed(c);
+		break;
+	}
+	case OP_DRAWIMAGE:
+		draw_image(c, ctx);
+		break;
+	case OP_TEXT:
+		draw_text(c, ctx);
+		break;
+	default:
+		break;
+	}
+}
 
 duk_ret_t canvas2d_native(duk_context *ctx);
 
@@ -1322,23 +1617,39 @@ duk_ret_t canvas2d_native(duk_context *ctx)
 		}
 		break;
 	}
+	case OP_SHADOW:
+		/* (id, red, green, blue, alpha 0 to 1, blur, x, y) */
+		c->sh_r = (float) (num(ctx, 2) / 255);
+		c->sh_g = (float) (num(ctx, 3) / 255);
+		c->sh_b = (float) (num(ctx, 4) / 255);
+		c->sh_a = (float) num(ctx, 5);
+		c->sh_blur = (float) num(ctx, 6);
+		c->sh_x = (float) num(ctx, 7);
+		c->sh_y = (float) num(ctx, 8);
+		if (!(c->sh_a > 0 && c->sh_a <= 1)) c->sh_a = 0;
+		if (!(c->sh_blur >= 0 && c->sh_blur < 1000)) c->sh_blur = 0;
+		if (!isfinite(c->sh_x) || !isfinite(c->sh_y)) c->sh_a = 0;
+		break;
 	case OP_FILL:
 	case OP_STROKE:
+	case OP_RECT:
+	case OP_DRAWIMAGE:
+	case OP_TEXT:
+		/* (with a shadow, drawn twice: first the shadow's pass) */
+		if (shadow_on(c) && !(op == OP_RECT && duk_get_int(ctx, 2) == 2)) {
+			plutovg_canvas_t *was = shadow_begin(c);
+			if (was != NULL) {
+				draw_op(c, ctx, op);
+				shadow_end(c, was);
+			}
+		}
+		draw_op(c, ctx, op);
+		break;
 	case OP_CLIP: {
-		/* (id, rule, a Path2D's commands or none) */
 		plutovg_path_t *own = path_from(ctx, 3), *p = own != NULL ? own : c->path;
-		set_paint(c, op == OP_STROKE);
 		plutovg_canvas_set_fill_rule(c->cv, duk_get_int(ctx, 2) ?
 				PLUTOVG_FILL_RULE_EVEN_ODD : PLUTOVG_FILL_RULE_NON_ZERO);
-		if (op == OP_FILL) {
-			plutovg_canvas_fill_path(c->cv, p);
-			changed(c);
-		} else if (op == OP_STROKE) {
-			plutovg_canvas_stroke_path(c->cv, p);
-			changed(c);
-		} else {
-			plutovg_canvas_clip_path(c->cv, p);
-		}
+		plutovg_canvas_clip_path(c->cv, p);
 		if (own != NULL)
 			plutovg_path_destroy(own);
 		break;
@@ -1359,47 +1670,11 @@ duk_ret_t canvas2d_native(duk_context *ctx)
 		duk_push_boolean(ctx, in);
 		return 1;
 	}
-	case OP_RECT: {
-		/* (id, 0 fill, 1 stroke or 2 clear, x, y, width, height) */
-		int mode = duk_get_int(ctx, 2);
-		float x, y, w, h;
-		for (int i = 0; i < 4; i++)
-			a[i] = num(ctx, 3 + i);
-		if (!finite_args(a, 4))
-			break;
-		x = (float) a[0]; y = (float) a[1]; w = (float) a[2]; h = (float) a[3];
-		if (mode != 1 && (w == 0 || h == 0))
-			break;
-		if (w < 0) { x += w; w = -w; }
-		if (h < 0) { y += h; h = -h; }
-		if (mode == 2) {
-			plutovg_canvas_save(c->cv);
-			plutovg_canvas_set_operator(c->cv, PLUTOVG_OPERATOR_CLEAR);
-			plutovg_canvas_set_opacity(c->cv, 1);
-			plutovg_canvas_fill_rect(c->cv, x, y, w, h);
-			plutovg_canvas_restore(c->cv);
-		} else {
-			set_paint(c, mode == 1);
-			plutovg_canvas_set_fill_rule(c->cv, PLUTOVG_FILL_RULE_NON_ZERO);
-			if (mode == 1)
-				plutovg_canvas_stroke_rect(c->cv, x, y, w, h);
-			else
-				plutovg_canvas_fill_rect(c->cv, x, y, w, h);
-		}
-		changed(c);
-		break;
-	}
-	case OP_DRAWIMAGE:
-		draw_image(c, ctx);
-		break;
 	case OP_GETIMAGE:
 		get_image(c, ctx);
 		return 1;
 	case OP_PUTIMAGE:
 		put_image(c, ctx);
-		break;
-	case OP_TEXT:
-		draw_text(c, ctx);
 		break;
 	case OP_DATAURL:
 	case OP_PNG: {

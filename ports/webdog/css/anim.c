@@ -23,8 +23,10 @@
  * The properties' values are libcss's text (its parse/properties/anim.c):
  * lists whose items are ended by ";", times in seconds, timing functions
  * "l", "c<x1>,<y1>,<x2>,<y2>" or "s<steps>,<position>". A @keyframes rule is
- * libcss's text too (css_stylesheet_find_keyframes): each keyframe's offsets
- * in percent, then its declarations between braces. A keyframe's values are
+ * libcss's text too (css_select_ctx_find_keyframes: the last of the name
+ * whose @media and @supports hold): each keyframe's offsets in percent, then
+ * its declarations between braces; a script's (Element.animate) is written
+ * so by ossys.js. A keyframe's values are
  * the element's style selected again with its declarations as the inline
  * style; which properties it sets, by their names.
  *
@@ -656,6 +658,10 @@ struct anim_an {
 	int ntracks;
 	bool started, ended, used;
 	double iteration;	/* the last told */
+	/* (a script's, Element.animate: its number, and its keyframes as
+	 * CSS's, owned; none of the element's style's) */
+	int script;
+	lwc_string *text;
 };
 
 /* An element with something running (or held by a fill). */
@@ -778,6 +784,8 @@ static void an_free(struct anim_an *an)
 	free(an->tracks);
 	if (an->name != NULL)
 		lwc_string_unref(an->name);
+	if (an->text != NULL)
+		lwc_string_unref(an->text);
 	free(an);
 }
 
@@ -884,20 +892,13 @@ static void area_of(html_content *c, struct box *b, int *x0, int *y0,
 
 static lwc_string *keyframes_of(html_content *c, lwc_string *name)
 {
-	uint32_t n = 0;
-	if (c->select_ctx == NULL ||
-			css_select_ctx_count_sheets(c->select_ctx, &n) != CSS_OK)
+	/* (the last that applies: of the sheets for the media, inside @media
+	 * and @supports rules that hold) */
+	lwc_string *text = NULL;
+	if (c->select_ctx == NULL || css_select_ctx_find_keyframes(c->select_ctx,
+			name, &c->media, &c->unit_len_ctx, &text) != CSS_OK)
 		return NULL;
-	for (uint32_t i = n; i > 0; i--) {
-		const css_stylesheet *sheet = NULL;
-		lwc_string *text = NULL;
-		if (css_select_ctx_get_sheet(c->select_ctx, i - 1, &sheet) ==
-				CSS_OK && sheet != NULL &&
-				css_stylesheet_find_keyframes(sheet, name, &text) ==
-				CSS_OK)
-			return text;
-	}
-	return NULL;
+	return text;
 }
 
 /* The element's style with these declarations as its inline style. */
@@ -987,7 +988,7 @@ static void track_put(struct anim_an *an, int p, double off,
  * false if there is no such rule. */
 static bool keyframes_read(html_content *c, dom_node *node, struct anim_an *an)
 {
-	lwc_string *text = keyframes_of(c, an->name);
+	lwc_string *text = an->text != NULL ? an->text : keyframes_of(c, an->name);
 	const char *s, *end;
 	if (text == NULL)
 		return false;
@@ -1286,11 +1287,15 @@ static bool an_progress(html_content *c, struct anim_node *e,
 	} else if (an->duration <= 0 || local >= total) {
 		if (!an->started) {
 			an->started = true;
-			event_add(c, e->node, "animationstart", name, nlen, 0);
+			if (!an->script)
+				event_add(c, e->node, "animationstart", name,
+						nlen, 0);
 		}
 		if (!an->ended) {
 			an->ended = true;
-			event_add(c, e->node, "animationend", name, nlen,
+			/* (a script's: its Animation finishes) */
+			event_add(c, e->node, an->script ? "ossys-finish" :
+					"animationend", name, nlen,
 					isfinite(total) ? total : 0);
 		}
 		if (an->fill != 1 && an->fill != 3)
@@ -1301,13 +1306,17 @@ static bool an_progress(html_content *c, struct anim_node *e,
 			*active = true;
 		if (!an->started) {
 			an->started = true;
-			event_add(c, e->node, "animationstart", name, nlen, 0);
+			if (!an->script)
+				event_add(c, e->node, "animationstart", name,
+						nlen, 0);
 		}
 		overall = local / an->duration;
 		if (floor(overall) > an->iteration) {
 			an->iteration = floor(overall);
-			event_add(c, e->node, "animationiteration", name, nlen,
-					an->iteration * an->duration);
+			if (!an->script)
+				event_add(c, e->node, "animationiteration",
+						name, nlen,
+						an->iteration * an->duration);
 		}
 	}
 	iter = floor(overall);
@@ -1710,7 +1719,7 @@ static void restyle_animations(html_content *c, struct anim_node *e,
 	n = list_count(names);
 
 	for (struct anim_an *an = e->an; an != NULL; an = an->next)
-		an->used = false;
+		an->used = an->script != 0;
 	for (int i = 0; i < n; i++) {
 		const char *item = list_item(names, i, "none;");
 		size_t len = item_len(item);
@@ -1720,7 +1729,8 @@ static void restyle_animations(html_content *c, struct anim_node *e,
 		if (item_is(item, "none"))
 			continue;
 		for (struct anim_an *x = e->an; x != NULL; x = x->next) {
-			if (!x->used && lwc_string_length(x->name) == len &&
+			if (!x->used && !x->script &&
+					lwc_string_length(x->name) == len &&
 					memcmp(lwc_string_data(x->name), item, len) == 0) {
 				an = x;
 				break;
@@ -1928,7 +1938,12 @@ void html_anim_restyled(html_content *c, struct box *old)
 		if (!e->seen) {
 			/* (no box now: what ran on it is cancelled) */
 			for (struct anim_an *an = e->an; an != NULL; an = an->next)
-				if (an->started && !an->ended && an->ntracks > 0)
+				if (an->script)
+					event_add(c, e->node, "ossys-cancel",
+							lwc_string_data(an->name),
+							lwc_string_length(an->name), 0);
+				else if (an->started && !an->ended &&
+						an->ntracks > 0)
 					event_add(c, e->node, "animationcancel",
 							lwc_string_data(an->name),
 							lwc_string_length(an->name), 0);
@@ -2037,7 +2052,12 @@ void html_anim_restyled_part(html_content *c, struct box *old,
 		}
 		if (e->part && !e->seen) {
 			for (struct anim_an *an = e->an; an != NULL; an = an->next)
-				if (an->started && !an->ended && an->ntracks > 0)
+				if (an->script)
+					event_add(c, e->node, "ossys-cancel",
+							lwc_string_data(an->name),
+							lwc_string_length(an->name), 0);
+				else if (an->started && !an->ended &&
+						an->ntracks > 0)
 					event_add(c, e->node, "animationcancel",
 							lwc_string_data(an->name),
 							lwc_string_length(an->name), 0);
@@ -2060,6 +2080,144 @@ void html_anim_restyled_part(html_content *c, struct box *old,
 }
 
 /* exported interface documented in html/anim.h */
+/* ---- a script's animations (Element.animate) --------------------------------- */
+
+/* (A script's change shows at once, as its next question of style would
+ * find it; what it tells is told at the tick.) */
+static void script_now(html_content *c)
+{
+	struct html_anim *a = c->anim;
+	if (a == NULL || c->box_conversion_context != NULL || c->reflowing ||
+			c->base.locked || c->layout == NULL)
+		return;
+	anim_run(c, !a->fresh);
+	if (!a->scheduled)
+		anim_schedule(c, 0);
+}
+
+static struct anim_an *script_find(struct anim_node *e, int id)
+{
+	for (struct anim_an *an = e != NULL ? e->an : NULL; an != NULL;
+			an = an->next)
+		if (an->script == id)
+			return an;
+	return NULL;
+}
+
+/* exported interface documented in html/anim.h */
+void html_anim_script_cancel(html_content *c, dom_node *node, int id)
+{
+	struct anim_node *e = c->anim != NULL ? node_find(c->anim, node) : NULL;
+	if (e == NULL)
+		return;
+	for (struct anim_an **ap = &e->an; *ap != NULL; ap = &(*ap)->next) {
+		if ((*ap)->script == id) {
+			struct anim_an *an = *ap;
+			*ap = an->next;
+			an_free(an);
+			script_now(c);
+			return;
+		}
+	}
+}
+
+/* exported interface documented in html/anim.h */
+bool html_anim_script_play(html_content *c, dom_node *node, int id,
+		const char *keyframes, const char *easing, double duration,
+		double delay, double iterations, int direction, int fill,
+		double current)
+{
+	struct html_anim *a = c->anim;
+	struct box *b = box_for_node(node);
+	struct anim_node *e;
+	struct anim_an *an, **end;
+	char name[24];
+	double now = now_ms();
+	if (b == NULL || base_of(b) == NULL || id <= 0 || keyframes == NULL)
+		return false;
+	if (a == NULL) {
+		a = c->anim = calloc(1, sizeof *a);
+		if (a == NULL)
+			return false;
+		a->events_end = &a->events;
+	}
+	e = node_find(a, node);
+	if (e == NULL && (e = node_add(a, node)) == NULL)
+		return false;
+	e->seen = true;
+	/* (one of that number already: replaced) */
+	for (struct anim_an **ap = &e->an; *ap != NULL; ap = &(*ap)->next) {
+		if ((*ap)->script == id) {
+			struct anim_an *was = *ap;
+			*ap = was->next;
+			an_free(was);
+			break;
+		}
+	}
+	an = calloc(1, sizeof *an);
+	if (an == NULL)
+		return false;
+	snprintf(name, sizeof name, "%d", id);
+	if (lwc_intern_string(name, strlen(name), &an->name) != lwc_error_ok ||
+			lwc_intern_string(keyframes, strlen(keyframes),
+			&an->text) != lwc_error_ok) {
+		an_free(an);
+		return false;
+	}
+	an->script = id;
+	an->used = true;
+	an->duration = duration > 0 ? duration : 0;
+	an->delay = delay;
+	an->iterations = iterations < 0 ? INFINITY : iterations;
+	an->direction = direction;
+	an->fill = fill;
+	an->start = now - current;
+	/* (linear unless it says otherwise; read as
+	 * animation-timing-function is) */
+	easing_parse("l;", &an->e);
+	if (easing != NULL && easing[0] != 0 && strcmp(easing, "linear") != 0) {
+		char decl[256];
+		css_select_results *r;
+		int len = snprintf(decl, sizeof decl,
+				"animation-timing-function: %s", easing);
+		if (len > 0 && len < (int) sizeof decl && (r = keyframe_style(c,
+				node, decl, len)) != NULL) {
+			lwc_string *tf = NULL;
+			css_computed_animation_timing_function(
+					r->styles[CSS_PSEUDO_ELEMENT_NONE], &tf);
+			easing_parse(list_item(tf, 0, "l;"), &an->e);
+			css_select_results_destroy(r);
+		}
+	}
+	keyframes_read(c, node, an);
+	for (end = &e->an; *end != NULL; end = &(*end)->next)
+		;
+	*end = an;
+	script_now(c);
+	return true;
+}
+
+/* exported interface documented in html/anim.h */
+bool html_anim_script_pause(html_content *c, dom_node *node, int id,
+		bool pause, double *current)
+{
+	struct anim_an *an = c->anim != NULL ?
+			script_find(node_find(c->anim, node), id) : NULL;
+	double now = now_ms();
+	if (an == NULL)
+		return false;
+	if (pause && !an->paused) {
+		an->paused = true;
+		an->paused_elapsed = now - an->start;
+	} else if (!pause && an->paused) {
+		an->paused = false;
+		an->start = now - an->paused_elapsed;
+	}
+	*current = an->paused ? an->paused_elapsed : now - an->start;
+	script_now(c);
+	return true;
+}
+
 bool html_anim_in_place(html_content *c)
 {
 	struct html_anim *a = c->anim;

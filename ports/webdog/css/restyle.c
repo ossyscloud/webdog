@@ -186,12 +186,13 @@ static void deps_name(void *pw, css_sibling_dep_kind kind, lwc_string *name)
 	/* A pseudo-class, by what NetSurf matches it by (css/select.c): :link
 	 * and :visited by an element's href; the states (:hover, :focus,
 	 * :checked...) change as html/webstate.c says, which follows them
-	 * itself; :lang never matches, and :defined changes only as a custom
+	 * itself; :lang by an element's lang (its own; an ancestor's change
+	 * restyles what is under it), and :defined changes only as a custom
 	 * element is made (the whole tree is built again then); any other,
 	 * by anything. */
 	if (kind == CSS_SIBLING_DEP_PSEUDO || kind == CSS_SIBLING_DEP_HAS_PSEUDO) {
 		static const char *const never[] = { "hover", "active", "focus",
-			"target", "checked", "lang",
+			"target", "checked",
 			"left", "right", "first", "defined", "focus-within",
 			"focus-visible", "placeholder-shown", "indeterminate",
 			"modal", "popover-open", NULL };
@@ -202,6 +203,15 @@ static void deps_name(void *pw, css_sibling_dep_kind kind, lwc_string *name)
 			if (strlen(never[k]) == len &&
 					strncasecmp(never[k], s, len) == 0)
 				return;
+		if (len == 4 && strncasecmp(s, "lang", 4) == 0) {
+			lwc_string *la = NULL;
+			if (lwc_intern_string("lang", 4, &la) == lwc_error_ok) {
+				deps_name(pw, has ? CSS_SIBLING_DEP_HAS_ATTRIBUTE :
+						CSS_SIBLING_DEP_ATTRIBUTE, la);
+				lwc_string_unref(la);
+				return;
+			}
+		}
 		if ((len == 4 && strncasecmp(s, "link", 4) == 0) ||
 				(len == 7 && strncasecmp(s, "visited", 7) == 0)) {
 			lwc_string *href = NULL;
@@ -357,7 +367,7 @@ static void occ_add(void *pw, const css_has_dep *dep)
 		"placeholder-shown", "indeterminate", "modal", "popover-open",
 		"enabled", "disabled", "required", "optional", "read-only",
 		"read-write", "open", NULL };
-	static const char *const never[] = { "lang", "left", "right", "first",
+	static const char *const never[] = { "left", "right", "first",
 		"defined", NULL };
 	struct html_restyle *r = pw;
 	struct has_occ *o;
@@ -416,8 +426,12 @@ static void occ_add(void *pw, const css_has_dep *dep)
 				continue;
 			if ((len == 4 && strncasecmp(t, "link", 4) == 0) ||
 					(len == 7 && strncasecmp(t, "visited",
-							7) == 0)) {
-				if (lwc_intern_string("href", 4, &name) !=
+							7) == 0) ||
+					(len == 4 && strncasecmp(t, "lang",
+							4) == 0)) {
+				bool la = t[1] == 'a' || t[1] == 'A';
+				if (lwc_intern_string(la ? "lang" : "href", 4,
+						&name) !=
 						lwc_error_ok) {
 					o->flags |= CSS_HAS_DEP_ANY;
 					continue;

@@ -27,6 +27,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
+#include <regex.h>
 
 #include <dom/dom.h>
 #include <libcss/libcss.h>
@@ -627,6 +629,452 @@ static bool value_empty(dom_node *n)
 	return empty;
 }
 
+/* ---- validity -------------------------------------------------------------------- */
+
+/* An element's text content's start (for an option without a value). */
+static void option_value(dom_node *n, char *buf, size_t len)
+{
+	dom_string *v = NULL;
+	buf[0] = 0;
+	if (dom_html_option_element_get_value((dom_html_option_element *) n,
+			&v) == DOM_NO_ERR && v != NULL) {
+		snprintf(buf, len, "%.*s", (int) dom_string_byte_length(v),
+				dom_string_data(v));
+		dom_string_unref(v);
+	}
+}
+
+static bool contains(dom_node *outer, dom_node *n);
+
+/* The next node after n in document order within root (not a reference:
+ * the tree holds it); NULL past the end. */
+static dom_node *next_node(dom_node *n, dom_node *root)
+{
+	dom_node *s = NULL;
+	if (dom_node_get_first_child(n, &s) == DOM_NO_ERR && s != NULL) {
+		dom_node_unref(s);
+		return s;
+	}
+	while (n != NULL && n != root) {
+		s = NULL;
+		if (dom_node_get_next_sibling(n, &s) == DOM_NO_ERR && s != NULL) {
+			dom_node_unref(s);
+			return s;
+		}
+		if (dom_node_get_parent_node(n, &s) != DOM_NO_ERR)
+			s = NULL;
+		if (s != NULL)
+			dom_node_unref(s);
+		n = s;
+	}
+	return NULL;
+}
+
+/* The next element after n in document order within root (not a
+ * reference); NULL past the end. */
+static dom_node *next_element(dom_node *n, dom_node *root)
+{
+	do
+		n = next_node(n, root);
+	while (n != NULL && !is_element(n));
+	return n;
+}
+
+/* The form an element is in, or else the document's root element (not a
+ * reference). */
+static dom_node *form_or_root(dom_node *n)
+{
+	dom_node *last = n;
+	for (dom_node *p = n; p != NULL; ) {
+		dom_node *up = NULL;
+		if (p != n && tag_of(p) == DOM_HTML_ELEMENT_TYPE_FORM)
+			return p;
+		last = p;
+		if (dom_node_get_parent_node(p, &up) != DOM_NO_ERR)
+			up = NULL;
+		if (up != NULL)
+			dom_node_unref(up);
+		if (up != NULL && !is_element(up))
+			break;
+		p = up;
+	}
+	return last;
+}
+
+/* Whether a required radio button's group has one checked: those of its
+ * name in its form (or, outside a form, in the document). */
+static bool radio_group_checked(dom_node *n)
+{
+	char name[128], t[24], other[128];
+	dom_node *root;
+	if (!attr(n, "name", name, sizeof name) || name[0] == 0)
+		return html_state_is_checked(n);
+	root = form_or_root(n);
+	for (dom_node *e = root; e != NULL; e = next_element(e, root)) {
+		if (tag_of(e) != DOM_HTML_ELEMENT_TYPE_INPUT)
+			continue;
+		input_type(e, t, sizeof t);
+		if (strcmp(t, "radio") != 0 ||
+				!attr(e, "name", other, sizeof other) ||
+				strcmp(other, name) != 0)
+			continue;
+		if (e != n && form_or_root(e) != root)
+			continue;
+		if (html_state_is_checked(e))
+			return true;
+	}
+	return false;
+}
+
+/* Whether a select's chosen option is nothing, or its placeholder (the
+ * first option, of an empty value, of a select of one line). */
+static bool select_missing(dom_node *n)
+{
+	bool multiple = has_attr(n, "multiple"), any = false;
+	char size[16], v[8];
+	int lines = attr(n, "size", size, sizeof size) ? atoi(size) : 0;
+	dom_node *first = NULL, *chosen = NULL;
+	for (dom_node *e = next_element(n, n); e != NULL;
+			e = next_element(e, n)) {
+		bool on = false;
+		if (tag_of(e) != DOM_HTML_ELEMENT_TYPE_OPTION)
+			continue;
+		if (first == NULL)
+			first = e;
+		if (dom_html_option_element_get_selected(
+				(dom_html_option_element *) e, &on) == DOM_NO_ERR &&
+				on) {
+			any = true;
+			if (chosen == NULL)
+				chosen = e;
+		}
+	}
+	if (multiple)
+		return !any;
+	if (chosen == NULL)
+		chosen = first;
+	if (chosen == NULL)
+		return true;
+	if (chosen != first || lines > 1)
+		return false;
+	{
+		/* (the placeholder: an option of the select itself) */
+		dom_node *p = NULL;
+		bool own = dom_node_get_parent_node(chosen, &p) == DOM_NO_ERR &&
+				p == n;
+		if (p != NULL)
+			dom_node_unref(p);
+		if (!own)
+			return false;
+	}
+	option_value(chosen, v, sizeof v);
+	return v[0] == 0;
+}
+
+/* Whether text is an e-mail address, as HTML's input type=email has it. */
+static bool is_email(const char *s, size_t len)
+{
+	static const char local[] = "!#$%&'*+/=?^_`{|}~.-";
+	size_t i = 0, at;
+	for (; i < len && s[i] != '@'; i++)
+		if (!(isalnum((unsigned char) s[i]) || strchr(local, s[i])))
+			return false;
+	if (i == 0 || i >= len)
+		return false;
+	at = ++i;
+	/* (labels of letters, digits and hyphens, not at their ends) */
+	while (i <= len) {
+		size_t l = i;
+		while (i < len && (isalnum((unsigned char) s[i]) || s[i] == '-'))
+			i++;
+		if (i == l || i - l > 63 || s[l] == '-' || s[i - 1] == '-')
+			return false;
+		if (i == len)
+			return at < len;
+		if (s[i] != '.')
+			return false;
+		i++;
+	}
+	return false;
+}
+
+/* Whether text is an absolute URL: a scheme and something after it. */
+static bool is_url(const char *s)
+{
+	size_t i = 0;
+	if (!isalpha((unsigned char) s[0]))
+		return false;
+	while (isalnum((unsigned char) s[i]) || s[i] == '+' || s[i] == '-' ||
+			s[i] == '.')
+		i++;
+	if (s[i] != ':')
+		return false;
+	for (const char *p = s; *p; p++)
+		if (*p == ' ' || *p == '<' || *p == '>' || *p == '"')
+			return false;
+	return s[i + 1] != 0;
+}
+
+/* Whether a pattern attribute matches the whole of a value. Its JavaScript
+ * expression is read as POSIX's extended one, which agrees with it for the
+ * patterns forms use (classes, repeats, alternatives; \d, \w, \s and their
+ * opposites; (?: groups); one it cannot read matches anything, as a
+ * browser's does a pattern that does not compile. */
+static bool pattern_matches(const char *pattern, const char *value)
+{
+	char ere[1024];
+	size_t o = 0;
+	regex_t re;
+	bool ok;
+	o += snprintf(ere, sizeof ere, "^(");
+	for (const char *p = pattern; *p && o + 16 < sizeof ere; p++) {
+		if (p[0] == '(' && p[1] == '?' && p[2] == ':') {
+			ere[o++] = '(';
+			p += 2;
+		} else if (p[0] == '\\' && p[1] != 0) {
+			const char *cls = NULL;
+			bool in_class = false;
+			/* (inside [...] the class's contents alone) */
+			for (const char *q = pattern; q < p; q++) {
+				if (*q == '\\' && q[1]) { q++; continue; }
+				if (*q == '[') in_class = true;
+				else if (*q == ']') in_class = false;
+			}
+			switch (p[1]) {
+			case 'd': cls = in_class ? "0-9" : "[0-9]"; break;
+			case 'D': cls = in_class ? NULL : "[^0-9]"; break;
+			case 'w': cls = in_class ? "A-Za-z0-9_" : "[A-Za-z0-9_]"; break;
+			case 'W': cls = in_class ? NULL : "[^A-Za-z0-9_]"; break;
+			case 's': cls = in_class ? "[:space:]" : "[[:space:]]"; break;
+			case 'S': cls = in_class ? NULL : "[^[:space:]]"; break;
+			case 'b': case 'B': case 'u': case 'p': case 'P': case 'k':
+				return true;
+			default:
+				if (isalnum((unsigned char) p[1]))
+					return true;
+				break;
+			}
+			if (cls == NULL && strchr("dDwWsS", p[1]))
+				return true;
+			if (cls != NULL) {
+				o += snprintf(ere + o, sizeof ere - o, "%s", cls);
+			} else if (in_class) {
+				ere[o++] = p[1];
+			} else {
+				ere[o++] = '\\';
+				ere[o++] = p[1];
+			}
+			p++;
+		} else if (p[0] == '(' && p[1] == '?') {
+			/* (lookarounds, named groups: not read) */
+			return true;
+		} else {
+			ere[o++] = *p;
+		}
+	}
+	if (o + 3 >= sizeof ere)
+		return true;
+	ere[o++] = ')';
+	ere[o++] = '$';
+	ere[o] = 0;
+	if (regcomp(&re, ere, REG_EXTENDED | REG_NOSUB) != 0)
+		return true;
+	ok = regexec(&re, value, 0, NULL, 0) == 0;
+	regfree(&re);
+	return ok;
+}
+
+/* Whether a control is checked at all: not disabled (nor in a disabled
+ * fieldset, outside its first legend), not read-only, not in a datalist,
+ * not a button that only does something. */
+static bool barred(dom_node *n, dom_html_element_type tag, const char *type)
+{
+	if (has_attr(n, "disabled"))
+		return true;
+	if (tag == DOM_HTML_ELEMENT_TYPE_BUTTON) {
+		char t[16];
+		if (attr(n, "type", t, sizeof t) && (strcasecmp(t, "button") == 0 ||
+				strcasecmp(t, "reset") == 0))
+			return true;
+	}
+	if (tag == DOM_HTML_ELEMENT_TYPE_INPUT && (strcmp(type, "hidden") == 0 ||
+			strcmp(type, "button") == 0 || strcmp(type, "reset") == 0 ||
+			strcmp(type, "image") == 0))
+		return true;
+	if (tag != DOM_HTML_ELEMENT_TYPE_SELECT &&
+			tag != DOM_HTML_ELEMENT_TYPE_BUTTON &&
+			has_attr(n, "readonly"))
+		return true;
+	for (dom_node *p = n; p != NULL; ) {
+		dom_node *up = NULL;
+		if (dom_node_get_parent_node(p, &up) != DOM_NO_ERR)
+			up = NULL;
+		if (up != NULL)
+			dom_node_unref(up);
+		if (up == NULL || !is_element(up))
+			break;
+		if (tag_of(up) == DOM_HTML_ELEMENT_TYPE_DATALIST)
+			return true;
+		if (tag_of(up) == DOM_HTML_ELEMENT_TYPE_FIELDSET &&
+				has_attr(up, "disabled")) {
+			/* (what is in its first legend is not disabled) */
+			dom_node *c = NULL;
+			bool in_legend = false;
+			if (dom_node_get_first_child(up, &c) == DOM_NO_ERR) {
+				while (c != NULL && !(is_element(c) &&
+						tag_of(c) == DOM_HTML_ELEMENT_TYPE_LEGEND)) {
+					dom_node *s = NULL;
+					dom_node_get_next_sibling(c, &s);
+					dom_node_unref(c);
+					c = s;
+				}
+				if (c != NULL) {
+					in_legend = contains(c, n);
+					dom_node_unref(c);
+				}
+			}
+			if (!in_legend)
+				return true;
+		}
+		p = up;
+	}
+	return false;
+}
+
+/* What a control (input, select, textarea, button) fails. */
+static unsigned control_validity(dom_node *n, dom_html_element_type tag)
+{
+	char type[24] = "", value[2048], a[256];
+	unsigned bad = 0;
+	dom_string *v = NULL;
+	if (tag == DOM_HTML_ELEMENT_TYPE_INPUT)
+		input_type(n, type, sizeof type);
+	if (barred(n, tag, type))
+		return HTML_VALID_BARRED;
+	if (html_state_flag(n, HTML_STATE_CUSTOM_ERROR))
+		bad |= HTML_VALID_CUSTOM;
+	if (tag == DOM_HTML_ELEMENT_TYPE_BUTTON)
+		return bad;
+	if (tag == DOM_HTML_ELEMENT_TYPE_SELECT) {
+		if (has_attr(n, "required") && select_missing(n))
+			bad |= HTML_VALID_MISSING;
+		return bad;
+	}
+	if (strcmp(type, "checkbox") == 0) {
+		if (has_attr(n, "required") && !html_state_is_checked(n))
+			bad |= HTML_VALID_MISSING;
+		return bad;
+	}
+	if (strcmp(type, "radio") == 0) {
+		if (has_attr(n, "required") && !radio_group_checked(n))
+			bad |= HTML_VALID_MISSING;
+		return bad;
+	}
+	value[0] = 0;
+	if ((tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA ?
+			dom_html_text_area_element_get_value(
+				(dom_html_text_area_element *) n, &v) :
+			dom_html_input_element_get_value(
+				(dom_html_input_element *) n, &v)) == DOM_NO_ERR &&
+			v != NULL) {
+		snprintf(value, sizeof value, "%.*s",
+				(int) dom_string_byte_length(v),
+				dom_string_data(v));
+		dom_string_unref(v);
+	}
+	if (value[0] == 0) {
+		/* (an empty value fails nothing but required) */
+		if (has_attr(n, "required") && strcmp(type, "range") != 0 &&
+				strcmp(type, "color") != 0)
+			bad |= HTML_VALID_MISSING;
+		return bad;
+	}
+	if (tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA)
+		return bad;
+	if (strcmp(type, "email") == 0) {
+		bool multiple = has_attr(n, "multiple");
+		const char *s = value;
+		while (true) {
+			const char *e = multiple ? strchr(s, ',') : NULL;
+			size_t len = e != NULL ? (size_t) (e - s) : strlen(s);
+			while (len > 0 && isspace((unsigned char) *s))
+				s++, len--;
+			while (len > 0 && isspace((unsigned char) s[len - 1]))
+				len--;
+			if (!is_email(s, len)) {
+				bad |= HTML_VALID_TYPE;
+				break;
+			}
+			if (e == NULL)
+				break;
+			s = e + 1;
+		}
+	} else if (strcmp(type, "url") == 0) {
+		if (!is_url(value))
+			bad |= HTML_VALID_TYPE;
+	}
+	if (attr(n, "pattern", a, sizeof a) && (strcmp(type, "text") == 0 ||
+			strcmp(type, "search") == 0 || strcmp(type, "tel") == 0 ||
+			strcmp(type, "url") == 0 || strcmp(type, "email") == 0 ||
+			strcmp(type, "password") == 0) && !pattern_matches(a, value))
+		bad |= HTML_VALID_PATTERN;
+	if (strcmp(type, "number") == 0 || strcmp(type, "range") == 0) {
+		char *end;
+		double x = strtod(value, &end);
+		if (*end == 0) {
+			if (attr(n, "min", a, sizeof a) && a[0] &&
+					x < strtod(a, NULL))
+				bad |= HTML_VALID_UNDER;
+			if (attr(n, "max", a, sizeof a) && a[0] &&
+					x > strtod(a, NULL))
+				bad |= HTML_VALID_OVER;
+		}
+	} else if (strcmp(type, "date") == 0 || strcmp(type, "month") == 0 ||
+			strcmp(type, "week") == 0 || strcmp(type, "time") == 0 ||
+			strcmp(type, "datetime-local") == 0) {
+		/* (their forms sort as their values do, the same length) */
+		size_t len = strlen(value);
+		if (attr(n, "min", a, sizeof a) && strlen(a) == len &&
+				strcmp(value, a) < 0)
+			bad |= HTML_VALID_UNDER;
+		if (attr(n, "max", a, sizeof a) && strlen(a) == len &&
+				strcmp(value, a) > 0)
+			bad |= HTML_VALID_OVER;
+	}
+	return bad;
+}
+
+unsigned html_state_validity(dom_node *n)
+{
+	dom_html_element_type tag = tag_of(n);
+	switch (tag) {
+	case DOM_HTML_ELEMENT_TYPE_INPUT:
+	case DOM_HTML_ELEMENT_TYPE_SELECT:
+	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
+	case DOM_HTML_ELEMENT_TYPE_BUTTON:
+		return control_validity(n, tag);
+	case DOM_HTML_ELEMENT_TYPE_FORM:
+	case DOM_HTML_ELEMENT_TYPE_FIELDSET:
+		for (dom_node *e = next_element(n, n); e != NULL;
+				e = next_element(e, n)) {
+			dom_html_element_type t = tag_of(e);
+			unsigned v;
+			if (t != DOM_HTML_ELEMENT_TYPE_INPUT &&
+					t != DOM_HTML_ELEMENT_TYPE_SELECT &&
+					t != DOM_HTML_ELEMENT_TYPE_TEXTAREA &&
+					t != DOM_HTML_ELEMENT_TYPE_BUTTON)
+				continue;
+			v = control_validity(e, t);
+			if (v != 0 && v != HTML_VALID_BARRED)
+				return v;
+		}
+		return 0;
+	default:
+		return HTML_VALID_BARRED;
+	}
+}
+
+
 css_error html_state_node_has(void *pw, void *node, lwc_string *name,
 		bool *match)
 {
@@ -662,6 +1110,10 @@ css_error html_state_node_has(void *pw, void *node, lwc_string *name,
 			bool req = has_attr(n, "required");
 			*match = IS("required") ? req : !req;
 		}
+	} else if (IS("valid") || IS("invalid")) {
+		unsigned v = html_state_validity(n);
+		if (v != HTML_VALID_BARRED)
+			*match = IS("valid") ? v == 0 : v != 0;
 	} else if (IS("read-only") || IS("read-write")) {
 		bool rw = is_text_field(n) && !has_attr(n, "readonly") &&
 				!has_attr(n, "disabled");
@@ -974,6 +1426,25 @@ static bool inert(struct doc *d, dom_node *n)
 	return false;
 }
 
+/* (:valid and :invalid) The form and fieldsets an element is in, told
+ * their validity may have changed with it. */
+static void validity_up(struct doc *d, dom_node *n)
+{
+	for (dom_node *p = n; p != NULL; ) {
+		dom_node *up = NULL;
+		if (dom_node_get_parent_node(p, &up) != DOM_NO_ERR)
+			up = NULL;
+		if (up != NULL)
+			dom_node_unref(up);
+		if (up == NULL || !is_element(up))
+			break;
+		if (tag_of(up) == DOM_HTML_ELEMENT_TYPE_FORM ||
+				tag_of(up) == DOM_HTML_ELEMENT_TYPE_FIELDSET)
+			changed(d, up, CSS_STATE_VALID);
+		p = up;
+	}
+}
+
 static void set_flag(struct doc *d, dom_node *n, unsigned which, bool on,
 		uint32_t state)
 {
@@ -1067,6 +1538,15 @@ void html_state_set_indeterminate(html_content *c, dom_node *n, bool on)
 	if (d != NULL && n != NULL)
 		set_flag(d, n, HTML_STATE_INDETERMINATE, on,
 				CSS_STATE_INDETERMINATE);
+}
+
+void html_state_set_custom_error(html_content *c, dom_node *n, bool on)
+{
+	struct doc *d = doc_of(c, on);
+	if (d != NULL && n != NULL)
+		set_flag(d, n, HTML_STATE_CUSTOM_ERROR, on, CSS_STATE_VALID);
+	if (d != NULL && n != NULL)
+		validity_up(d, n);
 }
 
 /* The button or input that names a popover (popovertarget) at or above an
@@ -1210,8 +1690,11 @@ void html_state_target(html_content *c, dom_node *n)
 void html_state_changed(html_content *c, dom_node *n, uint32_t states)
 {
 	struct doc *d = doc_of(c, true);
-	if (d != NULL)
-		changed(d, n, states);
+	if (d == NULL)
+		return;
+	changed(d, n, states);
+	if ((states & CSS_STATE_VALID) && n != NULL)
+		validity_up(d, n);
 }
 
 /* ---- the keyboard -------------------------------------------------------------------- */

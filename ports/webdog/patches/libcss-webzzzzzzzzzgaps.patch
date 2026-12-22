@@ -1,0 +1,701 @@
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -271,6 +271,15 @@
+  * depend on its style only through the properties that are inherited. */
+ bool css_select_ctx_inherits_explicitly(const css_select_ctx *ctx);
+ /**
++ * (OSSys) The text of the @keyframes rule of this name that applies, as
++ * css_stylesheet_find_keyframes gives it: the last of the context's sheets
++ * that apply to the media to have one, and in it the last one whose
++ * enclosing @media and @supports rules hold. CSS_INVALID if there is none.
++ */
++css_error css_select_ctx_find_keyframes(css_select_ctx *ctx, lwc_string *name,
++		const css_media *media, const css_unit_ctx *unit_ctx,
++		lwc_string **text);
++/**
+  * (OSSys) Says which state of the document selection is made against: a
+  * number the program changes whenever anything a selector may test could
+  * have changed (an element put in, taken out or changed, a state). Once it
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -318,7 +318,8 @@
+ #define CSS_STATE_OPEN		0x1000u	/**< :open */
+ #define CSS_STATE_MODAL		0x2000u	/**< :modal */
+ #define CSS_STATE_POPOVER	0x4000u	/**< :popover-open */
+-#define CSS_STATE_ALL		0x7fffu
++#define CSS_STATE_VALID		0x8000u	/**< :valid, :invalid */
++#define CSS_STATE_ALL		0xffffu
+ /** What a compound that tests a state names besides (when it is not
+  * negated): an element name, a class or an id. */
+ typedef enum css_state_dep_kind {
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <assert.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <strings.h>
+@@ -121,6 +122,8 @@
+ static css_error pr_content(css_language *c, const parserutils_vector *vector);
+ static css_error pr_end(css_language *c);
+ static css_rule *group_parent(css_language *c);
++static uint16_t layer_names(css_language *c, const parserutils_vector *vector,
++		int32_t ctx, uint16_t in);
+ static css_error nested_at_rule(css_language *c,
+ 		const parserutils_vector *vector);
+ static css_error group_rule(css_language *c, bool applies, css_rule **rule);
+@@ -691,6 +694,7 @@
+ 		if (c->kf_name != NULL)
+ 			lwc_string_unref(c->kf_name);
+ 		c->kf_name = lwc_string_ref(token->idata);
++		c->kf_in = group_parent(c);
+ 		c->kf_text.len = 0;
+ 		c->kf_text.failed = false;
+ 		rule = &kf_rule;
+@@ -698,12 +702,16 @@
+ 	} else if (lwc_string_length(atkeyword->idata) == 5 &&
+ 			strncasecmp(lwc_string_data(atkeyword->idata),
+ 				"layer", 5) == 0) {
+-		/* (OSSys) @layer: its rules as if it were not there (in the
+-		 * order they come, which is the layers' order where a sheet
+-		 * keeps them in order); "@layer a, b;" names layers only. */
++		/* (OSSys) @layer: its rules in a cascade layer of its sheet,
++		 * named after the layer it is in ("a.b"), or of no name, one
++		 * of its own; "@layer a, b;" names layers only. */
++		css_rule *in = group_parent(c);
++		uint16_t layer = layer_names(c, vector, ctx,
++				in != NULL ? in->layer : 0);
+ 		error = group_rule(c, true, &rule);
+ 		if (error != CSS_OK)
+ 			return error;
++		rule->layer = layer;
+ 		c->state = HAD_RULE;
+ 	} else if (lwc_string_length(atkeyword->idata) == 8 &&
+ 			strncasecmp(lwc_string_data(atkeyword->idata),
+@@ -1751,9 +1759,10 @@
+ 		static const char *const states[] = { "focus-within",
+ 			"focus-visible", "placeholder-shown", "indeterminate",
+ 			"required", "optional", "read-only", "read-write",
+-			"open", "modal", "popover-open", NULL };
++			"open", "modal", "popover-open", "valid", "invalid",
++			NULL };
+ 		/* (interned once, and kept, as never_name is) */
+-		static lwc_string *names[11];
++		static lwc_string *names[13];
+ 		const char *d = lwc_string_data(qname.name);
+ 		size_t n = lwc_string_length(qname.name);
+ 		for (int k = 0; states[k] != NULL; k++) {
+@@ -2797,7 +2806,7 @@
+ 			error = CSS_NOMEM;
+ 		else {
+ 			error = css__stylesheet_add_keyframes(c->sheet,
+-					c->kf_name, text);
++					c->kf_name, text, c->kf_in);
+ 			lwc_string_unref(text);
+ 		}
+ 	}
+@@ -2812,6 +2821,77 @@
+  * @layer, @supports and @property (OSSys)                                     *
+  ******************************************************************************/
+ 
++/* @layer's names, each declared in the sheet's order of layers (each a
++ * name inside the layer the rule is in, "outer.inner"): the last's index,
++ * or a layer of its own for none (an anonymous layer, never named again). */
++static uint16_t layer_names(css_language *c, const parserutils_vector *vector,
++		int32_t ctx, uint16_t in)
++{
++	static unsigned anonymous;
++	const char *prefix = in > 0 && in <= c->sheet->layer_n ?
++			c->sheet->layer_names[in - 1] : NULL;
++	char name[512];
++	size_t n = 0;
++	uint16_t last = 0;
++	bool any = false;
++	const css_token *t;
++	for (;;) {
++		while ((t = parserutils_vector_peek(vector, ctx)) != NULL &&
++				(t->type == CSS_TOKEN_S ||
++				t->type == CSS_TOKEN_COMMENT))
++			ctx++;
++		if (t == NULL || t->type != CSS_TOKEN_IDENT)
++			break;
++		n = 0;
++		if (prefix != NULL) {
++			n = strlen(prefix);
++			if (n + 1 >= sizeof name)
++				return in;
++			memcpy(name, prefix, n);
++			name[n++] = '.';
++		}
++		for (;;) {
++			size_t l = lwc_string_length(t->idata);
++			if (n + l + 1 >= sizeof name)
++				return in;
++			memcpy(name + n, lwc_string_data(t->idata), l);
++			n += l;
++			ctx++;
++			t = parserutils_vector_peek(vector, ctx);
++			if (t == NULL || t->type != CSS_TOKEN_CHAR ||
++					lwc_string_length(t->idata) != 1 ||
++					lwc_string_data(t->idata)[0] != '.')
++				break;
++			t = parserutils_vector_peek(vector, ctx + 1);
++			if (t == NULL || t->type != CSS_TOKEN_IDENT)
++				break;
++			name[n++] = '.';
++			ctx++;
++		}
++		last = css__stylesheet_layer(c->sheet, name, n);
++		any = true;
++		while ((t = parserutils_vector_peek(vector, ctx)) != NULL &&
++				(t->type == CSS_TOKEN_S ||
++				t->type == CSS_TOKEN_COMMENT))
++			ctx++;
++		if (t == NULL || t->type != CSS_TOKEN_CHAR ||
++				lwc_string_length(t->idata) != 1 ||
++				lwc_string_data(t->idata)[0] != ',')
++			break;
++		ctx++;
++	}
++	if (!any) {
++		/* (a name no style sheet can write: it begins with a control
++		 * character) */
++		n = (size_t) snprintf(name, sizeof name, "%s%s\001%u",
++				prefix != NULL ? prefix : "",
++				prefix != NULL ? "." : "", ++anonymous);
++		if (n < sizeof name)
++			last = css__stylesheet_layer(c->sheet, name, n);
++	}
++	return last != 0 ? last : in;
++}
++
+ /* The rule an at-rule being read is inside, if it is @media, @supports or
+  * @layer (all three are media rules here); else NULL. */
+ static css_rule *group_parent(css_language *c)
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -51,6 +51,7 @@
+ 
+ 	/** (OSSys) the @keyframes rule being read: its name and text */
+ 	lwc_string *kf_name;
++	const struct css_rule *kf_in;	/**< (OSSys) the @media, @supports or @layer it is in */
+ 	/* (OSSys) @property being read */
+ 	lwc_string *pr_name, *pr_initial;
+ 	bool pr_inherits;
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -79,6 +79,20 @@
+ 	uint32_t has_size, has_used;
+ 	uint32_t has_epoch;	/**< 0: not kept (never told the generation) */
+ 	uint32_t has_generation;
++
++	/* (OSSys) The cascade layers' ranks for each sheet (and the sheets
++	 * they import), in the order the document names them
++	 * (layers_find); found again when the sheets change. */
++	struct layer_map *layer_maps;
++	uint32_t layer_maps_n;
++	bool layers_valid;
++};
++
++/** (OSSys) A sheet's layers' ranks, by their index in the sheet less one. */
++struct layer_map {
++	const css_stylesheet *sheet;
++	uint16_t n;
++	uint16_t *ranks;
+ };
+ 
+ /** (OSSys) One :has() answer. */
+@@ -251,6 +265,169 @@
+ 	return CSS_OK;
+ }
+ 
++/* ---- (OSSys) cascade layers ------------------------------------------------ */
++
++static void layers_clear(css_select_ctx *ctx)
++{
++	for (uint32_t i = 0; i < ctx->layer_maps_n; i++)
++		free(ctx->layer_maps[i].ranks);
++	free(ctx->layer_maps);
++	ctx->layer_maps = NULL;
++	ctx->layer_maps_n = 0;
++	ctx->layers_valid = false;
++}
++
++/* The tree of layers by their names' parts, each part's children in the
++ * order they first come. */
++struct layer_node {
++	const char *part;
++	size_t len;
++	int first, last, next;
++	uint16_t rank;
++};
++
++struct layer_tree {
++	struct layer_node *n;
++	int count, cap;
++	bool failed;
++};
++
++static int layer_child(struct layer_tree *t, int parent, const char *part,
++		size_t len)
++{
++	int i;
++	for (i = t->n[parent].first; i >= 0; i = t->n[i].next)
++		if (t->n[i].len == len && memcmp(t->n[i].part, part, len) == 0)
++			return i;
++	if (t->count == t->cap) {
++		int cap = t->cap * 2;
++		struct layer_node *g = realloc(t->n, cap * sizeof *g);
++		if (g == NULL) {
++			t->failed = true;
++			return parent;
++		}
++		t->n = g;
++		t->cap = cap;
++	}
++	i = t->count++;
++	t->n[i].part = part;
++	t->n[i].len = len;
++	t->n[i].first = t->n[i].last = t->n[i].next = -1;
++	t->n[i].rank = 0;
++	if (t->n[parent].last >= 0)
++		t->n[t->n[parent].last].next = i;
++	else
++		t->n[parent].first = i;
++	t->n[parent].last = i;
++	return i;
++}
++
++/* A sheet's layers into the tree (the sheets it imports first, as they
++ * come before its own rules), noting each name's node in its map. */
++static void layers_add_sheet(css_select_ctx *ctx, struct layer_tree *t,
++		const css_stylesheet *sheet, int depth)
++{
++	struct layer_map *m;
++	uint32_t i;
++	if (sheet == NULL || depth > 16)
++		return;
++	for (const css_rule *r = sheet->rule_list; r != NULL &&
++			r->type == CSS_RULE_IMPORT; r = r->next)
++		layers_add_sheet(ctx, t, ((const css_rule_import *) r)->sheet,
++				depth + 1);
++	for (i = 0; i < ctx->layer_maps_n; i++)
++		if (ctx->layer_maps[i].sheet == sheet)
++			return;
++	if (sheet->layer_n == 0)
++		return;
++	m = realloc(ctx->layer_maps, (ctx->layer_maps_n + 1) * sizeof *m);
++	if (m == NULL) {
++		t->failed = true;
++		return;
++	}
++	ctx->layer_maps = m;
++	m = &ctx->layer_maps[ctx->layer_maps_n];
++	m->sheet = sheet;
++	m->n = sheet->layer_n;
++	m->ranks = malloc(sheet->layer_n * sizeof *m->ranks);
++	if (m->ranks == NULL) {
++		t->failed = true;
++		return;
++	}
++	ctx->layer_maps_n++;
++	for (i = 0; i < sheet->layer_n; i++) {
++		const char *name = sheet->layer_names[i], *dot;
++		int node = 0;
++		for (;;) {
++			dot = strchr(name, '.');
++			node = layer_child(t, node, name,
++					dot != NULL ? (size_t) (dot - name) : strlen(name));
++			if (dot == NULL)
++				break;
++			name = dot + 1;
++		}
++		/* (the node's index for now; its rank below) */
++		m->ranks[i] = (uint16_t) node;
++	}
++}
++
++/* Ranks after a post-order walk: a layer's sublayers before the layer's own
++ * rules, siblings in the order they first came. */
++static void layers_rank(struct layer_tree *t, int node, uint16_t *next)
++{
++	for (int c = t->n[node].first; c >= 0; c = t->n[c].next)
++		layers_rank(t, c, next);
++	if (node != 0)
++		t->n[node].rank = *next < 0xfffd ? (*next)++ : 0xfffd;
++}
++
++static void layers_find(css_select_ctx *ctx)
++{
++	struct layer_tree t = { NULL, 1, 16, false };
++	uint16_t next = 1;
++	layers_clear(ctx);
++	ctx->layers_valid = true;
++	t.n = malloc(t.cap * sizeof *t.n);
++	if (t.n == NULL)
++		return;
++	t.n[0].part = "";
++	t.n[0].len = 0;
++	t.n[0].first = t.n[0].last = t.n[0].next = -1;
++	for (uint32_t i = 0; i < ctx->n_sheets; i++)
++		layers_add_sheet(ctx, &t, ctx->sheets[i].sheet, 0);
++	layers_rank(&t, 0, &next);
++	for (uint32_t i = 0; i < ctx->layer_maps_n; i++) {
++		struct layer_map *m = &ctx->layer_maps[i];
++		for (uint16_t j = 0; j < m->n; j++)
++			m->ranks[j] = t.failed ? 0 : t.n[m->ranks[j]].rank;
++	}
++	free(t.n);
++}
++
++/* The current sheet's layers' ranks into the state. */
++static void layers_of(css_select_ctx *ctx, const css_stylesheet *sheet,
++		css_select_state *state)
++{
++	state->layer_ranks = NULL;
++	state->layer_ranks_n = 0;
++	if (sheet->layer_n == 0)
++		return;
++	if (!ctx->layers_valid)
++		layers_find(ctx);
++	for (uint32_t i = 0; i < ctx->layer_maps_n; i++)
++		if (ctx->layer_maps[i].sheet == sheet) {
++			/* (a sheet that named more since: found again) */
++			if (ctx->layer_maps[i].n != sheet->layer_n) {
++				layers_find(ctx);
++				layers_of(ctx, sheet, state);
++				return;
++			}
++			state->layer_ranks = ctx->layer_maps[i].ranks;
++			state->layer_ranks_n = ctx->layer_maps[i].n;
++			return;
++		}
++}
++
+ /**
+  * Create a selection context
+  *
+@@ -299,6 +476,7 @@
+ 		css_computed_style_destroy(ctx->default_style);
+ 
+ 	free(ctx->has_memo);
++	layers_clear(ctx);
+ 
+ 	if (ctx->sheets != NULL) {
+ 		for (uint32_t index = 0; index < ctx->n_sheets; index++) {
+@@ -394,6 +572,7 @@
+ 
+ 	ctx->uses_revert |= sheet->uses_revert;
+ 	ctx->containers |= sheet->containers;
++	ctx->layers_valid = false;
+ 
+ 	ctx->n_sheets++;
+ 
+@@ -424,6 +603,7 @@
+ 		return CSS_INVALID;
+ 
+ 	css__mq_query_destroy(ctx->sheets[index].media);
++	ctx->layers_valid = false;
+ 
+ 	ctx->n_sheets--;
+ 
+@@ -1524,6 +1704,7 @@
+ 		if (sel->style != NULL) {
+ 			/* Inline style applies to base element only */
+ 			state.current_pseudo = CSS_PSEUDO_ELEMENT_NONE;
++			state.current_layer = CSS_LAYER_INLINE;
+ 			state.computed = state.results->styles[
+ 					CSS_PSEUDO_ELEMENT_NONE];
+ 
+@@ -1883,6 +2064,7 @@
+ 	existing->specificity = 0;
+ 	existing->origin = CSS_ORIGIN_AUTHOR;
+ 	existing->important = 0;
++	existing->layer = 0;	/* (OSSys: under every author rule) */
+ 	existing->explicit_default = (hint->status == 0) ?
+ 			FLAG_VALUE_INHERIT : FLAG_VALUE__NONE;
+ 
+@@ -1958,6 +2140,7 @@
+ 			/* Process this sheet */
+ 			state->sheet = s;
+ 			state->current_origin = origin;
++			layers_of(ctx, s, state);
+ 
+ 			error = match_selectors_in_sheet(ctx, s, state);
+ 			if (error != CSS_OK)
+@@ -2570,6 +2753,11 @@
+ 
+ 	/* If we got here, then the entire selector chain matched, so cascade */
+ 	state->current_specificity = selector->specificity;
++	{
++		uint16_t l = selector->rule->layer;
++		state->current_layer = l > 0 && l <= state->layer_ranks_n ?
++				state->layer_ranks[l - 1] : 0;
++	}
+ 
+ 	/* Ensure that the appropriate computed style exists */
+ 	if (state->results->styles[pseudo] == NULL) {
+@@ -3318,10 +3506,25 @@
+ 	return true;
+ }
+ 
++/* (OSSys) A declaration's place by cascade layer, among those of its
++ * origin and importance: a later layer over an earlier, none over all, and
++ * the style attribute over that; for !important the layers the other way
++ * round, none under all, and the style attribute still over all.
++ * Presentational hints are 0. */
++static inline unsigned layer_key(uint16_t layer, bool important)
++{
++	if (layer == CSS_LAYER_INLINE)
++		return 0xffff;
++	if (layer == 0)
++		return important ? 1 : 0xfffe;
++	return important ? 0xfffe - layer : layer;
++}
++
+ bool css__outranks_state(prop_state *existing, bool important,
+ 		css_select_state *state)
+ {
+ 	bool outranks = false;
++	unsigned key = layer_key(state->current_layer, important);
+ 
+ 	/* Sorting on origin & importance gives the following:
+ 	 *
+@@ -3388,6 +3591,9 @@
+ 				outranks = true;
+ 			} else if (existing->important && important == false) {
+ 				/* Old is more important than new */
++			} else if (key != existing->layer) {
++				/* (OSSys) Same importance: by cascade layer */
++				outranks = key > existing->layer;
+ 			} else {
+ 				/* Same importance, consider specificity */
+ 				if (state->current_specificity >=
+@@ -3413,6 +3619,7 @@
+ 		existing->specificity = state->current_specificity;
+ 		existing->origin = state->current_origin;
+ 		existing->important = important;
++		existing->layer = key;
+ 	}
+ 
+ 	return outranks;
+@@ -3581,3 +3788,55 @@
+ 	css__propstrings_unref();
+ 	return CSS_OK;
+ }
++
++/* (OSSys) A sheet's @keyframes of this name that apply (its last, then the
++ * sheets it imports, the last first). */
++static bool keyframes_in_sheet(const css_select_ctx *ctx,
++		const css_stylesheet *sheet, lwc_string *name,
++		const css_media *media, const css_unit_ctx *unit_ctx,
++		lwc_string **text, int depth)
++{
++	bool match;
++	if (sheet == NULL || depth > 16)
++		return false;
++	for (uint32_t i = sheet->keyframes_n; i > 0; i--) {
++		const css_rule *in = sheet->keyframes_in != NULL ?
++				sheet->keyframes_in[i - 1] : NULL;
++		if (lwc_string_isequal(sheet->keyframes[(i - 1) * 2], name,
++				&match) == lwc_error_ok && match &&
++				(in == NULL || mq_rule_good_for_media(in,
++						unit_ctx, media, &ctx->str))) {
++			*text = sheet->keyframes[(i - 1) * 2 + 1];
++			return true;
++		}
++	}
++	for (const css_rule *r = sheet->last_rule; r != NULL; r = r->prev) {
++		const css_rule_import *imp = (const css_rule_import *) r;
++		if (r->type == CSS_RULE_IMPORT && imp->sheet != NULL &&
++				mq__list_match(imp->media, unit_ctx, media,
++						&ctx->str) &&
++				keyframes_in_sheet(ctx, imp->sheet, name, media,
++						unit_ctx, text, depth + 1))
++			return true;
++	}
++	return false;
++}
++
++css_error css_select_ctx_find_keyframes(css_select_ctx *ctx, lwc_string *name,
++		const css_media *media, const css_unit_ctx *unit_ctx,
++		lwc_string **text)
++{
++	if (ctx == NULL || name == NULL || text == NULL || media == NULL ||
++			unit_ctx == NULL)
++		return CSS_BADPARM;
++	for (uint32_t i = ctx->n_sheets; i > 0; i--) {
++		const css_select_sheet *s = &ctx->sheets[i - 1];
++		if (!s->sheet->disabled &&
++				mq__list_match(s->media, unit_ctx, media,
++						&ctx->str) &&
++				keyframes_in_sheet(ctx, s->sheet, name, media,
++						unit_ctx, text, 0))
++			return CSS_OK;
++	}
++	return CSS_INVALID;
++}
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -23,11 +23,16 @@
+ 	css_selector_type type;
+ } reject_item;
+ 
++/** (OSSys) css_select_state's current_layer for the style attribute */
++#define CSS_LAYER_INLINE 0xffff
++
+ typedef struct prop_state {
+ 	uint32_t specificity;                 /* Specificity of property in result */
+ 	unsigned int    set              : 1, /* Whether property is set in result */
+ 	                origin           : 2, /* Origin of property in result */
+-	                important        : 1; /* Importance of property in result */
++	                important        : 1, /* Importance of property in result */
++	                layer            : 16; /* (OSSys) its place by cascade
++	                                        * layer (css__outranks_state) */
+ 	enum flag_value explicit_default : 4; /* Property is set to inherit */
+ } prop_state;
+ 
+@@ -96,6 +101,13 @@
+ 
+ 	css_origin current_origin;	/* Origin of current sheet */
+ 	uint32_t current_specificity;	/* Specificity of current rule */
++	/* (OSSys) The current rule's cascade layer: 0 none, CSS_LAYER_INLINE
++	 * for the style attribute, else its rank in the document's order of
++	 * layers (from 1; the current sheet's ranks are layer_ranks, by its
++	 * rules' layer, from 1) */
++	uint16_t current_layer;
++	const uint16_t *layer_ranks;
++	uint16_t layer_ranks_n;
+ 
+ 	css_qname element;		/* Element we're selecting for */
+ 	lwc_string *id;			/* Node id, if any */
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -270,6 +270,12 @@
+ 	if (sheet->title != NULL)
+ 		free(sheet->title);
+ 
++	/* (OSSys) the cascade layers' names, and where @keyframes were */
++	for (uint16_t l = 0; l < sheet->layer_n; l++)
++		free(sheet->layer_names[l]);
++	free(sheet->layer_names);
++	free(sheet->keyframes_in);
++
+ 	free(sheet->url);
+ 
+ 	for (r = sheet->rule_list; r != NULL; r = s) {
+@@ -771,13 +777,19 @@
+ 
+ /* (OSSys) Keeps a @keyframes rule's name and text (both referenced). */
+ css_error css__stylesheet_add_keyframes(css_stylesheet *sheet,
+-		lwc_string *name, lwc_string *text)
++		lwc_string *name, lwc_string *text, const css_rule *in)
+ {
+ 	lwc_string **k = realloc(sheet->keyframes,
+ 			(sheet->keyframes_n + 1) * 2 * sizeof *k);
++	const css_rule **w;
+ 	if (k == NULL)
+ 		return CSS_NOMEM;
+ 	sheet->keyframes = k;
++	w = realloc(sheet->keyframes_in, (sheet->keyframes_n + 1) * sizeof *w);
++	if (w == NULL)
++		return CSS_NOMEM;
++	sheet->keyframes_in = w;
++	w[sheet->keyframes_n] = in;
+ 	k[sheet->keyframes_n * 2] = lwc_string_ref(name);
+ 	k[sheet->keyframes_n * 2 + 1] = lwc_string_ref(text);
+ 	sheet->keyframes_n++;
+@@ -785,6 +797,33 @@
+ 	return CSS_OK;
+ }
+ 
++uint16_t css__stylesheet_layer(css_stylesheet *sheet, const char *name,
++		size_t len)
++{
++	char *copy;
++	for (uint16_t i = 0; i < sheet->layer_n; i++)
++		if (strlen(sheet->layer_names[i]) == len &&
++				memcmp(sheet->layer_names[i], name, len) == 0)
++			return i + 1;
++	if (sheet->layer_n >= 0xfff0)
++		return 0;
++	if (sheet->layer_n == sheet->layer_cap) {
++		uint16_t cap = sheet->layer_cap == 0 ? 8 : sheet->layer_cap * 2;
++		char **n = realloc(sheet->layer_names, cap * sizeof *n);
++		if (n == NULL)
++			return 0;
++		sheet->layer_names = n;
++		sheet->layer_cap = cap;
++	}
++	copy = malloc(len + 1);
++	if (copy == NULL)
++		return 0;
++	memcpy(copy, name, len);
++	copy[len] = '\0';
++	sheet->layer_names[sheet->layer_n++] = copy;
++	return sheet->layer_n;
++}
++
+ /******************************************************************************
+  * Library-private API below here					      *
+  ******************************************************************************/
+@@ -1815,6 +1854,7 @@
+ 		{ "read-write", CSS_STATE_READ_ONLY },
+ 		{ "open", CSS_STATE_OPEN }, { "modal", CSS_STATE_MODAL },
+ 		{ "popover-open", CSS_STATE_POPOVER },
++		{ "valid", CSS_STATE_VALID }, { "invalid", CSS_STATE_VALID },
+ 	};
+ 	size_t i, n;
+ 	if (name == NULL)
+@@ -2562,6 +2602,9 @@
+ 	 * because selector chains consider the rule index for sort order
+ 	 */
+ 	rule->index = sheet->rule_count;
++	/* (OSSys) in the layer of the rule it is in */
++	if (parent != NULL)
++		rule->layer = parent->layer;
+ 
+ 	/* Add any selectors to the hash */
+ 	error = _add_selectors(sheet, rule);
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -139,6 +139,8 @@
+ 	uint16_t items; /**< number of items (selectors) in rule */
+ 	uint8_t type;   /**< css_rule_type */
+ 	uint8_t ptype;  /**< css_rule_parent_type */
++	uint16_t layer; /**< (OSSys) the cascade layer it is in: an index
++			 * into its sheet's layer_names, from 1; 0 none */
+ } _ALIGNED;
+ 
+ typedef struct css_rule_selector {
+@@ -268,6 +270,14 @@
+ 	uint8_t *state_kinds;
+ 	uint16_t *state_masks;
+ 	uint32_t state_n, state_cap;
++	/** (OSSys) The cascade layers it names, by their whole names
++	 * ("a.b"), in the order they first come: a rule's layer is an index
++	 * into this from 1. */
++	char **layer_names;
++	uint16_t layer_n, layer_cap;
++	/** (OSSys) Each @keyframes' enclosing @media, @supports or @layer
++	 * (keyframes_n of them, NULL for none) */
++	const css_rule **keyframes_in;
+ };
+ 
+ css_error css__stylesheet_style_create(css_stylesheet *sheet,
+@@ -277,7 +287,11 @@
+ void css__stylesheet_note_has(css_stylesheet *sheet,
+ 		const css_selector_list *list);
+ css_error css__stylesheet_add_keyframes(css_stylesheet *sheet,
+-		lwc_string *name, lwc_string *text);
++		lwc_string *name, lwc_string *text, const css_rule *in);
++/** (OSSys) The index (from 1) of a cascade layer by its whole name, added
++ * if new; 0 if there is no room. */
++uint16_t css__stylesheet_layer(css_stylesheet *sheet, const char *name,
++		size_t len);
+ css_error css__stylesheet_style_append(css_style *style, css_code_t code);
+ css_error css__stylesheet_style_vappend(css_style *style, uint32_t style_count,
+ 		...);

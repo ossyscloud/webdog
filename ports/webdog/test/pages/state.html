@@ -25,6 +25,13 @@ body { margin: 0; font: 14px sans-serif; }
 #plain { position: absolute; left: 10px; top: 260px; width: 400px; }
 #plain p { margin: 0; height: 20px; }
 #tab1 { position: absolute; left: 430px; top: 10px; }
+/* (Constraint validation: :valid and :invalid, on controls and on their form) */
+#vf { position: absolute; left: 10px; top: 380px; border-left: 2px solid black; }
+#vf input { height: 10px; width: 10px; }
+#vf input:invalid { width: 31px; }
+#vf input:valid { width: 41px; }
+#vf:invalid { border-left-width: 7px; }
+#vf select:invalid { margin-left: 3px; }
 </style></head>
 <body>
 <div class="b" id="h"></div>
@@ -33,6 +40,8 @@ body { margin: 0; font: 14px sans-serif; }
 <div class="b" id="fw"><input type="text" id="fwi" placeholder="type"></div>
 <input type="checkbox" id="cb"><span id="cbl">label</span>
 <div class="b" id="tr"></div>
+<!-- (before the buttons: Tab from the last goes round to #tab1) -->
+<form id="vf"><input type="email" id="ve" required><input id="vp" pattern="[0-9]{3}" value="12a"><input type="number" id="vn" min="1" max="5" value="7"><input type="email" id="vok" value="a@b.co"><input id="vq"><input id="vd" required disabled><input type="checkbox" id="vc" required><select id="vs" required><option value="">choose</option><option>one</option></select></form>
 <details id="det"><summary>More</summary><p id="detp">inside</p></details>
 <button class="b" id="open">dialog</button>
 <button class="b" id="pop" popovertarget="pp">popover</button>
@@ -51,6 +60,28 @@ function later(ms, fn) { setTimeout(fn, ms); }
 // (Waits for what the check is of, up to three seconds, not a time that a busy machine may not be enough of.)
 function when(cond, fn) { var n = 0; (function t() { var ok = false; try { ok = cond(); } catch (e) { } if (ok || ++n > 150) fn(); else setTimeout(t, 20); })(); }
 var c0;
+T("state.invalid", function () {
+  var w = function (id) { return $(id).offsetWidth; }, r = [w("ve"), w("vp"), w("vn"), w("vok"), w("vd"), w("vc"), $("vf").clientLeft, getComputedStyle($("vs")).marginLeft];
+  var v = $("ve").validity.valueMissing && !$("ve").validity.typeMismatch && $("vp").validity.patternMismatch && $("vn").validity.rangeOverflow && $("vok").validity.valid && $("vc").validity.valueMissing && $("vs").validity.valueMissing && !$("vd").willValidate && $("vd").validity.valid && $("vf").matches(":invalid") && !$("vd").matches(":valid, :invalid");
+  return (v && r.join() === "31,31,31,41,10,31,7,3px") || [v].concat(r).join();
+});
+$("vq").setCustomValidity("set before the page was laid out");
+window.addEventListener("load", function () { later(100, function () {
+T("state.valid-restyle", function () {
+  var fired = 0;
+  var early = $("vq").offsetWidth === 31 && $("vq").matches(":invalid");
+  $("vq").setCustomValidity("");
+  $("ve").value = "x"; var bad = $("ve").validity.typeMismatch && $("ve").offsetWidth === 31;
+  $("ve").value = "x@y.org"; $("vp").value = "123"; $("vn").value = "3"; $("vc").checked = true; $("vs").selectedIndex = 1;
+  var ok = $("ve").offsetWidth === 41 && $("vp").offsetWidth === 41 && $("vn").offsetWidth === 41 && $("vc").offsetWidth === 41 && getComputedStyle($("vs")).marginLeft !== "3px" && $("vf").clientLeft === 2 && $("vf").checkValidity();
+  $("vok").addEventListener("invalid", function () { fired++; });
+  $("vok").setCustomValidity("not this one");
+  var custom = $("vok").offsetWidth === 31 && $("vok").validationMessage === "not this one" && $("vok").validity.customError && $("vf").clientLeft === 7 && !$("vf").checkValidity() && fired === 1;
+  $("vok").setCustomValidity("");
+  var cleared = $("vok").offsetWidth === 41 && $("vf").clientLeft === 2;
+  return (bad && ok && custom && cleared && early) || [bad, ok, custom, cleared, fired, early].join();
+});
+}); });
 T("state.hidden", function () { return $("hid").offsetHeight === 0 || $("hid").offsetHeight; });
 T("state.details-closed", function () { return ($("detp").offsetHeight === 0 && $("det").open === false) || $("detp").offsetHeight; });
 // (Pointer movement over elements no rule tests the state of: nothing is built again or restyled.)

@@ -85,6 +85,22 @@ T("canvas.text-ink", function () {
   for (var i = 3; i < q.length; i += 4) if (q[i] > 128) n++;
   return n > 100 || "ink " + n;
 });
+T("canvas.shadow", function () {
+  var z = document.createElement("canvas").getContext("2d");
+  z.shadowColor = "rgb(0, 0, 255)"; z.shadowOffsetX = 20; z.shadowOffsetY = 0; z.fillStyle = "#ff0000"; z.fillRect(10, 10, 10, 10);
+  var sharp = px(z, 35, 15), own = px(z, 15, 15), none = px(z, 45, 15);
+  z.shadowBlur = 8; z.shadowOffsetX = 0; z.shadowOffsetY = 40; z.fillRect(60, 10, 10, 10);
+  var mid = z.getImageData(65, 55, 1, 1).data, edge = z.getImageData(65, 62, 1, 1).data, far = z.getImageData(65, 80, 1, 1).data;
+  return (sharp === "0,0,255,255" && own === "255,0,0,255" && none === "0,0,0,0" && mid[3] > 100 && mid[3] < 255 && edge[3] > 0 && edge[3] < mid[3] && far[3] === 0) || [sharp, own, none, mid[3], edge[3], far[3]].join(" ");
+});
+T("canvas.stroke-text", function () {
+  var z = document.createElement("canvas").getContext("2d"), n = 0, inner = 0;
+  z.font = "bold 40px sans-serif"; z.strokeStyle = "#00ff00"; z.lineWidth = 2; z.strokeText("O", 10, 45);
+  var q = z.getImageData(0, 0, 80, 60).data;
+  for (var i = 0; i < q.length; i += 4) if (q[i + 3] > 128) { n++; if (q[i] !== 0 || q[i + 2] !== 0) inner++; }
+  var hole = px(z, 10 + z.measureText("O").width / 2, 45 - 14);
+  return (n > 80 && n < 900 && inner === 0 && hole === "0,0,0,0") || n + " " + inner + " " + hole;
+});
 T("canvas.measure-text", function () { var z = document.createElement("canvas").getContext("2d"); z.font = "20px sans-serif"; var a = z.measureText("iiii").width, b = z.measureText("WWWW").width; return (a > 0 && b > a * 1.5) || a + " " + b; });
 T("canvas.to-data-url", function () { var s = c.toDataURL(); return s.indexOf("data:image/png;base64,iVBOR") === 0 && c.toDataURL("image/jpeg").indexOf("data:image/jpeg;base64,") === 0 || s.slice(0, 40); });
 T("canvas.resize-clears", function () { var z = document.createElement("canvas"), k = z.getContext("2d"); k.fillRect(0, 0, 5, 5); z.width = 10; return k.getImageData(1, 1, 1, 1).data[3] === 0 && z.width === 10 && k.fillStyle === "#000000"; });

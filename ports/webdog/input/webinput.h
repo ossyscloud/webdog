@@ -75,6 +75,7 @@ struct html_input_details {
 	bool repeat;
 	uint32_t key_code, char_code;
 	const char *input_type, *data;
+	int delta_x, delta_y;	/**< a wheel's, in pixels */
 };
 
 /** The details of the innermost event being dispatched, or NULL. */
@@ -127,6 +128,14 @@ void html_input_focus_moved(struct html_content *html, struct dom_node *from, st
 
 /** Whether Shift is held, as the front end last said. */
 bool html_input_shift(void);
+
+/**
+ * The front end: the wheel turned over the page at x, y (the root window's, in its pixels with its scroll), to
+ * scroll it by dx, dy: a wheel event, at the element there (not over a frame, whose own document would hear it).
+ *
+ * \return false if a script prevented its default (the page is not scrolled then)
+ */
+bool html_input_wheel(struct browser_window *root, int x, int y, int dx, int dy);
 
 /** The front end: a key went down or up (code as the DOM names it), and the modifiers held now. */
 void html_input_front_key(struct browser_window *root, bool down, const char *code, unsigned mods);

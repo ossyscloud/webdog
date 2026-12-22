@@ -1,0 +1,787 @@
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -1912,9 +1912,45 @@
+ css_error node_is_lang(void *pw, void *node,
+ 		lwc_string *lang, bool *match)
+ {
+-	/** \todo Support languages */
++	/* (OSSys) The element's language is the lang attribute of the element
++	 * or its nearest ancestor that has one; it matches a range equal to
++	 * it or to its start before a "-", case aside (lang="" matches
++	 * nothing). */
++	static dom_string *lang_attr;
++	dom_node *n = node, *next;
++	dom_string *val = NULL;
++	dom_node_type type;
++	const char *want = lwc_string_data(lang);
++	size_t wl = lwc_string_length(lang);
+ 
+ 	*match = false;
++	(void) pw;
++	if (wl == 0)
++		return CSS_OK;
++	if (lang_attr == NULL && dom_string_create_interned(
++			(const uint8_t *) "lang", 4, &lang_attr) != DOM_NO_ERR)
++		return CSS_NOMEM;
++	dom_node_ref(n);
++	while (n != NULL) {
++		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE &&
++				dom_element_get_attribute(n, lang_attr,
++						&val) == DOM_NO_ERR && val != NULL)
++			break;
++		next = NULL;
++		dom_node_get_parent_node(n, &next);
++		dom_node_unref(n);
++		n = next;
++	}
++	if (n != NULL)
++		dom_node_unref(n);
++	if (val != NULL) {
++		const char *s = dom_string_data(val);
++		size_t l = dom_string_byte_length(val);
++		*match = l >= wl && strncasecmp(s, want, wl) == 0 &&
++				(l == wl || s[wl] == '-');
++		dom_string_unref(val);
++	}
+ 
+ 	return CSS_OK;
+ }
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -92,7 +92,8 @@
+ 	CONVERT_CHILDREN = 1 << 11,  /* wanted children converting */
+ 	IS_REPLACED = 1 << 12,	/* box is a replaced element */
+ 	HINT_DIM    = 1 << 13,	/* (OSSys) picture not here: width and height attributes give its ratio */
+-	STRETCHED_H = 1 << 14	/* (OSSys) height stretched by its flex or grid container: definite for percentages */
++	STRETCHED_H = 1 << 14,	/* (OSSys) height stretched by its flex or grid container: definite for percentages */
++	FIXED_VIEW  = 1 << 15	/* (OSSys) position: fixed, laid out against the viewport: drawn moved by its scroll */
+ } box_flags;
+ 
+ 
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -3139,6 +3139,313 @@
+ }
+ 
+ 
++static int layout_inline_block_baseline(const struct box *d);
++
++/**
++ * (OSSys) A box's first or last baseline: from the top of its padding box
++ * (where its children's coordinates start), or -1 if it has none. Text's
++ * is three quarters of the way down its line, as it is drawn; a line's is
++ * that of its text, or of an inline-block or replaced box in it; a
++ * block's, that of the first or last of its children in flow that has
++ * one; an inline-block or a scroll container has none of its own when
++ * asked as an item of a line (its bottom margin edge serves then).
++ */
++int layout_box_baseline(const struct box *b, bool last)
++{
++	const struct box *c;
++	int best = -1;
++	switch (b->type) {
++	case BOX_INLINE_CONTAINER:
++		for (c = b->children; c != NULL; c = c->next) {
++			int bl = -1;
++			if (c->type == BOX_TEXT && c->height > 0)
++				bl = c->y + c->height * 3 / 4;
++			else if (c->type == BOX_INLINE_BLOCK && c->style != NULL &&
++					css_computed_position(c->style) !=
++					CSS_POSITION_ABSOLUTE &&
++					css_computed_position(c->style) !=
++					CSS_POSITION_FIXED) {
++				int in = layout_inline_block_baseline(c);
++				if (in >= 0)
++					bl = c->y - c->border[TOP].width -
++							c->margin[TOP] + in;
++			}
++			if (bl < 0)
++				continue;
++			if (best < 0 || (last ? bl > best : bl < best))
++				best = bl;
++		}
++		return best;
++	case BOX_TABLE:
++		/* (its first row's first cell, for both) */
++		for (c = b->children; c != NULL; c = c->children) {
++			if (c->type == BOX_TABLE_CELL) {
++				int bl = layout_box_baseline(c, false);
++				const struct box *a;
++				int y = c->y;
++				if (bl < 0)
++					return -1;
++				for (a = c->parent; a != NULL && a != b;
++						a = a->parent)
++					y += a->y;
++				return y + bl;
++			}
++			if (c->children == NULL)
++				break;
++		}
++		return -1;
++	case BOX_BLOCK:
++	case BOX_INLINE_BLOCK:
++	case BOX_FLEX:
++	case BOX_INLINE_FLEX:
++	case BOX_TABLE_CELL:
++		for (c = last ? b->last : b->children; c != NULL;
++				c = last ? c->prev : c->next) {
++			int bl;
++			if (c->type != BOX_BLOCK && c->type != BOX_TABLE &&
++					c->type != BOX_FLEX &&
++					c->type != BOX_INLINE_CONTAINER)
++				continue;
++			if (c->style != NULL && (css_computed_position(
++					c->style) == CSS_POSITION_ABSOLUTE ||
++					css_computed_position(c->style) ==
++					CSS_POSITION_FIXED))
++				continue;
++			bl = layout_box_baseline(c, last);
++			if (bl >= 0)
++				return c->y + bl;
++		}
++		return -1;
++	default:
++		return -1;
++	}
++}
++
++/**
++ * (OSSys) An inline-block's (or a replaced box's) baseline in a line: from
++ * the top of its margin box, its last line's, or its bottom margin edge if
++ * it has none or is a scroll container (or is replaced). A form control
++ * (a button, a text field, a select) has its content's baseline whatever
++ * its overflow, as browsers give it.
++ */
++static int layout_inline_block_baseline(const struct box *d)
++{
++	int top = d->margin[TOP] + d->border[TOP].width;
++	int outer = top + d->padding[TOP] + d->height + d->padding[BOTTOM] +
++			d->border[BOTTOM].width + d->margin[BOTTOM];
++	int bl = -1;
++	if (d->type == BOX_INLINE_BLOCK && d->style != NULL &&
++			(d->gadget != NULL || (css_computed_overflow_y(
++			d->style) == CSS_OVERFLOW_VISIBLE &&
++			css_computed_overflow_x(d->style) ==
++			CSS_OVERFLOW_VISIBLE)))
++		bl = layout_box_baseline(d, true);
++	return bl >= 0 ? top + bl : outer;
++}
++
++/* (OSSys) Whether a box of a line is placed as an inline-block: an
++ * inline-block or a replaced box, in flow. */
++static bool layout_line_block_item(const struct box *d)
++{
++	return ((d->type == BOX_INLINE && !d->inline_end &&
++			lh__box_is_replace((struct box *) d)) ||
++			d->type == BOX_INLINE_BLOCK) && d->style != NULL &&
++			css_computed_position(d->style) !=
++			CSS_POSITION_ABSOLUTE &&
++			css_computed_position(d->style) != CSS_POSITION_FIXED;
++}
++
++static int layout_line_outer(const struct box *d)
++{
++	return d->margin[TOP] + d->border[TOP].width + d->padding[TOP] +
++			d->height + d->padding[BOTTOM] +
++			d->border[BOTTOM].width + d->margin[BOTTOM];
++}
++
++/* (OSSys) How far a vertical-align raises a box from the baseline (a
++ * length, a percentage of the line's text height, sub and super). */
++static double layout_line_raise(const struct box *d, double em,
++		int text_height, bool *aligned)
++{
++	css_fixed value = 0;
++	css_unit unit = CSS_UNIT_PX;
++	*aligned = true;
++	switch (css_computed_vertical_align(d->style, &value, &unit)) {
++	case CSS_VERTICAL_ALIGN_SUB:
++		return -0.2 * em;
++	case CSS_VERTICAL_ALIGN_SUPER:
++		return 0.33 * em;
++	case CSS_VERTICAL_ALIGN_SET:
++		if (unit == CSS_UNIT_PCT)
++			return FIXTOFLT(value) * text_height / 100;
++		if (unit == CSS_UNIT_EM)
++			return FIXTOFLT(value) * em;
++		return FIXTOFLT(value);
++	case CSS_VERTICAL_ALIGN_BASELINE:
++	default:
++		return 0;
++	case CSS_VERTICAL_ALIGN_TOP:
++	case CSS_VERTICAL_ALIGN_TEXT_TOP:
++	case CSS_VERTICAL_ALIGN_BOTTOM:
++	case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
++	case CSS_VERTICAL_ALIGN_MIDDLE:
++		*aligned = false;
++		return 0;
++	}
++}
++
++/* (OSSys) Where an inline-block goes from the top of its line, before any
++ * shift, for a baseline that far down. */
++static int layout_line_block_offset(const struct box *d, double base,
++		double em, int text_height)
++{
++	bool aligned;
++	double raise = layout_line_raise(d, em, text_height, &aligned);
++	css_fixed value = 0;
++	css_unit unit = CSS_UNIT_PX;
++	if (aligned)
++		return (int) (base - layout_inline_block_baseline(d) - raise);
++	if (css_computed_vertical_align(d->style, &value, &unit) ==
++			CSS_VERTICAL_ALIGN_MIDDLE)
++		return (int) (base - 0.25 * em -
++				layout_line_outer(d) / 2.0);
++	return 0;
++}
++
++/**
++ * (OSSys) Places the boxes of a line on it by their vertical-align: the
++ * text as it was (three quarters of the way down the strut and the
++ * tallest text), and the inline-blocks and replaced boxes on the same
++ * baseline (or at the top, the bottom, the middle, raised or lowered),
++ * the line made as tall as they need, and moved down if any would rise
++ * above it. Returns the line's height.
++ */
++static int layout_line_align(struct box *first, struct box *end,
++		int text_height, int used_height)
++{
++	double bt = 0.75 * text_height, base = bt, em = text_height / 1.2;
++	int top_shift = 0, used = 0, n_blocks = 0;
++	struct box *d;
++	const css_computed_style *ps = first->parent != NULL &&
++			first->parent->parent != NULL ?
++			first->parent->parent->style : NULL;
++	if (ps != NULL) {
++		css_fixed fs = 0;
++		css_unit fu = CSS_UNIT_PX;
++		css_computed_font_size(ps, &fs, &fu);
++		if (fu == CSS_UNIT_PX && fs > 0)
++			em = FIXTOFLT(fs);
++	}
++
++	/* the baseline: the text's, or lower for an inline-block's */
++	for (d = first; d != end; d = d->next) {
++		bool aligned;
++		double raise, a;
++		if (!layout_line_block_item(d))
++			continue;
++		n_blocks++;
++		raise = layout_line_raise(d, em, text_height, &aligned);
++		a = layout_inline_block_baseline(d) + raise;
++		if (aligned && a > base)
++			base = a;
++	}
++	if (n_blocks == 0) {
++		/* (the text alone: as NetSurf has always placed it) */
++		for (d = first; d != end; d = d->next) {
++			if ((d->type == BOX_INLINE && d->inline_end) ||
++					d->type == BOX_BR ||
++					d->type == BOX_TEXT ||
++					d->type == BOX_INLINE_END) {
++				css_fixed value = 0;
++				css_unit unit = CSS_UNIT_PX;
++				switch (css_computed_vertical_align(d->style,
++						&value, &unit)) {
++				case CSS_VERTICAL_ALIGN_SUPER:
++				case CSS_VERTICAL_ALIGN_TOP:
++				case CSS_VERTICAL_ALIGN_TEXT_TOP:
++					break;
++				case CSS_VERTICAL_ALIGN_SUB:
++				case CSS_VERTICAL_ALIGN_BOTTOM:
++				case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
++					d->y += used_height - d->height;
++					break;
++				default:
++				case CSS_VERTICAL_ALIGN_BASELINE:
++					d->y += 0.75 * (used_height -
++							d->height);
++					break;
++				}
++			}
++		}
++		return used_height;
++	}
++
++	/* where each block goes, from the top of the line (before any
++	 * shift): a box above the line moves the whole line down */
++	for (d = first; d != end; d = d->next) {
++		int off;
++		if (!layout_line_block_item(d))
++			continue;
++		off = layout_line_block_offset(d, base, em, text_height);
++		if (-off > top_shift)
++			top_shift = -off;
++		if (off + layout_line_outer(d) > used)
++			used = off + layout_line_outer(d);
++	}
++	used += top_shift;
++	{
++		int text_used = (int) (base - bt) + top_shift + text_height;
++		if (text_used > used)
++			used = text_used;
++	}
++	if (used < used_height)
++		used = used_height;
++
++	for (d = first; d != end; d = d->next) {
++		if ((d->type == BOX_INLINE && d->inline_end) ||
++				d->type == BOX_BR || d->type == BOX_TEXT ||
++				d->type == BOX_INLINE_END) {
++			css_fixed value = 0;
++			css_unit unit = CSS_UNIT_PX;
++			switch (css_computed_vertical_align(d->style, &value,
++					&unit)) {
++			case CSS_VERTICAL_ALIGN_SUPER:
++			case CSS_VERTICAL_ALIGN_TOP:
++			case CSS_VERTICAL_ALIGN_TEXT_TOP:
++				break;
++			case CSS_VERTICAL_ALIGN_SUB:
++			case CSS_VERTICAL_ALIGN_BOTTOM:
++			case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
++				d->y += used - d->height;
++				break;
++			default:
++			case CSS_VERTICAL_ALIGN_BASELINE:
++				d->y += (int) (0.75 * (text_height - d->height) +
++						(base - bt)) + top_shift;
++				break;
++			}
++		} else if (layout_line_block_item(d)) {
++			css_fixed value = 0;
++			css_unit unit = CSS_UNIT_PX;
++			switch (css_computed_vertical_align(d->style, &value,
++					&unit)) {
++			case CSS_VERTICAL_ALIGN_TOP:
++			case CSS_VERTICAL_ALIGN_TEXT_TOP:
++				break;
++			case CSS_VERTICAL_ALIGN_BOTTOM:
++			case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
++				d->y += used - layout_line_outer(d);
++				break;
++			default:
++				d->y += layout_line_block_offset(d, base, em,
++						text_height) + top_shift;
++				break;
++			}
++		}
++	}
++	return used;
++}
++
+ /**
+  * Position a line of boxes in inline formatting context.
+  *
+@@ -3167,7 +3474,7 @@
+ 	    html_content *content,
+ 	    struct box **next_box)
+ {
+-	int height, used_height;
++	int height, used_height, text_height;
+ 	int x0 = 0;
+ 	int x1 = *width;
+ 	int x, h, x_previous;
+@@ -3220,6 +3527,9 @@
+ 		/* inline containers with no text are usually for layout and
+ 		 * look better with no minimum line-height */
+ 		used_height = height = 0;
++	/* (OSSys) the strut's and the text's height, apart from the
++	 * inline-blocks' and replaced boxes' (layout_line_align) */
++	text_height = used_height;
+ 
+ 	/* pass 1: find height of line assuming sides at top of line: loop
+ 	 * body executed at least once
+@@ -3845,6 +4155,8 @@
+ 				/* text */
+ 				used_height = d->height;
+ 			}
++			if (d->type == BOX_TEXT && d->height > text_height)
++				text_height = d->height;
+ 		} else if ((d->type == BOX_INLINE) ||
+ 				d->type == BOX_INLINE_BLOCK) {
+ 			/* replaced inlines and inline-blocks */
+@@ -3864,34 +4176,11 @@
+ 
+ 	assert(b != first || (move_y && 0 < used_height && (left || right)));
+ 
+-	/* handle vertical-align by adjusting box y values */
+-	/** \todo  proper vertical alignment handling */
+-	for (d = first; d != b; d = d->next) {
+-		if ((d->type == BOX_INLINE && d->inline_end) ||
+-				d->type == BOX_BR ||
+-				d->type == BOX_TEXT ||
+-				d->type == BOX_INLINE_END) {
+-			css_fixed value = 0;
+-			css_unit unit = CSS_UNIT_PX;
+-			switch (css_computed_vertical_align(d->style, &value,
+-					&unit)) {
+-			case CSS_VERTICAL_ALIGN_SUPER:
+-			case CSS_VERTICAL_ALIGN_TOP:
+-			case CSS_VERTICAL_ALIGN_TEXT_TOP:
+-				/* already at top */
+-				break;
+-			case CSS_VERTICAL_ALIGN_SUB:
+-			case CSS_VERTICAL_ALIGN_BOTTOM:
+-			case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
+-				d->y += used_height - d->height;
+-				break;
+-			default:
+-			case CSS_VERTICAL_ALIGN_BASELINE:
+-				d->y += 0.75 * (used_height - d->height);
+-				break;
+-			}
+-		}
+-	}
++	/* handle vertical-align by adjusting box y values (OSSys: the
++	 * inline-blocks and replaced boxes too, layout_line_align) */
++	if (b != first)
++		used_height = layout_line_align(first, b, text_height,
++				used_height);
+ 
+ 	/* handle clearance for br */
+ 	if (br_box && css_computed_clear(br_box->style) != CSS_CLEAR_NONE) {
+@@ -5446,6 +5735,37 @@
+  * \param  content           memory pool for any new boxes
+  * \return  true on success, false on memory exhaustion
+  */
++/* (OSSys) The viewport's size for position: fixed (layout_document's, while
++ * it lays out); 0 by 0 outside it. */
++static int fixed_vw, fixed_vh;
++
++/* (OSSys) Whether a box is the containing block of the absolute and fixed
++ * boxes in it for its transform or filter, positioned or not. */
++static bool holds_positioned(const struct box *b)
++{
++	lwc_string *t = NULL;
++	if (b->style == NULL)
++		return false;
++	if (css_computed_transform(b->style, &t) == CSS_TRANSFORM_SET &&
++			t != NULL)
++		return true;
++	t = NULL;
++	css_computed_filter(b->style, &t);
++	return t != NULL;
++}
++
++/* (OSSys) Whether a position: fixed box's containing block is the viewport:
++ * no ancestor holds it (holds_positioned). */
++static bool fixed_to_viewport(const struct box *b)
++{
++	if (fixed_vw <= 0 || fixed_vh <= 0)
++		return false;
++	for (b = b->parent; b != NULL; b = b->parent)
++		if (holds_positioned(b))
++			return false;
++	return true;
++}
++
+ static bool
+ layout_position_absolute(struct box *box,
+ 			 struct box *containing_block,
+@@ -5459,10 +5779,36 @@
+ 				c->type == BOX_INLINE_BLOCK ||
+ 				c->type == BOX_FLEX ||
+ 				c->type == BOX_INLINE_FLEX) &&
++				css_computed_position(c->style) ==
++						CSS_POSITION_FIXED &&
++				fixed_to_viewport(c)) {
++			/* (OSSys) against the viewport, as it is at no
++			 * scroll: a block of its size at the canvas's origin,
++			 * with no padding; drawn moved by the scroll
++			 * (redraw.c) */
++			struct box vp = *content->layout;
++			int bx, by;
++			vp.type = BOX_BLOCK;
++			vp.parent = vp.children = vp.last = NULL;
++			vp.width = fixed_vw;
++			vp.height = fixed_vh;
++			vp.padding[TOP] = vp.padding[RIGHT] = 0;
++			vp.padding[BOTTOM] = vp.padding[LEFT] = 0;
++			box_coords(box, &bx, &by);
++			if (!layout_absolute(c, &vp, bx, by, content))
++				return false;
++			c->flags |= FIXED_VIEW;
++			if (!layout_position_absolute(c, c, 0, 0, content))
++				return false;
++		} else if ((c->type == BOX_BLOCK || c->type == BOX_TABLE ||
++				c->type == BOX_INLINE_BLOCK ||
++				c->type == BOX_FLEX ||
++				c->type == BOX_INLINE_FLEX) &&
+ 				(css_computed_position(c->style) ==
+ 						CSS_POSITION_ABSOLUTE ||
+ 				 css_computed_position(c->style) ==
+ 						CSS_POSITION_FIXED)) {
++			c->flags &= ~FIXED_VIEW;
+ 			if (!layout_absolute(c, containing_block,
+ 					cx, cy, content))
+ 				return false;
+@@ -5475,6 +5821,10 @@
+ 			/* (OSSys: a sticky box contains absolute ones too) */
+ 			if (!layout_position_absolute(c, c, 0, 0, content))
+ 				return false;
++		} else if (holds_positioned(c)) {
++			/* (OSSys) so does a transformed or filtered one */
++			if (!layout_position_absolute(c, c, 0, 0, content))
++				return false;
+ 		} else {
+ 			int px, py;
+ 			if (c->style && (css_computed_float(c->style) ==
+@@ -5984,7 +6334,15 @@
+ 	}
+ 
+ 	layout_lists(content, doc);
+-	layout_position_absolute(doc, doc, 0, 0, content);
++	{
++		/* (OSSys) position: fixed against the viewport */
++		int vw = fixed_vw, vh = fixed_vh;
++		fixed_vw = view_width;
++		fixed_vh = view_height;
++		layout_position_absolute(doc, doc, 0, 0, content);
++		fixed_vw = vw;
++		fixed_vh = vh;
++	}
+ 	/* (OSSys: set here, as a document in an object may have been laid
+ 	 * out meanwhile) */
+ 	relayout_gen = content->layout_gen;
+@@ -6025,6 +6383,8 @@
+ 	cb.height = height;
+ 	cb.padding[TOP] = cb.padding[RIGHT] = 0;
+ 	cb.padding[BOTTOM] = cb.padding[LEFT] = 0;
++	/* (moved with the scroll as the top layer, not as a fixed box) */
++	box->flags &= ~FIXED_VIEW;
+ 	if (!layout_absolute(box, &cb, 0, 0, content))
+ 		return false;
+ 	layout_position_absolute(box, box, 0, 0, content);
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -82,6 +82,7 @@
+ 	int main_auto_margin_count;
+ 
+ 	int pos;
++	int baseline; /* (OSSys) its baseline-aligned items' baseline, from its top; -1: none */
+ 	int gaps; /* (OSSys) the gaps between its items, in all */
+ 	int inflow; /* (OSSys) its items in flow */
+ 
+@@ -884,6 +885,20 @@
+ }
+ 
+ /**
++ * (OSSys) A flex item's first baseline, from the top of its margin box (an
++ * auto margin as 0): its own, or else its border box's bottom.
++ */
++static int layout_flex__item_baseline(const struct box *b)
++{
++	int top = lh__non_auto_margin(b, TOP) + b->border[TOP].width;
++	int bl = layout_box_baseline(b, false);
++	if (bl < 0)
++		bl = b->padding[TOP] + b->height + b->padding[BOTTOM] +
++				b->border[BOTTOM].width;
++	return top + bl;
++}
++
++/**
+  * Position items along a line
+  *
+  * \param[in] ctx   Flex layout context
+@@ -1046,6 +1061,32 @@
+ 		}
+ 	}
+ 
++	/* (OSSys) align-items/align-self: baseline in a row: the items'
++	 * first baselines on one line, which is as tall as they need */
++	line->baseline = -1;
++	if (ctx->horizontal) {
++		int below = 0;
++		for (size_t i = line->first; i < item_count; i++) {
++			struct box *b = ctx->item.data[i].box;
++			int a;
++			if (lh__box_is_absolute(b) || lh__box_align_self(
++					ctx->flex, b) != CSS_ALIGN_SELF_BASELINE)
++				continue;
++			a = layout_flex__item_baseline(b);
++			if (a > line->baseline)
++				line->baseline = a;
++			if (lh__box_size_cross(true, b) +
++					lh__delta_outer_cross(ctx->flex, b) -
++					a > below)
++				below = lh__box_size_cross(true, b) +
++						lh__delta_outer_cross(
++						ctx->flex, b) - a;
++		}
++		if (line->baseline >= 0 &&
++				line->cross_size < line->baseline + below)
++			line->cross_size = line->baseline + below;
++	}
++
+ 	return true;
+ }
+ 
+@@ -1153,7 +1194,21 @@
+ 			break;
+ 
+ 		case CSS_ALIGN_SELF_BASELINE:
+-			/* Fall through. */
++			/* (OSSys) on the line's baseline in a row; at the
++			 * start in a column, as when an item has none */
++			if (!ctx->horizontal || line->baseline < 0) {
++				*box_pos_cross = ctx->flex->padding[cross_start] +
++						line->pos +
++						lh__non_auto_margin(b, cross_start) +
++						b->border[cross_start].width;
++				break;
++			}
++			*box_pos_cross = ctx->flex->padding[cross_start] +
++					line->pos + line->baseline -
++					layout_flex__item_baseline(b) +
++					lh__non_auto_margin(b, cross_start) +
++					b->border[cross_start].width;
++			break;
+ 		case CSS_ALIGN_SELF_CENTER:
+ 			*box_pos_cross = ctx->flex->padding[cross_start] +
+ 					line->pos + cross_free_space / 2 +
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -79,6 +79,12 @@
+ 		int available_width,
+ 		html_content *content);
+ 
++/**
++ * (OSSys) A box's first or last baseline, from the top of its padding box,
++ * or -1 if it has none (layout.c).
++ */
++int layout_box_baseline(const struct box *b, bool last);
++
+ typedef uint8_t (*css_len_func)(
+ 		const css_computed_style *style,
+ 		css_fixed *length, css_unit *unit);
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -423,6 +423,13 @@
+ 
+ 
+ /* in html/redraw.c */
++/**
++ * (OSSys) Puts the position: fixed and sticky boxes a box is in (or is) where the
++ * window's scroll has them now, as drawing would (for a script that asks
++ * where a box is before the window is drawn again).
++ */
++void html_redraw_place_fixed(html_content *html, struct box *box);
++
+ bool html_redraw(struct content *c, struct content_redraw_data *data,
+ 		const struct rect *clip, const struct redraw_context *ctx);
+ 
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -1243,6 +1243,44 @@
+ 		css_computed_position(b->style) == CSS_POSITION_STICKY;
+ }
+ 
++/* (OSSys) position: fixed against the viewport (layout.c): put where the
++ * scroll has the viewport, from where layout put it at no scroll; moved
++ * back by the scroll of any box with scroll bars it is in, so that it stays
++ * put on the window. Its x and y are moved, as a sticky box's are. */
++static void html_redraw_fixed(const html_content *html, struct box *box)
++{
++	html_content *h = (html_content *) html;
++	struct browser_window *bw = html->bw;
++	int sx = 0, sy = 0;
++	float scale;
++
++	if (box->sticky_gen != h->layout_gen) {
++		box->sticky_base_x = box->x;
++		box->sticky_base_y = box->y;
++		box->sticky_gen = h->layout_gen;
++	}
++	h->scroll_dependent = true;
++	if (bw != NULL) {
++		if (bw->window != NULL) {
++			guit->window->get_scroll(bw->window, &sx, &sy);
++		} else {
++			sx = bw->scroll_x != NULL ? scrollbar_get_offset(bw->scroll_x) : 0;
++			sy = bw->scroll_y != NULL ? scrollbar_get_offset(bw->scroll_y) : 0;
++		}
++		scale = bw->scale > 0 ? bw->scale : 1;
++		sx /= scale;
++		sy /= scale;
++	}
++	for (struct box *a = box->parent; a != NULL; a = a->parent) {
++		if (a->scroll_x != NULL)
++			sx += scrollbar_get_offset(a->scroll_x);
++		if (a->scroll_y != NULL)
++			sy += scrollbar_get_offset(a->scroll_y);
++	}
++	box->x = box->sticky_base_x + sx;
++	box->y = box->sticky_base_y + sy;
++}
++
+ static bool html_redraw_box_children(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, float scale,
+@@ -1420,6 +1458,19 @@
+ 	return true;
+ }
+ 
++/* (OSSys) exported function documented in html/private.h */
++void html_redraw_place_fixed(html_content *html, struct box *box)
++{
++	/* (the outermost first: a sticky box goes by where its parent is) */
++	if (box == NULL)
++		return;
++	html_redraw_place_fixed(html, box->parent);
++	if (box->flags & FIXED_VIEW)
++		html_redraw_fixed(html, box);
++	else if (html_box_is_sticky(box))
++		html_redraw_sticky(html, box);
++}
++
+ /* (OSSys) Whether what the window shows depends on its scroll, beyond
+  * moving: then a scroll redraws what must change (the framebuffer front
+  * end: html_redraw_sticky_area). */
+@@ -1479,6 +1530,9 @@
+ 	if (html_box_is_sticky(box)) {
+ 		html_redraw_sticky(html, box);
+ 		html_redraw_sticky_note(html, box);
++	} else if (box->flags & FIXED_VIEW) {
++		html_redraw_fixed(html, box);
++		html_redraw_sticky_note(html, box);
+ 	}
+ 
+ 	/* (OSSys) opacity, transform, filter, mask-image, clip-path: the box
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -274,6 +274,9 @@
+ 	fbtk_set_scroll_position(gw->hscroll, bwidget->scrollx + bwidget->panx);
+ }
+ 
++/* (OSSys) content/handlers/html/webinput.c */
++bool html_input_wheel(struct browser_window *root, int x, int y, int dx,
++		int dy);
+ /* (OSSys) content/handlers/html/redraw.c */
+ bool html_redraw_scroll_dependent(struct browser_window *bw);
+ bool html_redraw_sticky_area(struct browser_window *bw,
+@@ -846,7 +849,10 @@
+ 			break;
+ 
+ 		case NSFB_KEY_MOUSE_4:
+-			/* scroll up */
++			/* scroll up (OSSys: unless the page's scripts
++			 * prevent their wheel event) */
++			if (!html_input_wheel(gw->bw, x, y, 0, -100))
++				break;
+ 			if (browser_window_scroll_at_point(gw->bw,
+ 							   x, y,
+ 							   0, -100) == false)
+@@ -854,7 +860,9 @@
+ 			break;
+ 
+ 		case NSFB_KEY_MOUSE_5:
+-			/* scroll down */
++			/* scroll down (OSSys: as above) */
++			if (!html_input_wheel(gw->bw, x, y, 0, 100))
++				break;
+ 			if (browser_window_scroll_at_point(gw->bw,
+ 							   x, y,
+ 							   0, 100) == false)

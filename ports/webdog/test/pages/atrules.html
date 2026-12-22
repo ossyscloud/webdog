@@ -2,7 +2,8 @@
 <html><head><title>At-rules</title><script src="check.js"></script>
 <style>
 body { margin: 0; background: #ffffff; }
-.b { height: 4px; width: 10px; background: #8090a0; }
+/* (in the first layer, as rules in no layer win over every layer's) */
+@layer b0 { .b { height: 4px; width: 10px; background: #8090a0; } }
 /* @layer: its rules apply, in the order they come; a statement names layers and nothing else */
 @layer theme, base;
 @layer base { #layer { width: 120px; } }
@@ -27,6 +28,20 @@ body { margin: 0; background: #ffffff; }
 @supports ((display: grid) and (not (display: nonsense))) or (a: b) { #sup-nested { width: 170px; } }
 @supports (display: flex) { @media (max-width: 1px) { #sup-media-no { width: 171px; } } }
 @supports (display: nonsense) { @layer y { #sup-layer-no { width: 172px; } } }
+/* @layer's order: a later layer wins whatever the specificity, rules in no layer win over all, !important the
+ * other way round, a layer's own rules over its sublayers', and the order is the document's across sheets */
+@layer lo, hi;
+@layer hi { #ly-order { width: 201px; } }
+@layer lo { div#ly-order.b { width: 202px; } }
+@layer hi { div#ly-unlayered.b { width: 204px; } }
+#ly-unlayered { width: 203px; }
+@layer lo { #ly-important { width: 205px !important; } }
+@layer hi { #ly-important { width: 206px !important; } }
+#ly-important { width: 199px !important; }
+@layer hi { #ly-sub { width: 208px; } @layer inner { div#ly-sub.b { width: 207px; } } }
+@layer hi { #ly-cross { width: 211px; } }
+@layer { #ly-anon { width: 213px; } }
+@layer hi { div#ly-anon.b { width: 212px; } }
 @supports display: flex { #sup-bad { width: 173px; } }
 /* matchMedia must agree with @media */
 @media (orientation: landscape) { #mm0 { width: 190px; } }
@@ -45,6 +60,8 @@ body { margin: 0; background: #ffffff; }
 #sel-any:any-link { display: block; width: 184px; }
 #sel-moz, ::-moz-selection { width: 185px; }
 #sel-fn, :host(.x), ::part(y) { width: 186px; }
+/* :lang(): the nearest lang attribute, a range matching it or its start before "-" */
+p:lang(de) { width: 187px; } p:lang(en) { width: 188px; } p:lang(de-at):lang(de) { height: 5px; } p:lang(d) { width: 1px; }
 /* inset */
 .box { position: relative; width: 400px; height: 300px; }
 .box > div { position: absolute; background: #c0d0e0; }
@@ -110,6 +127,10 @@ body { margin: 0; background: #ffffff; }
 <div id="sup-media-no" class="b"></div>
 <div id="sup-layer-no" class="b"></div>
 <div id="sup-bad" class="b"></div>
+<style>@layer lo { div#ly-cross.b { width: 210px; } }</style>
+<div id="ly-order" class="b"></div><div id="ly-unlayered" class="b"></div><div id="ly-important" class="b"></div>
+<div id="ly-sub" class="b"></div><div id="ly-cross" class="b"></div><div id="ly-anon" class="b"></div>
+<div lang="de-AT"><p id="lang-de" class="b"></p><p id="lang-en" class="b" lang="en"></p></div>
 <div id="mm0" class="b"></div><div id="mm1" class="b"></div><div id="mm2" class="b"></div><div id="mm3" class="b"></div>
 <div id="mm4" class="b"></div><div id="mm5" class="b"></div><div id="mm6" class="b"></div><div id="mm7" class="b"></div>
 <div id="p-initial" class="b"></div>
@@ -152,6 +173,8 @@ window.addEventListener("load", function () { setTimeout(function () {
   T("layer.nested", function () { return wantw("layer-nested", 122); });
   T("layer.media", function () { return wantw("layer-media", 130); });
   T("layer.media-not", function () { return wantw("layer-media-not", 10); });
+  T("layer.order", function () { return [wantw("ly-order", 201), wantw("ly-unlayered", 203), wantw("ly-important", 205), wantw("ly-sub", 208), wantw("ly-cross", 211), wantw("ly-anon", 213)].filter(function (x) { return x !== true; }).join("; ") || true; });
+  T("selector.lang", function () { var h = document.getElementById("lang-de").getBoundingClientRect().height; return (w("lang-de") === 187 && w("lang-en") === 188 && h === 5) || [w("lang-de"), w("lang-en"), h].join(); });
   T("media.nested-not", function () { return wantw("media-nested", 10); });
   T("media.nested", function () { return wantw("media-nested-yes", 151); });
   T("supports.declaration", function () { return wantw("sup-yes", 160); });

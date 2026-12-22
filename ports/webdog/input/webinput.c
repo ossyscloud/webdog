@@ -451,10 +451,10 @@ static void checked_changed(struct form_control *control)
 	if (control->html == NULL || control->node == NULL) return;
 	if (control->type == GADGET_RADIO && control->form != NULL) {
 		for (struct form_control *o = control->form->controls; o != NULL; o = o->next)
-			if (o->type == GADGET_RADIO && o->node != NULL) html_state_changed(control->html, o->node, CSS_STATE_CHECKED);
+			if (o->type == GADGET_RADIO && o->node != NULL) html_state_changed(control->html, o->node, CSS_STATE_CHECKED | CSS_STATE_VALID);
 		return;
 	}
-	html_state_changed(control->html, control->node, CSS_STATE_CHECKED);
+	html_state_changed(control->html, control->node, CSS_STATE_CHECKED | CSS_STATE_VALID);
 }
 
 void html_input_toggled(struct form_control *control)
@@ -684,8 +684,8 @@ void html_input_typing(bool doing, uint32_t key)
 
 void html_input_text_changed(struct html_content *html, struct form_control *control)
 {
-	/* (:placeholder-shown, if a rule tests it) */
-	if (control->node != NULL) html_state_changed(html, control->node, CSS_STATE_PLACEHOLDER);
+	/* (:placeholder-shown, :valid and :invalid, if a rule tests them) */
+	if (control->node != NULL) html_state_changed(html, control->node, CSS_STATE_PLACEHOLDER | CSS_STATE_VALID);
 	if (typing == 0 || control->syncing || control->node == NULL || html->jsthread == NULL) return;
 	const char *type = "insertText";
 	char data[8] = "";
@@ -714,6 +714,9 @@ void html_input_text_changed(struct html_content *html, struct form_control *con
 
 void html_input_form_changed(struct html_content *html, struct form_control *control, bool input)
 {
+	/* (a choice in a select: :valid and :invalid, if a rule tests them) */
+	if (input && control != NULL && control->node != NULL && control->type == GADGET_SELECT)
+		html_state_changed(html, control->node, CSS_STATE_VALID);
 	if (control == NULL || control->node == NULL || html->jsthread == NULL) return;
 	if (!input) {
 		/* (Return in a text field: its change, if the user changed it.) */
@@ -799,6 +802,31 @@ void html_input_focus_moved(struct html_content *html, struct dom_node *from, st
 		enqueue(html, to, "focus", 4, false, from, NULL, NULL);
 		enqueue(html, to, "focusin", 4, true, from, NULL, NULL);
 	}
+}
+
+bool html_input_wheel(struct browser_window *root, int x, int y, int dx, int dy)
+{
+	struct html_content *html = NULL;
+	if (root == NULL || root->current_content == NULL || content_get_type(root->current_content) != CONTENT_HTML) return true;
+	html = (struct html_content *)hlcache_handle_get_content(root->current_content);
+	if (html == NULL || html->jsthread == NULL || html->layout == NULL || html->document == NULL) return true;
+	float scale = root->scale > 0 ? root->scale : 1;
+	x /= scale;
+	y /= scale;
+	bool frame;
+	struct dom_node *target = element_at(html, x, y, &frame);
+	if (target == NULL || frame) return true;
+	struct html_input_details d;
+	mouse_details(html, &d, "wheel", x, y);
+	d.delta_x = dx;
+	d.delta_y = dy;
+	d.buttons = 0;
+	struct state *s = state_of(html, false);
+	if (s != NULL) d.buttons = s->buttons;
+	dom_node_ref(target);
+	bool ok = fire(target, &d, true, true);
+	dom_node_unref(target);
+	return ok;
 }
 
 bool html_input_shift(void)

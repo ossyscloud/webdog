@@ -147,7 +147,15 @@
 # not inherited from its parent (css_select_ctx_inherits_explicitly); from these html/restyle.c and keep.c style
 # an element whose class, id, style, data- or aria- attribute changed, and what is under it only where what it
 # inherits changed, given in place and laid out where the boxes stay as they are, and css/cq.c restyles only the
-# elements that used a container's units when its size changes across no condition. Fonts:
+# elements that used a container's units when its size changes across no condition. Gaps of 22 Dec 2026
+# (patches/libcss-webzzzzzzzzzgaps.patch and webzzzzzzzzzzzzzzzzzzzzzzzzzgaps.patch): libcss orders the cascade by
+# @layer (a sheet's layers ranked as the document names them, unlayered rules over them and the order reversed for
+# !important), finds a @keyframes rule by the @media and @supports it is in (css_select_ctx_find_keyframes, for
+# css/anim.c), and asks NetSurf of :valid and :invalid as states (state/webstate.c); NetSurf matches :lang() by the
+# lang attribute of the element or an ancestor, lays out a position: fixed box against the viewport and draws it
+# moved by the scroll (as a stuck sticky box is), lets transformed and filtered boxes contain absolute and fixed
+# ones, places inline-blocks and replaced boxes on their line's baseline (and by vertical-align) and flex items by
+# align-items: baseline, and tells scripts of the wheel (input/webinput.c) before it scrolls. Fonts:
 # FreeType (built here again, as toolchains/ports/sjlj-libs builds it but with Brotli 1.1.0's decoder, MIT, for
 # WOFF2), with the DejaVu fonts in /usr/share/fonts/dejavu and the four faces the image lacks (serif and
 # oblique) in the application's Fonts directory. Loaders of chunks (webpack's, Vite's, Next.js's Turbopack)

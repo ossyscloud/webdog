@@ -43,6 +43,8 @@ body { margin: 0; font-family: sans-serif; }
 <div style="display: flex; width: 300px; height: 4px"><input id="fbi" style="display: inline-block; width: 100%; height: 4px; padding: 0; border: 0; margin: 0"></div>
 <div style="display: flex; width: 300px; height: 4px"><button id="fbb" style="flex: 1; height: 4px; padding: 0; border: 0; margin: 0"></button><span id="fbs" style="width: 50px"></span></div>
 <div id="sbn" style="width: 200px; height: 20px; overflow: auto; scrollbar-width: none"><div style="height: 100px"></div></div>
+<div id="fbl" style="display: flex; align-items: baseline; width: 300px"><div id="fbl1" style="font-size: 12px; line-height: 20px"><i>a</i></div><div id="fbl2" style="font-size: 30px; line-height: 40px; padding-top: 10px"><i>b</i></div><div id="fbl3" style="height: 20px; width: 10px"></div></div>
+<div id="ibl" style="font-size: 16px; line-height: 20px"><span id="ibl1" style="display: inline-block; padding-top: 20px"><i>x</i></span><span id="ibl2" style="display: inline-block; font-size: 24px; line-height: 30px"><i>y</i></span><span id="ibl3" style="display: inline-block; width: 10px; height: 30px"></span><span id="ibl4" style="display: inline-block; width: 10px; height: 6px; vertical-align: top"></span></div>
 <div style="display: flex; width: 300px; position: relative"><div id="fabs" style="flex: 1 1 0px; height: 5px"></div><div style="position: absolute; left: 0; width: 100%; height: 0"></div></div>
 <script>
 // Asked as the page is parsed, nothing after it is in the DOM yet: it is laid out for this.
@@ -127,6 +129,16 @@ window.addEventListener("load", function () {
   // (an absolutely positioned child of a flex container takes none of its space from the items)
   T("geometry.flex-absolute-child", function () { var w = document.getElementById("fabs").getBoundingClientRect().width; return w === 300 || w; });
   // (a flex container's children are blockified: an inline block, a button, a span)
+  T("geometry.baseline-flex", function () {
+    var q = function (sel) { return document.querySelector(sel).getBoundingClientRect(); }, bl = function (r) { return r.top + 0.75 * r.height; };
+    var a = bl(q("#fbl1 i")), b = bl(q("#fbl2 i")), c = q("#fbl3").bottom;
+    return (Math.abs(a - b) <= 1 && Math.abs(a - c) <= 1 && q("#fbl").height >= 50) || [a, b, c, q("#fbl").height].join();
+  });
+  T("geometry.baseline-inline-block", function () {
+    var q = function (sel) { return document.querySelector(sel).getBoundingClientRect(); }, bl = function (r) { return r.top + 0.75 * r.height; };
+    var t = q("#ibl").top, a = bl(q("#ibl1 i")), b = bl(q("#ibl2 i")), c = q("#ibl3").bottom, d = q("#ibl4").top;
+    return (Math.abs(a - b) <= 1 && Math.abs(a - c) <= 1 && d === t && Math.abs(a - t - 35) <= 1) || [t, a, b, c, d].join();
+  });
   T("geometry.flex-items-blockified", function () {
     var g = function (id) { var e = document.getElementById(id); return Math.round(e.getBoundingClientRect().width) + getComputedStyle(e).display; };
     var w = [g("fbi"), g("fbb"), g("fbs")].join();
