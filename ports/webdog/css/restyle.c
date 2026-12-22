@@ -57,6 +57,7 @@
 #include "html/form_internal.h"
 #include "html/html_layer.h"
 #include "html/webfont.h"
+#include "html/svgstyle.h"
 #include "css/utils.h"
 #include "utils/nsoption.h"
 
@@ -83,6 +84,9 @@ struct restyle_note {
 				 * html_restyle_element): its new styles, and
 				 * those under it where what they inherit
 				 * changed, may be given in place, laid out */
+	bool svg;		/**< (OSSys) an inline SVG whose elements
+				 * changed (not it): its picture is made
+				 * again, html/svgstyle.c */
 };
 
 /* One :has() of the sheets: what its anchor must have, and what its
@@ -754,6 +758,8 @@ bool html_restyle_is_whole(html_content *c)
 	return c->restyle == NULL || c->restyle->whole;
 }
 
+static bool note_svg(html_content *c, struct html_restyle *r, dom_node *svg);
+
 /* exported interface documented in html/restyle.h */
 bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 {
@@ -798,6 +804,21 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 		{ html_relayout_why(":has()"); html_keep_forget(c); html_restyle_whole(c); }
 		return false;
 	}
+	/* (OSSys: an element inside an inline SVG, which has no boxes of its
+	 * own, or the svg element's children: its picture is made again;
+	 * nothing outside it is selected otherwise but through :has()) */
+	if (html_svg_seen && html_svg_namespace(node)) {
+		dom_node *svg = html_svg_root_of(c, node);
+		if (svg != NULL && (svg != node || (evt == NULL &&
+				!(r->deps_flags & (CSS_SIBLING_DEP_EMPTY_USED |
+				CSS_SIBLING_DEP_EMPTY))))) {
+			bool noted = note_svg(c, r, svg);
+			dom_node_unref(svg);
+			return noted;
+		}
+		if (svg != NULL)
+			dom_node_unref(svg);
+	}
 	if (evt != NULL) {
 		own = true;
 		siblings = attr_matters(r, evt, false);
@@ -816,6 +837,16 @@ static bool note_add(html_content *c, struct html_restyle *r, dom_node *node,
 		bool own, bool siblings, bool state, bool inplace)
 {
 	for (unsigned i = 0; i < r->n; i++) {
+		if (r->notes[i].node == node && r->notes[i].svg) {
+			/* (and its elements changed: its part is built
+			 * again, which makes its picture again) */
+			r->notes[i].svg = false;
+			r->notes[i].own = own;
+			r->notes[i].siblings = siblings;
+			r->notes[i].state = false;
+			r->notes[i].inplace = false;
+			return true;
+		}
 		if (r->notes[i].node == node) {
 			r->notes[i].own |= own;
 			r->notes[i].siblings |= siblings;
@@ -833,6 +864,34 @@ static bool note_add(html_content *c, struct html_restyle *r, dom_node *node,
 	r->notes[r->n].siblings = siblings;
 	r->notes[r->n].state = state;
 	r->notes[r->n].inplace = inplace;
+	r->notes[r->n].svg = false;
+	r->n++;
+	return true;
+}
+
+/* (OSSys) Adds a change inside an inline SVG to what is noted. */
+static bool note_svg(html_content *c, struct html_restyle *r, dom_node *svg)
+{
+	for (unsigned i = 0; i < r->n; i++) {
+		if (r->notes[i].node == svg) {
+			/* (noted for itself: its part is built again) */
+			if (!r->notes[i].svg) {
+				r->notes[i].state = false;
+				r->notes[i].inplace = false;
+			}
+			return true;
+		}
+	}
+	if (r->n == RESTYLE_NOTES) {
+		{ html_relayout_why("more than 32 notes"); html_restyle_whole(c); }
+		return false;
+	}
+	r->notes[r->n].node = dom_node_ref(svg);
+	r->notes[r->n].own = false;
+	r->notes[r->n].siblings = false;
+	r->notes[r->n].state = false;
+	r->notes[r->n].inplace = false;
+	r->notes[r->n].svg = true;
 	r->n++;
 	return true;
 }
@@ -2507,6 +2566,13 @@ static bool paint_select_tree(struct paint *p, dom_node *top,
 					ok = false;
 					break;
 				}
+				/* (OSSys: an inline SVG's elements have no
+				 * boxes: its picture is made again from their
+				 * styles when its own is given, paint_in_place) */
+				if (down && html_svg_seen &&
+						(b->flags & IS_REPLACED) &&
+						html_svg_is_svg(n))
+					down = false;
 			}
 		}
 		if (down && dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
@@ -2699,6 +2765,15 @@ static bool paint_in_place(html_content *c, dom_node *top, bool narrow,
 					b->parent != NULL ? b->parent : b;
 			struct area a = { false, 0, 0, 0, 0 };
 			paint_boxes(&p, b, last, owner, true);
+			/* (OSSys) inline SVGs' pictures, made again from their
+			 * elements' styles under the new ones */
+			for (unsigned i = 0; html_svg_seen && i < p.n; i++) {
+				struct box *e = box_for_node(p.s[i].n);
+				if (e != NULL && e->node == p.s[i].n &&
+						(e->flags & IS_REPLACED) &&
+						html_svg_is_svg(p.s[i].n))
+					html_svg_restyle(c, e);
+			}
 			if (!*apart && !area_of_part(c, where, &a))
 				*apart = true;
 			for (struct box *up = where->parent; !*apart && up != NULL;
@@ -2776,6 +2851,32 @@ bool html_restyle_parts(html_content *c)
 			(c->sel != NULL && selection_active(c->sel)))
 		{ html_relayout_why("not ready, drag, selection"); goto whole; }
 	nsu_getmonotonic_ms(&t0);
+
+	/* (OSSys) A change inside an inline SVG: its picture made again from
+	 * its elements' styles, nothing laid out (html_object_replace). */
+	{
+		unsigned k = 0;
+		for (unsigned i = 0; i < r->n; i++) {
+			struct restyle_note *e = &r->notes[i];
+			struct box *sb;
+			if (!e->svg) {
+				r->notes[k++] = *e;
+				continue;
+			}
+			sb = in_document(e->node) ? box_for_node(e->node) : NULL;
+			if (sb != NULL && sb->node == e->node &&
+					(sb->flags & IS_REPLACED))
+				html_svg_restyle(c, sb);
+			dom_node_unref(e->node);
+			r->painted++;
+		}
+		r->n = k;
+		if (r->n == 0) {
+			nsu_getmonotonic_ms(&t1);
+			r->took = (unsigned) (t1 - t0);
+			return true;
+		}
+	}
 
 	/* A change of state alone (not before siblings), at an element not
 	 * under another's such change, and a change of an element's own style

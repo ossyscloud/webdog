@@ -161,7 +161,16 @@
 # gives a node's kept partial styles (css_select_kept_partial) for css/restyle.c to compose again with a new parent
 # style where an inherited property changed high in the tree; NetSurf draws a background at its image-set()
 # density, lets will-change hold absolute and fixed boxes, keeps the page where it was scrolled when the last
-# picture arrives, and checks a form's constraints before the user's submission (input/webinput.c). Fonts:
+# picture arrives, and checks a form's constraints before the user's submission (input/webinput.c). Inline SVG
+# styled from CSS (patches/libcss-webzzzzzzzzzzzsvg.patch and webzzzzzzzzzzzzzzzzzzzzzzzzzzzsvg.patch, with
+# css/svgstyle.c and .h copied into content/handlers/html): libcss reads fill, stroke, stroke-width and fill-rule
+# (fill-opacity and stroke-opacity it had), inherited, and NetSurf gives an SVG element's presentation attributes
+# as hints under the sheets; the picture of an inline svg is written from the styles its elements were given, and
+# made again in place (the old one shown until the new one is ready) when one of them changes. Frames by name
+# (webzzzzzzzzzzzzzzzzzzzzzzzzzzzztargets.patch): a link's or a form's target naming an iframe with no document
+# of its own, or one not shown, gives it a window rather than opening one apart. An input's value
+# (patches/libdom-zzzzzzzvalue.patch): one set by a script, or typed, is the input's own and leaves the value
+# attribute (which defaultValue reflects) as it was, for the types whose value HTML keeps so. Fonts:
 # FreeType (built here again, as toolchains/ports/sjlj-libs builds it but with Brotli 1.1.0's decoder, MIT, for
 # WOFF2), with the DejaVu fonts in /usr/share/fonts/dejavu and the four faces the image lacks (serif and
 # oblique) in the application's Fonts directory. Loaders of chunks (webpack's, Vite's, Next.js's Turbopack)

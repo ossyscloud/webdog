@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html><head><title>Icons</title>
+<!-- A page of inline SVG icons for measuring what styling them costs (run.ts --busy /icons.html --settle 10, with
+     WEBDOG_LAYOUT=times): ?n= buttons (default 500), each with an icon of 16 by 16 in an svg element styled as icon
+     sets have them (fill="currentColor" on some, .icon { fill: currentColor } and .icon path { fill: var(--c) } on
+     others, a stroked one), and a label. Once the page has loaded and been laid out it puts them in and reads
+     offsetHeight at once (their first layout: their part of the tree built and laid out), then changes the colour #main gives every icon, the custom property they read, and a
+     class a descendant selector of theirs tests, each followed by a read; "SEL <what> <ms>" says what each read
+     took. It is not in the suite. -->
+<style>
+body { margin: 0; font: 13px sans-serif; color: #202020; }
+#main { padding: 8px; --c: #1060c0; }
+.btn { display: inline-block; border: 1px solid #c0c0c0; margin: 2px; padding: 2px 6px; background: #f8f8f8; }
+.icon { width: 16px; height: 16px; vertical-align: middle; fill: currentColor; }
+.duo path { fill: var(--c); }
+.duo path + path { fill-opacity: .4; }
+.line { fill: none; stroke: currentColor; stroke-width: 2px; }
+.btn:hover .icon { fill: #c00000; }
+#main.ink { color: #806000; }
+#main.alt { --c: #20a040; }
+.dark .line { stroke: #e0e0e0; }
+</style></head>
+<body><div id="main"></div>
+<script>
+var q = new URLSearchParams(location.search), N = Number(q.get("n") || 500);
+var shapes = [
+  '<svg class="icon" viewBox="0 0 24 24" width="16" height="16"><path d="M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5-5.5-4.5h7z"/></svg>',
+  '<svg class="icon duo" viewBox="0 0 24 24" width="16" height="16"><path d="M4 4h16v16H4z"/><path d="M8 8h8v8H8z"/></svg>',
+  '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" style="vertical-align: middle"><circle cx="12" cy="12" r="9"/></svg>',
+  '<svg class="icon line" viewBox="0 0 24 24" width="16" height="16"><path d="M4 12h16M12 4v16"/></svg>'
+];
+var html = [];
+for (var i = 0; i < N; i++) html.push('<span class="btn">' + shapes[i % shapes.length] + ' item ' + i + '</span>');
+function first() {
+  var t0 = performance.now();
+  document.getElementById("main").innerHTML = html.join("");
+  var t1 = performance.now();
+  var h = document.body.offsetHeight;
+  var t2 = performance.now();
+  console.log("SEL elements " + document.getElementsByTagName("*").length + " build " + (t1 - t0).toFixed(1) + " first " + (t2 - t1).toFixed(1) + " height " + h);
+}
+function read(what) {
+  var a = performance.now(), v = document.body.offsetHeight;
+  console.log("SEL " + what + " " + (performance.now() - a).toFixed(1) + " " + v);
+}
+var steps = [
+  function () { read("before"); },
+  first,
+  function () { read("settled"); },
+  function () { document.getElementById("main").classList.add("ink"); read("main-colour"); },
+  function () { document.getElementById("main").classList.add("alt"); read("main-custom"); },
+  function () { document.body.classList.add("dark"); read("body-theme"); },
+  function () { console.log("SEL done"); }
+];
+window.addEventListener("load", function () {
+  var i = 0;
+  (function next() { steps[i++](); if (i < steps.length) setTimeout(next, 1500); })();
+});
+</script>
+</body></html>

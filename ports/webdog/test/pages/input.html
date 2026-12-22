@@ -26,6 +26,17 @@ body { margin: 0; font: 14px sans-serif; }
 <button id="nfb" style="position: absolute; left: 520px; top: 220px; width: 80px; height: 24px">send</button></form>
 <iframe id="fr" style="position: absolute; left: 400px; top: 20px; width: 200px; height: 80px; border: 0"
   srcdoc="<body style='margin: 0'><div id=fw style='height: 80px; background: #e0c0ff'></div><script>document.getElementById('fw').addEventListener('wheel', function (e) { e.preventDefault(); parent.frameWheels.push([e.deltaY, e.clientX, e.clientY, e.defaultPrevented].join()); });</script>"></iframe>
+<!-- (a frame named by a form's target and a link's: what they send it to loads in it, not in a window of its own;
+then a form whose target names it submitted by script) -->
+<iframe id="tfr" name="tf" style="position: absolute; left: 620px; top: 120px; width: 160px; height: 60px; border: 0" src="frame.html?via=none"></iframe>
+<form id="tform" action="frame.html" target="tf"><input type="hidden" name="via" value="form"><button id="tfb" style="position: absolute; left: 620px; top: 190px; width: 80px; height: 24px">to frame</button></form>
+<a id="tfl" href="frame.html?via=link" target="tf" style="position: absolute; left: 620px; top: 222px; width: 80px; height: 20px; display: block; background: #a0e0a0">frame</a>
+<form id="tform2" action="frame.html" target="tf"><input type="hidden" name="via" value="script"></form>
+<form id="tform3" action="frame.html" target="tf3"><input type="hidden" name="via" value="script3"></form>
+<iframe id="hid" name="hid" style="display: none" src="frame.html?via=hidden"></iframe>
+<form id="tform4" action="frame.html" target="hid"><input type="hidden" name="via" value="script4"></form>
+<iframe id="blk" name="blk" style="position: absolute; left: 700px; top: 260px; width: 60px; height: 20px; border: 0"></iframe>
+<form id="tform5" action="frame.html" target="blk"><input type="hidden" name="via" value="script5"></form>
 <div style="height: 3000px"></div>
 <script>
 // The runner (../run.ts) moves the pointer, clicks and types at the places above (under NetSurf's toolbar),
@@ -65,7 +76,7 @@ var subs = [];
 var focusedInvalid = null;
 document.getElementById("sfb").addEventListener("click", function () { setTimeout(function () { focusedInvalid = document.activeElement && document.activeElement.id; }, 200); });
 document.getElementById("sfi").addEventListener("invalid", function (e) { subs.push("invalid:" + e.target.id + ":" + e.bubbles); });
-document.addEventListener("submit", function (e) { e.preventDefault(); subs.push("submit:" + e.target.id + ":" + (e instanceof SubmitEvent) + ":" + (e.submitter && e.submitter.id)); });
+document.addEventListener("submit", function (e) { if (e.target.id === "tform") return; e.preventDefault(); subs.push("submit:" + e.target.id + ":" + (e instanceof SubmitEvent) + ":" + (e.submitter && e.submitter.id)); });
 document.getElementById("box2").addEventListener("wheel", function (e) { note(e); e.preventDefault(); setTimeout(function () { scrolled.push(scrollY); }, 300); });
 box.addEventListener("wheel", function (e) { note(e); setTimeout(function () { scrolled.push(scrollY); }, 300); });
 document.addEventListener("wheel", function (e) { e.preventDefault(); wheels.push(e.defaultPrevented); });
@@ -106,7 +117,39 @@ function report() {
     return (subs.join() === "invalid:sfi:false,submit:nf:true:nfb" && focusedInvalid === "sfi" && location.search === "") || subs.join() + " " + focusedInvalid + " " + location.search;
   });
   T("input.link-prevented", function () { return (location.hash === "" && of("click", "lnk").length === 1) || location.hash; });
+  // (a frame not shown, and one with no document: each has a window when a target names it)
+  T("input.target-hidden-frame", function () { return hidLoads.join() === "?via=script4" || hidLoads.join(); });
+  T("input.target-blank-frame", function () { return blkLoads[blkLoads.length - 1] === "?via=script5" || blkLoads.join(); });
+  T("input.target-frame", function () { return (tfLoads.join() === "?via=none,?via=form,?via=link,?via=script,?via=made,?via=script3" && location.search === "") || tfLoads.join() + " " + location.search; });
 }
+var tfLoads = [], hidLoads = [], blkLoads = [];
+document.getElementById("blk").addEventListener("load", function () {
+  var q = ""; try { q = document.getElementById("blk").contentWindow.location.search; } catch (e) { q = "?unreadable"; }
+  blkLoads.push(q);
+});
+document.getElementById("hid").addEventListener("load", function () {
+  var q = ""; try { q = document.getElementById("hid").contentWindow.location.search; } catch (e) { q = "?unreadable"; }
+  hidLoads.push(q);
+});
+document.getElementById("tfr").addEventListener("load", function () {
+  var q = ""; try { q = document.getElementById("tfr").contentWindow.location.search; } catch (e) { q = "?unreadable"; }
+  // (once in a few runs a frame's load is heard twice for one page: counted once here)
+  if (tfLoads[tfLoads.length - 1] !== q) tfLoads.push(q);
+  if (q === "?via=link") setTimeout(function () { document.getElementById("tform2").submit(); }, 100);
+  // (and an iframe made by script, named, then a form naming it submitted by script)
+  if (q === "?via=script") {
+    var f = document.createElement("iframe");
+    f.name = "tf3"; f.src = "frame.html?via=made";
+    f.style.cssText = "position: absolute; left: 620px; top: 260px; width: 60px; height: 20px; border: 0";
+    f.addEventListener("load", function () {
+      var q3 = ""; try { q3 = f.contentWindow.location.search; } catch (e) { q3 = "?unreadable"; }
+      if (tfLoads[tfLoads.length - 1] !== q3) tfLoads.push(q3);
+      if (q3 === "?via=made") document.getElementById("tform3").submit();
+      if (q3 === "?via=script3") { document.getElementById("tform4").submit(); document.getElementById("tform5").submit(); }
+    });
+    document.body.appendChild(f);
+  }
+});
 R("input.ready", true);
 </script>
 </body></html>

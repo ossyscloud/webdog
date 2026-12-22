@@ -1,0 +1,263 @@
+diff -ruN a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -60,6 +60,7 @@
+ #include "html/form_internal.h"
+ #include "html/svgstyle.h"
+ #include "html/relayout.h"
++#include "html/restyle.h"
+ 
+ 
+ static const content_type image_types = CONTENT_IMAGE;
+@@ -1080,6 +1081,34 @@
+ }
+ 
+ /**
++ * OSSys: the key of the mark an iframe element is given when it has a window
++ * though it has no document of its own (html_iframe_window_made).
++ */
++static dom_string *iframe_window_key(void)
++{
++	static dom_string *key = NULL;
++	if (key == NULL && dom_string_create_interned(
++			(const uint8_t *) "__ns_key_frame_window", 21,
++			&key) != DOM_NO_ERR)
++		key = NULL;
++	return key;
++}
++
++/* exported interface documented in html/html.h */
++void html_iframe_window_made(struct hlcache_handle *h, dom_node *n)
++{
++	html_content *c = (html_content *) hlcache_handle_get_content(h);
++	dom_string *key = iframe_window_key();
++	void *was = NULL;
++	if (c == NULL || key == NULL)
++		return;
++	if (dom_node_set_user_data(n, key, (void *) 1, NULL,
++			&was) != DOM_NO_ERR)
++		return;
++	html_restyle_element(c, n);
++}
++
++/**
+  * Inline subwindow [16.5].
+  */
+ static bool
+@@ -1137,11 +1166,19 @@
+ 			dom_string_unref(s);
+ 		}
+ 	}
+-	if (url == NULL)
+-		return true;
++	if (url == NULL) {
++		/* (OSSys: unless a target named it, and it has a window
++		 * holding what was sent there: html_iframe_window_made) */
++		void *mark = NULL;
++		if (iframe_window_key() == NULL || dom_node_get_user_data(n,
++				iframe_window_key(), &mark) != DOM_NO_ERR ||
++				mark == NULL)
++			return true;
++	}
+ 
+ 	/* don't include ourself */
+-	if (nsurl_compare(content->base_url, url, NSURL_COMPLETE)) {
++	if (url != NULL && nsurl_compare(content->base_url, url,
++			NSURL_COMPLETE)) {
+ 		nsurl_unref(url);
+ 		return true;
+ 	}
+diff -ruN a/content/handlers/html/html.h b/content/handlers/html/html.h
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -214,6 +214,14 @@
+ struct content_html_iframe *html_get_iframe(struct hlcache_handle *h);
+ 
+ /**
++ * OSSys: an iframe element of the page has been given a window by its name
++ * (a link's or a form's target, browser_window_frame_for_name), though no
++ * document of its own had made it one: the box tree takes it in when it is
++ * built again (box_iframe), and is built again for it.
++ */
++void html_iframe_window_made(struct hlcache_handle *h, struct dom_node *n);
++
++/**
+  * obtain html base target from handle
+  *
+  * used by core browser
+diff -ruN a/desktop/browser_window.c b/desktop/browser_window.c
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -4508,6 +4508,12 @@
+ 	if (bw_target)
+ 		return bw_target;
+ 
++	/* (OSSys: an iframe so named that has no window yet, having no
++	 * document or not being shown, is given one) */
++	bw_target = browser_window_frame_for_name(top, target);
++	if (bw_target)
++		return bw_target;
++
+ 	/* we require a new window using the target name */
+ 	if (!nsoption_bool(target_blank))
+ 		return bw;
+diff -ruN a/desktop/frames.c b/desktop/frames.c
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -26,6 +26,7 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ #include <time.h>
+ #include <math.h>
+ 
+@@ -42,6 +43,8 @@
+ 
+ #include "desktop/browser_private.h"
+ #include "desktop/frames.h"
++#include "html/html_save.h"
++#include "utils/corestrings.h"
+ #include "desktop/scrollbar.h"
+ 
+ /** maximum frame resize margin */
+@@ -401,6 +404,116 @@
+ }
+ 
+ 
++/**
++ * OSSys: an iframe element's name attribute is name.
++ */
++static bool browser_window_node_named(struct dom_node *n, const char *name)
++{
++	dom_string *s = NULL;
++	bool named;
++	if (dom_element_get_attribute(n, corestring_dom_name, &s) !=
++			DOM_NO_ERR || s == NULL) {
++		return false;
++	}
++	named = strcasecmp(dom_string_data(s), name) == 0;
++	dom_string_unref(s);
++	return named;
++}
++
++/* exported function documented in desktop/frames.h */
++struct browser_window *browser_window_frame_for_name(struct browser_window *bw,
++		const char *name)
++{
++	struct browser_window *found = NULL, *window, **now;
++	dom_document *doc;
++	dom_nodelist *list = NULL;
++	dom_string *tag = NULL;
++	uint32_t length = 0, i;
++	int k;
++
++	if (bw->current_content != NULL &&
++	    content_get_type(bw->current_content) == CONTENT_HTML &&
++	    (doc = html_get_document(bw->current_content)) != NULL &&
++	    dom_string_create_interned((const uint8_t *) "iframe", 6,
++			&tag) == DOM_NO_ERR &&
++	    dom_document_get_elements_by_tag_name(doc, tag, &list) ==
++			DOM_NO_ERR && list != NULL &&
++	    dom_nodelist_get_length(list, &length) == DOM_NO_ERR) {
++		for (i = 0; i < length && found == NULL; i++) {
++			struct dom_node *n = NULL;
++			if (dom_nodelist_item(list, i, &n) != DOM_NO_ERR ||
++			    n == NULL) {
++				continue;
++			}
++			if (browser_window_node_named(n, name)) {
++				/* its window, if it has one */
++				for (k = 0; k < bw->iframe_count; k++) {
++					if (bw->iframes[k] != NULL &&
++					    bw->iframes[k]->iframe_node == n) {
++						found = bw->iframes[k];
++						break;
++					}
++				}
++				if (found == NULL &&
++				    (window = calloc(1, sizeof(*window))) != NULL) {
++					now = realloc(bw->iframes,
++						(bw->iframe_count + 1) *
++						sizeof(*now));
++					if (now == NULL) {
++						free(window);
++					} else {
++						browser_window_initialise_common(
++							BW_CREATE_NONE, window,
++							NULL);
++						window->browser_window_type =
++							BROWSER_WINDOW_IFRAME;
++						window->scrolling =
++							BW_SCROLLING_AUTO;
++						window->border = true;
++						window->no_resize = true;
++						window->scale = bw->scale;
++						window->parent = bw;
++						window->iframe_node =
++							dom_node_ref(n);
++						bw->iframes = now;
++						bw->iframes[bw->iframe_count++] =
++							window;
++						found = window;
++						html_iframe_window_made(
++							bw->current_content, n);
++					}
++				}
++				/* (named as its element is now) */
++				if (found != NULL && (found->name == NULL ||
++				    strcasecmp(found->name, name) != 0)) {
++					free(found->name);
++					found->name = strdup(name);
++				}
++			}
++			dom_node_unref(n);
++		}
++	}
++	if (list != NULL) {
++		dom_nodelist_unref(list);
++	}
++	if (tag != NULL) {
++		dom_string_unref(tag);
++	}
++	for (k = 0; found == NULL && k < bw->iframe_count; k++) {
++		if (bw->iframes[k] != NULL) {
++			found = browser_window_frame_for_name(bw->iframes[k],
++					name);
++		}
++	}
++	for (k = 0; found == NULL && bw->children != NULL &&
++			k < bw->rows * bw->cols; k++) {
++		if (bw->children[k] != NULL)
++			found = browser_window_frame_for_name(
++					bw->children[k], name);
++	}
++	return found;
++}
++
+ /* exported function documented in desktop/frames.h */
+ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ {
+diff -ruN a/desktop/frames.h b/desktop/frames.h
+--- a/desktop/frames.h
++++ b/desktop/frames.h
+@@ -56,6 +56,19 @@
+ nserror browser_window_rebuild_iframes(struct browser_window *bw);
+ 
+ /**
++ * OSSys: the window of an iframe element named name in the page of bw or of
++ * any frame under it, made if the element has none (an iframe with no
++ * document, or one not shown, has no window until something is sent to it
++ * by its name).
++ *
++ * \param bw   The top window.
++ * \param name The name a link's or a form's target gives.
++ * \return the window, or NULL if no iframe is so named.
++ */
++struct browser_window *browser_window_frame_for_name(struct browser_window *bw,
++		const char *name);
++
++/**
+  * OSSys: after the box tree of a browser window's content was built again
+  * (its DOM changed), matches its frames to the frameset made anew, by their
+  * elements: a frame whose element is still there is kept (its content, state

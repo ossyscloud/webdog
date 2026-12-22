@@ -100,8 +100,10 @@
 #include "html/form_internal.h"	/* (OSSys platform: form submission) */
 #include "html/webfont.h"	/* (OSSys platform: document.fonts) */
 #include "html/anim.h"	/* (OSSys: Element.animate) */
+#include "html/svgstyle.h"	/* (OSSys: inline SVG styled from CSS) */
 #include "desktop/scrollbar.h"
 #include "desktop/browser_private.h"
+#include "desktop/frames.h"	/* (OSSys: a form's target naming an iframe) */
 #include "netsurf/window.h"
 #include "javascript/js.h"
 
@@ -2738,6 +2740,28 @@ static void put_colour(duk_context *ctx, const char *name, css_color c)
 	put(ctx, name, buf);
 }
 
+/* (OSSys) SVG's paint, of fill and stroke: none, a colour (currentcolor as the element's colour, as
+ * browsers give it), url("...") with what stands for it where it is not found. */
+static void put_paint(duk_context *ctx, const char *name, uint8_t type, css_color c, lwc_string *url,
+		css_color current)
+{
+	char buf[600], fb[48];
+	if (type == CSS_PAINT_NONE) { put(ctx, name, "none"); return; }
+	if (type == CSS_PAINT_COLOR) { put_colour(ctx, name, c); return; }
+	if (type == CSS_PAINT_CURRENT_COLOR || url == NULL) { put_colour(ctx, name, current); return; }
+	fb[0] = 0;
+	if (type == CSS_PAINT_URL_NONE) snprintf(fb, sizeof fb, " none");
+	else if (type == CSS_PAINT_URL_COLOR || type == CSS_PAINT_URL_CURRENT_COLOR) {
+		css_color f = type == CSS_PAINT_URL_COLOR ? c : current;
+		unsigned a = (f >> 24) & 0xff, r = (f >> 16) & 0xff, g = (f >> 8) & 0xff, b = f & 0xff;
+		if (a == 255) snprintf(fb, sizeof fb, " rgb(%u, %u, %u)", r, g, b);
+		else snprintf(fb, sizeof fb, " rgba(%u, %u, %u, %.3g)", r, g, b, a / 255.0);
+	}
+	snprintf(buf, sizeof buf, "url(\"%.*s\")%s", (int) (lwc_string_length(url) < 500 ? lwc_string_length(url) : 500),
+			lwc_string_data(url), fb);
+	put(ctx, name, buf);
+}
+
 static void put_enum(duk_context *ctx, const char *name, uint8_t v, const char *const *names, size_t n)
 {
 	put(ctx, name, v < n && names[v] != NULL ? names[v] : "");
@@ -2915,6 +2939,10 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 		}
 		if (a != NULL) dom_node_unref(a);
 	}
+	/* (OSSys: an element inside an inline SVG, which has no box: its style selected, as its
+	 * picture was given it) */
+	css_select_results *svgres = !boxed && cb == NULL ? html_svg_style(p->htmlc, n) : NULL;
+	if (svgres != NULL) s = svgres->styles[CSS_PSEUDO_ELEMENT_NONE];
 	if (s == NULL) { duk_push_null(ctx); return 1; }
 	css_fixed len = 0;
 	css_unit unit = CSS_UNIT_PX;
@@ -2923,7 +2951,10 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 	duk_push_object(ctx);
 
 	if (cb != NULL) put(ctx, "display", "contents");
-	else if (!boxed) put(ctx, "display", "none");
+	else if (!boxed && svgres == NULL) put(ctx, "display", "none");
+	else if (!boxed) PUT_ENUM("display", css_computed_display(s, false), "", "inline", "block", "list-item", "run-in", "inline-block",
+		 "table", "inline-table", "table-row-group", "table-header-group", "table-footer-group", "table-row",
+		 "table-column-group", "table-column", "table-cell", "table-caption", "none", "flex", "inline-flex", "grid", "inline-grid");
 	else PUT_ENUM("display", css_computed_display(s, b->parent == NULL), "", "inline", "block", "list-item", "run-in", "inline-block",
 		 "table", "inline-table", "table-row-group", "table-header-group", "table-footer-group", "table-row",
 		 "table-column-group", "table-column", "table-cell", "table-caption", "none", "flex", "inline-flex", "grid", "inline-grid");
@@ -2968,7 +2999,7 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 	}
 	{
 		css_fixed o = INTTOFIX(1);
-		if (boxed) css_computed_opacity(s, &o);
+		if (boxed || svgres != NULL) css_computed_opacity(s, &o);
 		char buf[16];
 		snprintf(buf, sizeof buf, "%g", FIXTOFLT(o));
 		put(ctx, "opacity", buf);
@@ -3064,6 +3095,30 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 
 	css_computed_color(s, &c);
 	put_colour(ctx, "color", c);
+	/* (OSSys) SVG's painting properties, inherited, which every element has */
+	{
+		css_color pc = 0;
+		lwc_string *url = NULL;
+		css_fixed v = INTTOFIX(1);
+		char buf[32];
+		uint8_t t = css_computed_fill(s, &pc, &url);
+		put_paint(ctx, "fill", t, pc, url, c);
+		pc = 0; url = NULL;
+		t = css_computed_stroke(s, &pc, &url);
+		put_paint(ctx, "stroke", t, pc, url, c);
+		css_computed_fill_opacity(s, &v);
+		snprintf(buf, sizeof buf, "%g", FIXTOFLT(v) < 0 ? 0 : FIXTOFLT(v) > 1 ? 1 : FIXTOFLT(v));
+		put(ctx, "fill-opacity", buf);
+		v = INTTOFIX(1);
+		css_computed_stroke_opacity(s, &v);
+		snprintf(buf, sizeof buf, "%g", FIXTOFLT(v) < 0 ? 0 : FIXTOFLT(v) > 1 ? 1 : FIXTOFLT(v));
+		put(ctx, "stroke-opacity", buf);
+		len = INTTOFIX(1); unit = CSS_UNIT_PX;
+		css_computed_stroke_width(s, &len, &unit);
+		if (unit == CSS_UNIT_PCT) { snprintf(buf, sizeof buf, "%g%%", FIXTOFLT(len)); put(ctx, "stroke-width", buf); }
+		else put_len(ctx, p, s, "stroke-width", len, unit);
+		put(ctx, "fill-rule", css_computed_fill_rule(s) == CSS_FILL_RULE_EVENODD ? "evenodd" : "nonzero");
+	}
 	if (boxed) {
 		css_computed_background_color(s, &c);
 		put_colour(ctx, "background-color", c);
@@ -3196,6 +3251,7 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 			duk_put_prop(ctx, -3);
 		}
 	}
+	if (svgres != NULL) css_select_results_destroy(svgres);
 	return 1;
 }
 
@@ -3301,6 +3357,18 @@ static duk_ret_t n_frame_window(duk_context *ctx)
 	for (int i = 0; i < k && n != NULL; i++)
 		if (kids[i]->iframe_node == n) { push_window(ctx, p, kids[i]); return 1; }
 	duk_push_null(ctx);
+	return 1;
+}
+
+/* frameNamed(el) -> whether an iframe with no document of its own was given a window by its name, a link's or a
+ * form's target (html_iframe_window_made): what it loads is heard as a frame's with an address is. */
+static duk_ret_t n_frame_named(duk_context *ctx)
+{
+	struct dom_node *n = node_arg(ctx, 0);
+	static dom_string *key = NULL;
+	void *mark = NULL;
+	if (key == NULL && dom_string_create_interned((const uint8_t *) "__ns_key_frame_window", 21, &key) != DOM_NO_ERR) key = NULL;
+	duk_push_boolean(ctx, n != NULL && key != NULL && dom_node_get_user_data(n, key, &mark) == DOM_NO_ERR && mark != NULL);
 	return 1;
 }
 
@@ -3756,7 +3824,7 @@ static duk_ret_t n_state(duk_context *ctx)
 	} else if (strcmp(what, "changed") == 0) {
 		uint32_t bits = (uint32_t)duk_to_uint(ctx, 2);
 		/* (a value a script set is not the user's: tooLong and tooShort) */
-		if (bits & 0x100) html_state_value_edited(c, n, false);
+		if (bits & 0x100) { html_state_value_edited(c, n, false); html_state_value_set(c, n); }
 		html_state_changed(c, n, bits);
 	} else if (strcmp(what, "clicked") == 0) {
 		html_state_clicked(c, n);
@@ -3860,6 +3928,22 @@ static void form_unadopt(struct dom_node **got, int count)
 	}
 }
 
+/* (OSSys) The frame or iframe named target under bw: page itself if it is so named, else the deepest (HTML's
+ * rules as NetSurf's browser_window_find_target follows them). */
+static void named_frame(struct browser_window *bw, const char *target, int depth, struct browser_window *page,
+		int *at, struct browser_window **found)
+{
+	if (bw->name != NULL && strcasecmp(bw->name, target) == 0 && (bw == page || depth > *at)) {
+		*at = depth;
+		*found = bw;
+	}
+	if (bw->children != NULL)
+		for (int i = 0; i < bw->cols * bw->rows; i++)
+			if (bw->children[i] != NULL) named_frame(bw->children[i], target, depth + 1, page, at, found);
+	for (int i = 0; bw->iframes != NULL && i < bw->iframe_count; i++)
+		if (bw->iframes[i] != NULL) named_frame(bw->iframes[i], target, depth + 1, page, at, found);
+}
+
 static void form_job_run(void *pw)
 {
 	struct form_job *j = pw;
@@ -3894,9 +3978,19 @@ static void form_job_run(void *pw)
 		if (method != NULL && strcasecmp(method, "post") == 0)
 			m = enctype != NULL && strcasecmp(enctype, "multipart/form-data") == 0 ? method_POST_MULTIPART : method_POST_URLENC;
 		struct browser_window *bw = j->bw;
-		/* (A target of _parent or _top: that window; any other name: this one.) */
+		/* (A target of _parent or _top: that window; one naming a frame or iframe of this window's page, as a
+		 * click on its button finds it (browser_window_find_target): that frame; any other: this one.) */
 		if (target != NULL && strcasecmp(target, "_top") == 0) while (bw->parent != NULL) bw = bw->parent;
 		else if (target != NULL && strcasecmp(target, "_parent") == 0 && bw->parent != NULL) bw = bw->parent;
+		else if (target != NULL && target[0] != '\0' && target[0] != '_') {
+			struct browser_window *top = bw, *found = NULL;
+			int depth = -1;
+			while (top->parent != NULL) top = top->parent;
+			named_frame(top, target, 0, bw, &depth, &found);
+			/* (an iframe so named with no window yet, having no document or not shown, is given one) */
+			if (found == NULL) found = browser_window_frame_for_name(top, target);
+			if (found != NULL) bw = found;
+		}
 		struct form *f = form_new(j->node, nsurl_access(url), NULL, m, charset, j->htmlc->encoding);
 		if (f != NULL) {
 			struct dom_node *got[256];
@@ -3995,7 +4089,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "ceActive", n_ce_active, 1 }, { "ceDefined", n_ce_defined, 1 }, { "shadowAttach", n_shadow_attach, 2 },
 		{ "shadowAdopted", n_shadow_adopted, 2 }, { "inputDetails", n_input_details, 1 }, { "focused", n_focused, 0 },
 		{ "realm", n_realm, 0 }, { "frameWindow", n_frame_window, 1 }, { "relative", n_relative, 2 }, { "frameList", n_frame_list, 1 },
-		{ "frameElement", n_frame_element, 0 }, { "srcdoc", n_srcdoc, 2 }, { "frameLoaded", n_frame_loaded, 0 }, { "windowFor", n_window_for, 1 }, { "windowAlive", n_window_alive, 1 },
+		{ "frameElement", n_frame_element, 0 }, { "srcdoc", n_srcdoc, 2 }, { "frameLoaded", n_frame_loaded, 0 }, { "frameNamed", n_frame_named, 1 }, { "windowFor", n_window_for, 1 }, { "windowAlive", n_window_alive, 1 },
 		{ "navigateWindow", n_navigate_window, 2 }, { "postMessage", n_post_message, 3 },
 		{ "css", n_css, 2 }, { "adopt", n_adopt, 4 }, { "select", n_select, 4 },
 		{ "state", n_state, 3 },	/* (OSSys element state) */

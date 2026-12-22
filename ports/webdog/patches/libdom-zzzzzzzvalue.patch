@@ -1,0 +1,199 @@
+diff -ruN a/src/html/html_input_element.c b/src/html/html_input_element.c
+--- a/src/html/html_input_element.c
++++ b/src/html/html_input_element.c
+@@ -7,6 +7,8 @@
+ 
+ #include <assert.h>
+ #include <stdlib.h>
++#include <string.h>
++#include <strings.h>
+ 
+ #include <dom/html/html_input_element.h>
+ 
+@@ -67,6 +69,8 @@
+ 	ele->default_value_set = false;
+ 	ele->checked = false;
+ 	ele->checked_set = false;
++	ele->value = NULL;
++	ele->value_set = false;
+ 
+ 	return _dom_html_element_initialise(params, &ele->base);
+ }
+@@ -78,6 +82,12 @@
+  */
+ void _dom_html_input_element_finalise(struct dom_html_input_element *ele)
+ {
++	if (ele->value != NULL) {
++		dom_string_unref(ele->value);
++		ele->value = NULL;
++		ele->value_set = false;
++	}
++
+ 	if (ele->default_value != NULL) {
+ 		dom_string_unref(ele->default_value);
+ 		ele->default_value = NULL;
+@@ -196,15 +206,16 @@
+  * \param disabled  The returned status
+  * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+  */
++static dom_exception dom_html_input_element_get_value_attribute(
++		dom_html_input_element *element, dom_string **value);
++static dom_exception dom_html_input_element_set_value_attribute(
++		dom_html_input_element *element, dom_string *value);
++
+ dom_exception dom_html_input_element_get_default_value(
+ 	dom_html_input_element *ele, dom_string **default_value)
+ {
+-	*default_value = ele->default_value;
+-
+-	if (*default_value != NULL)
+-		dom_string_ref(*default_value);
+-
+-	return DOM_NO_ERR;
++	/* (OSSys: the value attribute, as it is now) */
++	return dom_html_input_element_get_value_attribute(ele, default_value);
+ }
+ 
+ /**
+@@ -217,16 +228,8 @@
+ dom_exception dom_html_input_element_set_default_value(
+ 	dom_html_input_element *ele, dom_string *default_value)
+ {
+-	if (ele->default_value != NULL)
+-		dom_string_unref(ele->default_value);
+-
+-	ele->default_value = default_value;
+-	ele->default_value_set = true;
+-
+-	if (ele->default_value != NULL)
+-		dom_string_ref(ele->default_value);
+-
+-	return DOM_NO_ERR;
++	/* (OSSys: the value attribute) */
++	return dom_html_input_element_set_value_attribute(ele, default_value);
+ }
+ 
+ /**
+@@ -346,6 +349,8 @@
+ 	new->default_value_set = old->default_value_set;
+ 	new->checked = old->checked;
+ 	new->checked_set = old->checked_set;
++	new->value = old->value == NULL ? NULL : dom_string_ref(old->value);
++	new->value_set = old->value_set;
+ 
+ 	return DOM_NO_ERR;
+ }
+@@ -398,7 +403,99 @@
+ SIMPLE_GET_SET(src);
+ SIMPLE_GET(type);
+ SIMPLE_GET_SET(use_map);
+-SIMPLE_GET_SET(value);
++
++/* (OSSys) The value attribute itself: what defaultValue reflects, and the
++ * value until one is set apart from it. */
++static dom_exception dom_html_input_element_get_value_attribute(
++		dom_html_input_element *element, dom_string **value)
++{
++	return dom_element_get_attribute(element,
++			((struct dom_html_document *)
++			 ((struct dom_node_internal *) element)->owner)->
++			memoised[hds_value], value);
++}
++
++static dom_exception dom_html_input_element_set_value_attribute(
++		dom_html_input_element *element, dom_string *value)
++{
++	return dom_element_set_attribute(element,
++			((struct dom_html_document *)
++			 ((struct dom_node_internal *) element)->owner)->
++			memoised[hds_value], value);
++}
++
++/**
++ * (OSSys) Whether an input's value is its own once set (HTML's value mode
++ * "value": text, search, tel, url, email, password, the date and time types,
++ * number, range, color, and a missing or unknown type), not the value
++ * attribute's, which the other modes' value is ("default" and "default/on":
++ * hidden, submit, image, reset, button, checkbox, radio; and file).
++ */
++static bool input_value_mode(dom_html_input_element *ele)
++{
++	static const char *const others[] = { "hidden", "submit", "image",
++		"reset", "button", "checkbox", "radio", "file", NULL };
++	dom_string *type = NULL;
++	bool own = true;
++	if (dom_html_input_element_get_type(ele, &type) == DOM_NO_ERR &&
++			type != NULL) {
++		const char *t = dom_string_data(type);
++		size_t n = dom_string_byte_length(type);
++		for (int i = 0; others[i] != NULL && own; i++)
++			if (strlen(others[i]) == n &&
++					strncasecmp(t, others[i], n) == 0)
++				own = false;
++		dom_string_unref(type);
++	}
++	return own;
++}
++
++/**
++ * Get the value property: the value set apart from the attribute, if one was
++ * (by a script, or typed), else the value attribute.
++ */
++dom_exception dom_html_input_element_get_value(
++		dom_html_input_element *ele, dom_string **value)
++{
++	if (ele->value_set && input_value_mode(ele)) {
++		*value = ele->value == NULL ? NULL : dom_string_ref(ele->value);
++		return DOM_NO_ERR;
++	}
++	return dom_html_input_element_get_value_attribute(ele, value);
++}
++
++/**
++ * Set the value property: for an input whose value is its own (value mode
++ * "value"), that value, leaving the value attribute as it is (and nothing
++ * at all while it is what the attribute gives, as when a field is made);
++ * otherwise the value attribute.
++ */
++dom_exception dom_html_input_element_set_value(
++		dom_html_input_element *ele, dom_string *value)
++{
++	dom_exception err;
++	if (!input_value_mode(ele))
++		return dom_html_input_element_set_value_attribute(ele, value);
++	if (!ele->value_set) {
++		dom_string *was = NULL;
++		bool same;
++		err = dom_html_input_element_get_value_attribute(ele, &was);
++		if (err != DOM_NO_ERR)
++			return err;
++		same = was == NULL ? (value == NULL ||
++				dom_string_byte_length(value) == 0) :
++				(value != NULL && dom_string_isequal(was, value));
++		if (was != NULL)
++			dom_string_unref(was);
++		if (same)
++			return DOM_NO_ERR;
++	}
++	if (ele->value != NULL)
++		dom_string_unref(ele->value);
++	ele->value = value == NULL ? NULL : dom_string_ref(value);
++	ele->value_set = true;
++	return DOM_NO_ERR;
++}
+ 
+ dom_exception dom_html_input_element_get_size(
+ 	dom_html_input_element *input, dom_ulong *size)
+diff -ruN a/src/html/html_input_element.h b/src/html/html_input_element.h
+--- a/src/html/html_input_element.h
++++ b/src/html/html_input_element.h
+@@ -23,6 +23,9 @@
+ 	bool default_value_set; /**< Whether default_value has been set */
+ 	bool checked; /**< Whether the element has been checked by a click */
+ 	bool checked_set;
++	dom_string *value; /**< (OSSys) The value, once set apart from the
++			    * value attribute (the dirty value flag) */
++	bool value_set;
+ };
+ 
+ /* Create a dom_html_input_element object */

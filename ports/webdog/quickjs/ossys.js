@@ -4106,7 +4106,8 @@ const initialOf = new WeakMap();
 function frameKind(el) {
 	if (el.hasAttribute("srcdoc")) return "srcdoc";
 	const src = (el.getAttribute("src") || "").trim();
-	return src === "" || /^about:blank(?:[?#]|$)/i.test(src) ? "empty" : "src";
+	/* (one a link's or a form's target has sent a page to is as one with an address) */
+	return (src === "" || /^about:blank(?:[?#]|$)/i.test(src)) && !N.frameNamed(el) ? "empty" : "src";
 }
 function isRemote(w) { for (const r of remotes.values()) if (r === w) return true; return false; }
 function contentWindowOf(el) {

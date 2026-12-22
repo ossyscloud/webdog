@@ -25,6 +25,10 @@ body { margin: 0; font: 14px sans-serif; }
 #plain { position: absolute; left: 10px; top: 260px; width: 400px; }
 #plain p { margin: 0; height: 20px; }
 #tab1 { position: absolute; left: 430px; top: 10px; }
+/* (an inline SVG's paths recoloured by :hover on what holds it) */
+#ih { left: 480px; top: 130px; background-color: rgb(255, 255, 255); }
+#ih .ic { fill: currentColor; color: #6040a0; display: block; }
+#ih:hover .ic path { fill: #20a080; }
 /* (Constraint validation: :valid and :invalid, on controls and on their form) */
 #vf { position: absolute; left: 10px; top: 380px; border-left: 2px solid black; }
 #vf input { height: 10px; width: 10px; }
@@ -40,6 +44,7 @@ body { margin: 0; font: 14px sans-serif; }
 <div class="b" id="fw"><input type="text" id="fwi" placeholder="type"></div>
 <input type="checkbox" id="cb"><span id="cbl">label</span>
 <div class="b" id="tr"></div>
+<div class="b" id="ih"><svg class="ic" width="20" height="20"><path id="ihp" d="M0 0h20v20H0z"/></svg></div>
 <!-- (before the buttons: Tab from the last goes round to #tab1) -->
 <form id="vf"><input type="email" id="ve" required><input id="vp" pattern="[0-9]{3}" value="12a"><input type="number" id="vn" min="1" max="5" value="7"><input type="email" id="vok" value="a@b.co"><input id="vq"><input id="vd" required disabled><input type="checkbox" id="vc" required><select id="vs" required><option value="">choose</option><option>one</option></select></form>
 <details id="det"><summary>More</summary><p id="detp">inside</p></details>
@@ -78,6 +83,26 @@ T("state.step-mismatch", function () {
   var msg = n.validationMessage !== "" && !n.validity.valid && n.validity.tooLong === false && n.validity.tooShort === false;
   [n, n2, t, d, d2, w, m, a].forEach(function (i) { $("vf").removeChild(i); });
   return (v === "true,false,true,true,false,false,false,false" && msg) || v + " " + msg;
+});
+// (a value a script sets is the control's own: the value attribute, defaultValue and the step's base, which with no min
+// is that attribute, stay as they were; while it is set, the attribute no longer moves it; one never set follows the
+// attribute; the kinds whose value is the attribute's, a checkbox's and a hidden input's, set the attribute)
+T("state.value-not-attribute", function () {
+  var made = function (type, attrs) { var i = document.createElement("input"); i.type = type; for (var k in attrs) i.setAttribute(k, attrs[k]); $("vf").appendChild(i); return i; };
+  var t = made("time", { step: "3600", value: "10:00" }), x = made("text", { value: "a" }), y = made("text", { value: "b" });
+  var c = made("checkbox", {}), h = made("hidden", { value: "p" });
+  t.value = "10:30";
+  var r = [t.value, t.getAttribute("value"), t.defaultValue, t.validity.stepMismatch];
+  t.value = "11:00";
+  r.push(t.validity.stepMismatch);
+  x.value = "typed"; x.setAttribute("value", "c");
+  y.setAttribute("value", "d"); y.defaultValue = "e";
+  c.value = "on2"; h.value = "q";
+  r.push(x.value, x.getAttribute("value"), x.defaultValue, y.value, y.getAttribute("value"), c.getAttribute("value"), h.getAttribute("value"));
+  var cl = x.cloneNode(); r.push(cl.value);
+  [t, x, y, c, h].forEach(function (i) { $("vf").removeChild(i); });
+  r = r.join();
+  return r === "10:30,10:00,10:00,true,false,typed,c,c,e,e,on2,q,typed" || r;
 });
 $("vq").setCustomValidity("set before the page was laid out");
 window.addEventListener("load", function () { later(100, function () {
@@ -167,6 +192,14 @@ $("pop").addEventListener("click", function () { later(250, function () {
 }); });
 $("tab1").addEventListener("focus", function () { later(250, function () {
   T("state.tab-focus", function () { return ($("tab1").matches(":focus-visible") && document.activeElement === $("tab1") && !$("fw").matches(":focus-within")) || [document.activeElement && document.activeElement.id].join(); });
+}); });
+var ic;
+$("ih").addEventListener("mouseenter", function () { ic = counts(); when(function () { return getComputedStyle($("ihp")).fill === "rgb(32, 160, 128)"; }, function () {
+  var c = counts();
+  T("state.svg-hover", function () { return (getComputedStyle($("ihp")).fill === "rgb(32, 160, 128)" && c[0] === ic[0] && c[2] === ic[2]) || getComputedStyle($("ihp")).fill + " " + ic.join() + " -> " + c.join(); });
+}); });
+$("ih").addEventListener("mouseleave", function () { when(function () { return getComputedStyle($("ihp")).fill === "rgb(96, 64, 160)"; }, function () {
+  T("state.svg-unhover", function () { return getComputedStyle($("ihp")).fill === "rgb(96, 64, 160)" || getComputedStyle($("ihp")).fill; });
 }); });
 R("state.ready", true);
 </script>

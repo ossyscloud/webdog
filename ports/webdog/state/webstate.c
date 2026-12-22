@@ -1721,6 +1721,15 @@ void html_state_value_edited(html_content *c, dom_node *n, bool user)
 	validity_up(d, n);
 }
 
+void html_state_value_set(html_content *c, dom_node *n)
+{
+	struct box *box = n != NULL ? box_for_node(n) : NULL;
+	if (box == NULL || box->gadget == NULL)
+		return;
+	form_gadget_sync_with_dom(box->gadget);
+	html__redraw_a_box(c, box);
+}
+
 void html_state_set_custom_error(html_content *c, dom_node *n, bool on)
 {
 	struct doc *d = doc_of(c, on);

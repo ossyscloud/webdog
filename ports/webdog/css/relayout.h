@@ -115,6 +115,10 @@ enum relayout_part {
 	RELAYOUT_KEPT,		/**< elements' styles kept (html/keep.c) */
 	RELAYOUT_KEEP_DIFFER,	/**< with WEBDOG_STYLE=check, kept ones that
 				 * differ from those selected anew */
+	RELAYOUT_SVG,		/**< inline SVGs written out, their elements
+				 * selected (html/svgstyle.c; within parts,
+				 * whole or given in place) */
+	RELAYOUT_SVG_REPLACE,	/**< their pictures asked for (the same) */
 	RELAYOUT_N
 };
 

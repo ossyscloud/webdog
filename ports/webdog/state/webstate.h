@@ -131,6 +131,12 @@ bool html_state_flag(struct dom_node *n, unsigned which);
  */
 void html_state_value_edited(struct html_content *c, struct dom_node *n, bool user);
 
+/**
+ * A script set a control's value (its own, not the value attribute, which
+ * the field followed by itself): its field shows it.
+ */
+void html_state_value_set(struct html_content *c, struct dom_node *n);
+
 /** A form control's custom validity message set (or cleared) by a script. */
 void html_state_set_custom_error(struct html_content *c, struct dom_node *n, bool on);
 

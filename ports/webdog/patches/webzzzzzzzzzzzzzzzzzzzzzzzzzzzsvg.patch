@@ -1,0 +1,752 @@
+diff -ruN a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -27,6 +27,7 @@
+ 
+ #include "css/hints.h"
+ #include "css/select.h"
++#include "html/svgstyle.h"
+ 
+ #define LOG_STATS
+ #undef LOG_STATS
+@@ -1668,6 +1669,165 @@
+ 
+ 
+ /* Exported function, documented in css/hints.h */
++/* (OSSys) SVG's presentation attributes, of an element of SVG's namespace in
++ * an HTML document (an inline SVG's, html/svgstyle.c): presentational hints,
++ * which any author rule outranks. */
++static dom_string *svg_hint_names[10];
++static const char *const svg_hint_text[10] = { "fill", "stroke",
++	"stroke-width", "fill-rule", "fill-opacity", "stroke-opacity", "color",
++	"opacity", "visibility", "display" };
++
++/* A number, with % or px or nothing after it (and space around): *pct for
++ * %. */
++static bool svg_hint_number(const char *s, double *v, bool *pct)
++{
++	char *end;
++	while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\f')
++		s++;
++	if (!((*s >= '0' && *s <= '9') || *s == '.' || *s == '-' || *s == '+'))
++		return false;
++	*v = strtod(s, &end);
++	if (end == s || *v != *v || *v > 1e6 || *v < -1e6)
++		return false;
++	*pct = false;
++	if (*end == '%') {
++		*pct = true;
++		end++;
++	} else if ((end[0] == 'p' || end[0] == 'P') &&
++			(end[1] == 'x' || end[1] == 'X')) {
++		end += 2;
++	}
++	while (*end == ' ' || *end == '\t' || *end == '\n' || *end == '\r' ||
++			*end == '\f')
++		end++;
++	return *end == 0;
++}
++
++static bool svg_hint_word(const char *s, const char *word)
++{
++	size_t l = strlen(word);
++	while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
++		s++;
++	if (strncasecmp(s, word, l) != 0)
++		return false;
++	s += l;
++	while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r')
++		s++;
++	return *s == 0;
++}
++
++static void css_hint_svg(nscss_select_ctx *ctx, dom_node *node)
++{
++	for (int i = 0; i < 10; i++) {
++		struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
++		dom_string *attr = NULL;
++		char buf[1024];
++		size_t len;
++		double v;
++		bool pct;
++
++		if (svg_hint_names[i] == NULL && dom_string_create_interned(
++				(const uint8_t *) svg_hint_text[i],
++				strlen(svg_hint_text[i]),
++				&svg_hint_names[i]) != DOM_NO_ERR)
++			return;
++		if (dom_element_get_attribute(node, svg_hint_names[i], &attr) !=
++				DOM_NO_ERR || attr == NULL)
++			continue;
++		len = dom_string_byte_length(attr);
++		if (len >= sizeof buf) {
++			dom_string_unref(attr);
++			continue;
++		}
++		memcpy(buf, dom_string_data(attr), len);
++		buf[len] = 0;
++		dom_string_unref(attr);
++
++		switch (i) {
++		case 0:
++		case 1: {
++			uint8_t type;
++			css_color colour;
++			lwc_string *url;
++			if (html_svg_parse_paint(buf, ctx->base_url, &type,
++					&colour, &url)) {
++				hint->prop = i == 0 ? CSS_PROP_FILL :
++						CSS_PROP_STROKE;
++				hint->status = type;
++				hint->data.paint.color = colour;
++				hint->data.paint.url = url;
++				css_hint_advance(&hint);
++			}
++			break;
++		}
++		case 2:
++			if (svg_hint_number(buf, &v, &pct) && v >= 0) {
++				hint->prop = CSS_PROP_STROKE_WIDTH;
++				hint->status = CSS_STROKE_WIDTH_SET;
++				hint->data.length.value = FLTTOFIX(v);
++				hint->data.length.unit = pct ? CSS_UNIT_PCT :
++						CSS_UNIT_PX;
++				css_hint_advance(&hint);
++			}
++			break;
++		case 3:
++			if (svg_hint_word(buf, "nonzero") ||
++					svg_hint_word(buf, "evenodd")) {
++				hint->prop = CSS_PROP_FILL_RULE;
++				hint->status = svg_hint_word(buf, "evenodd") ?
++						CSS_FILL_RULE_EVENODD :
++						CSS_FILL_RULE_NONZERO;
++				css_hint_advance(&hint);
++			}
++			break;
++		case 4:
++		case 5:
++		case 7:
++			if (svg_hint_number(buf, &v, &pct)) {
++				if (pct)
++					v /= 100;
++				v = v < 0 ? 0 : v > 1 ? 1 : v;
++				hint->prop = i == 4 ? CSS_PROP_FILL_OPACITY :
++						i == 5 ? CSS_PROP_STROKE_OPACITY :
++						CSS_PROP_OPACITY;
++				hint->status = i == 4 ? CSS_FILL_OPACITY_SET :
++						i == 5 ? CSS_STROKE_OPACITY_SET :
++						CSS_OPACITY_SET;
++				hint->data.fixed = FLTTOFIX(v);
++				css_hint_advance(&hint);
++			}
++			break;
++		case 6:
++			if (html_svg_parse_colour(buf, &hint->data.color)) {
++				hint->prop = CSS_PROP_COLOR;
++				hint->status = CSS_COLOR_COLOR;
++				css_hint_advance(&hint);
++			}
++			break;
++		case 8:
++			if (svg_hint_word(buf, "visible") ||
++					svg_hint_word(buf, "hidden") ||
++					svg_hint_word(buf, "collapse")) {
++				hint->prop = CSS_PROP_VISIBILITY;
++				hint->status = svg_hint_word(buf, "visible") ?
++						CSS_VISIBILITY_VISIBLE :
++						svg_hint_word(buf, "hidden") ?
++						CSS_VISIBILITY_HIDDEN :
++						CSS_VISIBILITY_COLLAPSE;
++				css_hint_advance(&hint);
++			}
++			break;
++		case 9:
++			if (svg_hint_word(buf, "none")) {
++				hint->prop = CSS_PROP_DISPLAY;
++				hint->status = CSS_DISPLAY_NONE;
++				css_hint_advance(&hint);
++			}
++			break;
++		}
++	}
++}
++
+ css_error node_presentational_hint(void *pw, void *node,
+ 		uint32_t *nhints, css_hint **hints)
+ {
+@@ -1775,6 +1935,9 @@
+ 		css_hint_color(pw, node);
+ 		css_hint_bg_color(pw, node);
+ 		css_hint_bg_image(pw, node);
++	} else if (html_svg_namespace(node)) {
++		/* (OSSys) */
++		css_hint_svg(pw, node);
+ 	}
+ 	/* (OSSys) */
+ 	css_hint_dir(pw, node, tag_type == DOM_HTML_ELEMENT_TYPE_BDO);
+diff -ruN a/content/handlers/html/Makefile b/content/handlers/html/Makefile
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -23,6 +23,7 @@
+ 	keep.c			\
+ 	img_choose.c		\
+ 	restyle.c		\
++	svgstyle.c		\
+ 	webinput.c		\
+ 	webstate.c		\
+ 	forms.c			\
+diff -ruN a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -45,6 +45,8 @@
+ #include "css/hints.h"
+ #include "desktop/frame_types.h"
+ #include "content/content_factory.h"
++#include "netsurf/content.h"
++#include "content/hlcache.h"
+ 
+ #include "html/html.h"
+ #include "html/private.h"
+@@ -56,6 +58,8 @@
+ #include "html/img_choose.h"
+ #include "html/box_textarea.h"
+ #include "html/form_internal.h"
++#include "html/svgstyle.h"
++#include "html/relayout.h"
+ 
+ 
+ static const content_type image_types = CONTENT_IMAGE;
+@@ -1934,162 +1938,9 @@
+ 
+ 
+ /* (OSSys) Inline SVG: an svg element in an HTML document is drawn as a picture of its own, as an
+- * img of it would be. Its subtree is written out as an SVG document (its color, for currentColor,
+- * from its style), given as a data: URL, and the element is a replaced box; what is inside it is
++ * img of it would be. Its subtree is written out as an SVG document, its elements styled
++ * (html/svgstyle.c), given as a data: URL, and the element is a replaced box; what is inside it is
+  * not made into boxes. */
+-struct svgtext { char *p; size_t len, cap; bool failed; };
+-
+-static void svg_put(struct svgtext *t, const char *s, size_t n)
+-{
+-	if (t->failed)
+-		return;
+-	if (t->len + n + 1 > t->cap) {
+-		size_t cap = t->cap ? t->cap * 2 : 1024;
+-		char *q;
+-		while (cap < t->len + n + 1)
+-			cap *= 2;
+-		/* (a picture of more than 4 MB of text is not drawn) */
+-		if (cap > 4 * 1024 * 1024 || (q = realloc(t->p, cap)) == NULL) {
+-			t->failed = true;
+-			return;
+-		}
+-		t->p = q;
+-		t->cap = cap;
+-	}
+-	memcpy(t->p + t->len, s, n);
+-	t->len += n;
+-	t->p[t->len] = 0;
+-}
+-
+-static void svg_put_escaped(struct svgtext *t, const char *s, size_t n)
+-{
+-	size_t from = 0;
+-	for (size_t i = 0; i < n; i++) {
+-		const char *e = s[i] == '&' ? "&amp;" : s[i] == '<' ? "&lt;" :
+-				s[i] == '>' ? "&gt;" : s[i] == '"' ? "&quot;" : NULL;
+-		if (e != NULL) {
+-			svg_put(t, s + from, i - from);
+-			svg_put(t, e, strlen(e));
+-			from = i + 1;
+-		}
+-	}
+-	svg_put(t, s + from, n - from);
+-}
+-
+-/* A name as SVG spells it (an HTML document's DOM gives element names in capitals, and may give
+- * attributes' in small letters): small letters, or the mixed case SVG uses for some. */
+-static void svg_name(struct svgtext *t, const char *d, size_t l)
+-{
+-	static const char *const mixed[] = { "linearGradient", "radialGradient", "clipPath",
+-		"foreignObject", "textPath", "viewBox", "preserveAspectRatio", "gradientUnits",
+-		"gradientTransform", "spreadMethod", "patternUnits", "patternTransform",
+-		"patternContentUnits", "clipPathUnits", "maskUnits", "maskContentUnits", "markerWidth",
+-		"markerHeight", "markerUnits", "refX", "refY", "startOffset", "textLength",
+-		"lengthAdjust", "pathLength", "stdDeviation", "baseFrequency", "numOctaves",
+-		"filterUnits", "primitiveUnits", "feGaussianBlur", "feOffset", "feBlend",
+-		"feColorMatrix", "feFlood", "feComposite", "feMerge", "feMergeNode", NULL };
+-	char low[64];
+-	if (l >= sizeof low) {
+-		svg_put(t, d, l);
+-		return;
+-	}
+-	for (size_t i = 0; i < l; i++)
+-		low[i] = (d[i] >= 'A' && d[i] <= 'Z') ? d[i] + 32 : d[i];
+-	low[l] = 0;
+-	for (const char *const *m = mixed; *m != NULL; m++)
+-		if (strlen(*m) == l && strcasecmp(*m, low) == 0) {
+-			svg_put(t, *m, l);
+-			return;
+-		}
+-	svg_put(t, low, l);
+-}
+-
+-static void svg_write(struct svgtext *t, dom_node *n, const char *colour, int depth)
+-{
+-	dom_node_type type;
+-	dom_node *c, *next;
+-	if (depth > 64 || dom_node_get_node_type(n, &type) != DOM_NO_ERR)
+-		return;
+-	if (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE) {
+-		dom_string *v = NULL;
+-		if (dom_node_get_node_value(n, &v) == DOM_NO_ERR && v != NULL) {
+-			svg_put_escaped(t, dom_string_data(v), dom_string_byte_length(v));
+-			dom_string_unref(v);
+-		}
+-		return;
+-	}
+-	if (type != DOM_ELEMENT_NODE)
+-		return;
+-	{
+-		dom_string *name = NULL;
+-		dom_namednodemap *attrs = NULL;
+-		uint32_t na = 0;
+-		bool has_xmlns = false, has_colour = false;
+-		if (dom_node_get_local_name(n, &name) != DOM_NO_ERR || name == NULL)
+-			return;
+-		svg_put(t, "<", 1);
+-		svg_name(t, dom_string_data(name), dom_string_byte_length(name));
+-		if (dom_node_get_attributes(n, &attrs) == DOM_NO_ERR && attrs != NULL)
+-			dom_namednodemap_get_length(attrs, &na);
+-		for (uint32_t i = 0; i < na; i++) {
+-			dom_node *a = NULL;
+-			dom_string *an = NULL, *av = NULL;
+-			if (dom_namednodemap_item(attrs, i, &a) != DOM_NO_ERR || a == NULL)
+-				continue;
+-			if (dom_node_get_node_name(a, &an) == DOM_NO_ERR && an != NULL &&
+-					dom_node_get_node_value(a, &av) == DOM_NO_ERR) {
+-				const char *d = dom_string_data(an);
+-				size_t l = dom_string_byte_length(an);
+-				if (l == 5 && strncasecmp(d, "xmlns", 5) == 0)
+-					has_xmlns = true;
+-				if (l == 5 && strncasecmp(d, "color", 5) == 0)
+-					has_colour = true;
+-				/* (no names but XML's: an attribute the HTML parser kept
+-				 * as "@click" would make the document fail) */
+-				bool ok = l > 0 && strspn(d, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_:.") == l &&
+-						!(d[0] >= '0' && d[0] <= '9') && d[0] != '-' && d[0] != '.';
+-				if (ok) {
+-					svg_put(t, " ", 1);
+-					if (memchr(d, ':', l) != NULL)
+-						svg_put(t, d, l);
+-					else
+-						svg_name(t, d, l);
+-					svg_put(t, "=\"", 2);
+-					if (av != NULL)
+-						svg_put_escaped(t, dom_string_data(av), dom_string_byte_length(av));
+-					svg_put(t, "\"", 1);
+-				}
+-			}
+-			if (an != NULL) dom_string_unref(an);
+-			if (av != NULL) dom_string_unref(av);
+-			dom_node_unref(a);
+-		}
+-		if (attrs != NULL)
+-			dom_namednodemap_unref(attrs);
+-		if (depth == 0 && !has_xmlns)
+-			svg_put(t, " xmlns=\"http://www.w3.org/2000/svg\"", 35);
+-		if (depth == 0 && !has_colour && colour != NULL) {
+-			svg_put(t, " color=\"", 8);
+-			svg_put(t, colour, strlen(colour));
+-			svg_put(t, "\"", 1);
+-		}
+-		svg_put(t, ">", 1);
+-		if (dom_node_get_first_child(n, &c) == DOM_NO_ERR) {
+-			while (c != NULL) {
+-				svg_write(t, c, colour, depth + 1);
+-				if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
+-					next = NULL;
+-				dom_node_unref(c);
+-				c = next;
+-			}
+-		}
+-		svg_put(t, "</", 2);
+-		svg_name(t, dom_string_data(name), dom_string_byte_length(name));
+-		svg_put(t, ">", 1);
+-		dom_string_unref(name);
+-	}
+-}
+-
+ /* Whether a node is an svg element of SVG's namespace (whose parent is not one: the outermost). */
+ static bool box_is_inline_svg(dom_node *n)
+ {
+@@ -2111,12 +1962,8 @@
+ box_inline_svg(dom_node *n, html_content *content, struct box *box,
+ 		bool *convert_children)
+ {
+-	struct svgtext t = { NULL, 0, 0, false };
+-	char colour[16], *data = NULL;
+-	uint8_t *b64 = NULL;
+-	size_t b64_len = 0;
+ 	nsurl *url = NULL;
+-	css_color cc;
++	hlcache_handle *had;
+ 	enum css_width_e wtype;
+ 	enum css_height_e htype;
+ 	css_fixed value = 0;
+@@ -2155,40 +2002,43 @@
+ 					u != CSS_UNIT_PCT)
+ 				h = true;
+ 		}
+-		if (!w || !h)
++		if (!w || !h || box->style == NULL)
+ 			return true;
+ 	}
+-	colour[0] = 0;
+-	if (box->style != NULL && css_computed_color(box->style, &cc) ==
+-			CSS_COLOR_COLOR)
+-		snprintf(colour, sizeof colour, "#%06x", (unsigned) (cc & 0xffffff));
+-	svg_write(&t, n, colour[0] ? colour : NULL, 0);
+-	if (t.failed || t.len == 0 ||
+-			nsu_base64_encode_alloc((const uint8_t *) t.p, t.len, &b64,
+-			&b64_len) != NSUERROR_OK) {
+-		free(t.p);
+-		return true;
+-	}
+-	free(t.p);
+-	data = malloc(b64_len + 32);
+-	if (data == NULL) {
+-		free(b64);
+-		return false;
+-	}
+-	memcpy(data, "data:image/svg+xml;base64,", 26);
+-	memcpy(data + 26, b64, b64_len);
+-	data[26 + b64_len] = 0;
+-	free(b64);
+-	if (nsurl_create(data, &url) != NSERROR_OK) {
+-		free(data);
++	wtype = css_computed_width(box->style, &value, &wunit);
++	htype = css_computed_height(box->style, &value, &hunit);
++	/* (a provisional tree fetches nothing, html_fetch_object: its
++	 * elements' styles are not selected for it) */
++	if (content->prov_building) {
++		box->flags |= IS_REPLACED;
++		if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT &&
++				htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)
++			box->flags |= REPLACE_DIM;
+ 		return true;
+ 	}
+-	free(data);
++	/* (built again: the picture it had, kept if it comes out the same,
++	 * else shown until the new one is ready, html_object_replace) */
++	had = html_object_of_node(content, n);
++	url = html_svg_url(content, n, box->style,
++			had != NULL ? hlcache_handle_get_url(had) : NULL);
++	if (url == NULL)
++		return true;
+ 	box->flags |= IS_REPLACED;
+-	ok = html_fetch_object(content, url, box, image_types, false);
++	RELAYOUT_TIMED(RELAYOUT_SVG_REPLACE, {
++	if (had != NULL && url != hlcache_handle_get_url(had)) {
++		nsurl *was = nsurl_ref(hlcache_handle_get_url(had));
++		ok = html_fetch_object(content, was, box, image_types, false);
++		nsurl_unref(was);
++		if (ok && box->object != NULL)
++			ok = html_object_replace(content, url, box, image_types);
++		else if (ok)
++			ok = html_fetch_object(content, url, box, image_types,
++					false);
++	} else {
++		ok = html_fetch_object(content, url, box, image_types, false);
++	}
++	});
+ 	nsurl_unref(url);
+-	wtype = css_computed_width(box->style, &value, &wunit);
+-	htype = css_computed_height(box->style, &value, &hunit);
+ 	if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT &&
+ 			htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)
+ 		box->flags |= REPLACE_DIM;
+diff -ruN a/content/handlers/html/html.h b/content/handlers/html/html.h
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -118,6 +118,9 @@
+ 	/** OSSys: its fetch is over (done or failed): it no longer counts
+ 	 * among the document's active fetches */
+ 	bool finished;
++	/** OSSys: it is to take the place of its box's picture when it is
++	 * ready (html_object_replace), the old one shown until then */
++	bool replacing;
+ };
+ 
+ 
+diff -ruN a/content/handlers/html/object.c b/content/handlers/html/object.c
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -199,6 +199,130 @@
+ 				c->base.available_height);
+ }
+ 
++static struct content_html_object *html_object_available(
++		struct content_html_object *list, nsurl *url);
++
++/* (OSSys) One record let go of, its fetch with it. */
++static void html_object_drop(html_content *c, struct content_html_object *o)
++{
++	for (struct content_html_object **op = &c->object_list; *op != NULL;
++			op = &(*op)->next)
++		if (*op == o) {
++			*op = o->next;
++			break;
++		}
++	if (!o->finished && o->box != NULL && c->base.active > 0)
++		c->base.active--;
++	if (o->content != NULL)
++		hlcache_handle_release(o->content);
++	if (c->num_objects > 0)
++		c->num_objects--;
++	free(o);
++}
++
++/* (OSSys) A replacement come: its box shows it, the box's other pictures
++ * are let go of, and the box is drawn again (or the page laid out again,
++ * where the box's size is the picture's and that changed). */
++static void html_object_swap(html_content *c, struct content_html_object *r)
++{
++	struct box *box = r->box;
++	hlcache_handle *old = box->object;
++	int ow = old != NULL ? content_get_width(old) : 0;
++	int oh = old != NULL ? content_get_height(old) : 0;
++	struct content_html_object *o, *next;
++	union content_msg_data data;
++	int x, y;
++
++	if (content_can_reformat(r->content))
++		content_reformat(r->content, false,
++				box->max_width != UNKNOWN_MAX_WIDTH ?
++						box->width : 0,
++				box->max_width != UNKNOWN_MAX_WIDTH ?
++						box->height : 0);
++	box->object = r->content;
++	for (o = c->object_list; o != NULL; o = next) {
++		next = o->next;
++		if (o != r && o->box == box && !o->background && !o->mask)
++			html_object_drop(c, o);
++	}
++	if (!html_object_box_in_layout(c, box) || !c->had_initial_layout ||
++			(c->base.status != CONTENT_STATUS_READY &&
++			c->base.status != CONTENT_STATUS_DONE))
++		return;
++	if (!(box->flags & REPLACE_DIM) &&
++			(content_get_width(r->content) != ow ||
++			content_get_height(r->content) != oh)) {
++		for (struct box *b = box; b != NULL; b = b->parent)
++			b->max_width = UNKNOWN_MAX_WIDTH;
++		content__reformat(&c->base, false, c->base.available_width,
++				c->base.available_height);
++		return;
++	}
++	if (!box_visible(box))
++		return;
++	box_coords(box, &x, &y);
++	data.redraw.x = x + box->padding[LEFT];
++	data.redraw.y = y + box->padding[TOP];
++	data.redraw.width = box->width;
++	data.redraw.height = box->height;
++	content_broadcast(&c->base, CONTENT_MSG_REDRAW, &data);
++}
++
++/* (OSSys) What a replacement's fetch tells: its box keeps the old picture
++ * until it is done. */
++static nserror html_object_replacing(html_content *c,
++		struct content_html_object *o, hlcache_handle *object,
++		const hlcache_event *event)
++{
++	struct box *box = o->box;
++
++	switch (event->type) {
++	case CONTENT_MSG_LOADING:
++		if (c->base.status != CONTENT_STATUS_LOADING && c->bw != NULL)
++			content_open(object, c->bw, &c->base,
++					box->object_params);
++		break;
++	case CONTENT_MSG_DONE:
++		o->replacing = false;
++		o->finished = true;
++		if (c->base.active > 0)
++			c->base.active--;
++		html_object_swap(c, o);
++		break;
++	case CONTENT_MSG_ERROR:
++		/* (the old picture stays) */
++		hlcache_handle_release(object);
++		o->content = NULL;
++		o->replacing = false;
++		o->finished = true;
++		if (c->base.active > 0)
++			c->base.active--;
++		break;
++	case CONTENT_MSG_GETTHREAD:
++		*(event->data.jsthread) = NULL;
++		break;
++	case CONTENT_MSG_GETDIMS:
++		*(event->data.getdims.viewport_width) =
++				content__get_width(&c->base);
++		*(event->data.getdims.viewport_height) =
++				content__get_height(&c->base);
++		break;
++	default:
++		break;
++	}
++	if ((event->type == CONTENT_MSG_DONE ||
++			event->type == CONTENT_MSG_ERROR) &&
++			c->base.status == CONTENT_STATUS_READY &&
++			c->base.active == 0) {
++		if (c->objects_dirty)
++			content__reformat(&c->base, false,
++					c->base.available_width,
++					c->base.available_height);
++		content_set_done(&c->base);
++	}
++	return NSERROR_OK;
++}
++
+ /**
+  * Callback for hlcache_handle_retrieve() for objects with a box.
+  */
+@@ -217,6 +341,10 @@
+ 	box = o->box;
+ 	flags0 = box != NULL ? box->flags : 0;
+ 
++	/* (OSSys) */
++	if (o->replacing && box != NULL)
++		return html_object_replacing(c, o, object, event);
++
+ 	/* (OSSys: an img element hears load or error once its object has
+ 	 * settled, whoever asks; image_load.c) */
+ 	if ((event->type == CONTENT_MSG_DONE || event->type == CONTENT_MSG_ERROR) &&
+@@ -1013,3 +1141,93 @@
+ 
+ 	return true;
+ }
++
++/* exported interface documented in html/object.h */
++bool html_object_replace(html_content *c, nsurl *url, struct box *box,
++		content_type permitted_types)
++{
++	struct content_html_object *o, *next, *r, *had;
++	hlcache_child_context child;
++	nserror error;
++
++	if (c->aborted || c->prov_building)
++		return true;
++	/* (a replacement on its way: kept if it is this, else let go of;
++	 * then the picture shown, if it is this) */
++	for (o = c->object_list; o != NULL; o = next) {
++		nsurl *u;
++		next = o->next;
++		if (o->box != box || o->background || o->mask ||
++				!o->replacing)
++			continue;
++		u = o->content != NULL ? hlcache_handle_get_url(o->content) :
++				NULL;
++		if (u != NULL && nsurl_compare(u, url, NSURL_COMPLETE))
++			return true;
++		html_object_drop(c, o);
++	}
++	if (box->object != NULL) {
++		nsurl *u = hlcache_handle_get_url(box->object);
++		if (u != NULL && nsurl_compare(u, url, NSURL_COMPLETE))
++			return true;
++	}
++
++	r = calloc(1, sizeof *r);
++	if (r == NULL)
++		return false;
++	r->parent = (struct content *) c;
++	r->box = box;
++	r->permitted_types = permitted_types;
++	r->replacing = true;
++
++	had = html_object_available(c->object_list, url);
++	if (had == NULL)
++		had = html_object_available(c->rebuild_old_objects, url);
++	if (had != NULL && hlcache_handle_share(had->content,
++			html_object_callback, r, &r->content) == NSERROR_OK) {
++		r->replacing = false;
++		r->finished = true;
++		r->next = c->object_list;
++		c->object_list = r;
++		c->num_objects++;
++		html_object_swap(c, r);
++		return true;
++	}
++
++	child.charset = c->encoding;
++	child.quirks = c->base.quirks;
++	error = hlcache_handle_retrieve(url, HLCACHE_RETRIEVE_SNIFF_TYPE,
++			content_get_url(&c->base), NULL, html_object_callback, r,
++			&child, permitted_types, &r->content);
++	if (error != NSERROR_OK) {
++		free(r);
++		return error != NSERROR_NOMEM;
++	}
++	r->next = c->object_list;
++	c->object_list = r;
++	c->num_objects++;
++	c->base.active++;
++	return true;
++}
++
++/* exported interface documented in html/object.h */
++hlcache_handle *html_object_of_node(html_content *c, dom_node *node)
++{
++	struct content_html_object *lists[2] = { c->object_list,
++			c->rebuild_old_objects };
++	for (int k = 0; k < 2; k++) {
++		for (struct content_html_object *o = lists[k]; o != NULL;
++				o = o->next) {
++			if (o->box == NULL || o->box->node != node ||
++					o->background || o->mask ||
++					o->replacing || !o->finished ||
++					o->content == NULL ||
++					o->content != o->box->object ||
++					content_get_status(o->content) !=
++					CONTENT_STATUS_DONE)
++				continue;
++			return o->content;
++		}
++	}
++	return NULL;
++}
+diff -ruN a/content/handlers/html/object.h b/content/handlers/html/object.h
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -66,6 +66,26 @@
+ void html_object_element(struct dom_node *node);
+ 
+ /**
++ * (OSSys) A box's picture to be replaced by what url gives (an inline SVG's,
++ * made again: html/svgstyle.c): nothing changes if it is that already (or
++ * will be); else the old one is shown until the new one is ready, and then
++ * only the box is drawn again (laid out again if its size depends on the
++ * picture's and that changed).
++ *
++ * 
++eturn false on memory exhaustion
++ */
++bool html_object_replace(struct html_content *c, struct nsurl *url,
++		struct box *box, content_type permitted_types);
++
++/**
++ * (OSSys) The picture an element's box had, in the tree shown or the one
++ * being replaced, if it is ready; or NULL.
++ */
++struct hlcache_handle *html_object_of_node(struct html_content *c,
++		struct dom_node *node);
++
++/**
+  * release memory of content objects associated with a HTML content
+  *
+  * The content objects contents should have been previously closed

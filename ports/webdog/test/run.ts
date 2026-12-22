@@ -426,6 +426,8 @@ const results: Results = {};
 const framesSeen: { a?: Map<number, number>; b?: Map<number, number> } = {};
 const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
+// (state.html: what stateInput saw of its inline SVG, hovered and after)
+let stateSvg = { hovered: -1, before: -1, left: -1, leftHovered: -1 };
 for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []]] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
@@ -440,9 +442,10 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "fonts.html" ? ["fonts.cjk-drawn", "fonts.emoji-colour"] // (fonts)
     : page === "calc.html" ? ["calc.painted"]
     : page === "rebuild.html" ? ["rebuild.drawn"]
-    : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-drawn"]
+    : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-drawn", "svg.css-class", "svg.css-var", "svg.css-current-color", "svg.css-over-attribute", "svg.css-style-attribute", "svg.css-stroke", "svg.css-fill-opacity", "svg.css-gradient", "svg.css-fill-rule", "svg.css-display-none", "svg.css-use-inherits", "svg.css-changed-drawn"]
     : page === "partial.html" ? ["partial.picture-drawn", "partial.shrunk-no-trail", "partial.moved-no-trail", "partial.hidden-gone", "partial.shown-drawn"]
     : page === "grid.html" ? ["grid.painted"]
+    : page === "state.html" ? ["state.svg-hover-drawn", "state.svg-unhover-drawn"]
     : page === "urlbar.html" ? ["urlbar.selected-drawn", "urlbar.selection-replaced"]
     : page === "webfonts.html" ? ["webfonts.block-hidden", "webfonts.block-shown"]
     : page === "transforms.html" ? ["transform.drawn-moved", "transform.drawn-scaled", "transform.drawn-rotated", "transform.drawn-rotated-shape", "transform.drawn-nested"]
@@ -462,7 +465,8 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     if (page === "anim.html") await motion(id, out);
     if (page === "state.html") await stateInput(id, out);
     if (page === "layers.html") await layersInput(id, out); // (layers)
-    while (performance.now() - t1 < 20_000) {
+    // (input.html's input takes most of 20 s itself)
+    while (performance.now() - t1 < (page === "input.html" ? 30_000 : 20_000)) {
       const got = resultsIn(out());
       // (webfonts.html: while its block font is coming, its red text is not drawn)
       // (frames.html: its frames of no address, seen as each stage of them is drawn)
@@ -660,6 +664,11 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       const seen = colours(id);
       const cells = [0x1fa055, 0xa0551f, 0x551fa0, 0xa01f55].map((c) => seen.get(c) ?? 0);
       results["grid.painted"] = { ok: cells.every((n) => Math.abs(n - 2400) <= 24), info: `${cells.join(", ")} pixels of the four cells` };
+    } else if (page === "state.html") {
+      // (stateInput: the icon of 20 by 20 in #ih drawn in its hover colour while the pointer was over it, and
+      // in its own once it had left)
+      results["state.svg-hover-drawn"] = { ok: stateSvg.hovered === 400 && stateSvg.before === 0, info: `${stateSvg.hovered} pixels hovered, ${stateSvg.before} not` };
+      results["state.svg-unhover-drawn"] = { ok: stateSvg.left === 400 && stateSvg.leftHovered === 0, info: `${stateSvg.left} pixels after, ${stateSvg.leftHovered} hovered` };
     } else if (page === "svg.html") {
       // (SVG pictures of 100 by 50, each its own colour: one fetched over http, then the same given as data:
       // URLs, percent-encoded, raw, with ";utf8" and in base64, in img elements and as CSS backgrounds.)
@@ -704,6 +713,27 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       results["svg.aspect-kept"] = near(0x70a030, 5000, 10);
       // (paint: the mask shows 10 by 10 of the green, under the blue; a clipping path that is not there clips nothing)
       results["svg.masked-drawn"] = { ok: at(0x30e0a0) === 0 && at(0x30a0e0) === 300, info: `${at(0x30e0a0)} and ${at(0x30a0e0)} pixels of what had a mask or a clipping path` };
+      // (Inline SVG styled from CSS, svg.html's #css-svg: squares of 20 by 20, each its own colour, from a class on
+      // the svg element, a custom property, currentColor, a rule over a presentation attribute, a style attribute
+      // over a rule, a stroke of 40 by 4, a fill at half over white, a gradient, a hole by fill-rule, a path not
+      // shown, a use element's fill inherited; and those changed after load, none left in its first colour.)
+      const sq = (c: number, n = 400) => ({ ok: Math.abs(at(c) - n) <= 4, info: `${at(c)} pixels of ${c.toString(16)}` });
+      results["svg.css-class"] = sq(0xc03070);
+      results["svg.css-var"] = sq(0x2070c0);
+      results["svg.css-current-color"] = sq(0x30b050);
+      results["svg.css-over-attribute"] = { ok: sq(0x806020).ok && at(0xff0000) === 0, info: `${at(0x806020)} pixels, ${at(0xff0000)} red` };
+      results["svg.css-style-attribute"] = sq(0x5050d0);
+      results["svg.css-stroke"] = sq(0xa0a020, 160);
+      results["svg.css-fill-opacity"] = { ok: Math.abs(around(127, 255, 127, 2) - 400) <= 4, info: `${around(127, 255, 127, 2)} pixels of the half-green fill` };
+      results["svg.css-gradient"] = sq(0x10a0a0);
+      results["svg.css-fill-rule"] = sq(0x906090, 300);
+      results["svg.css-display-none"] = { ok: at(0xe07070) === 0, info: `${at(0xe07070)} pixels` };
+      results["svg.css-use-inherits"] = sq(0x6030c0);
+      {
+        const now = [0xe06010, 0x20a050, 0x7040a0, 0xa07020, 0x3090d0, 0x50c0c0, 0xc0c040].map((c) => at(c));
+        const was = [0xff00ff, 0xff00fe, 0xff00fd, 0xff00fc, 0xff00fb, 0xff00fa].map((c) => at(c));
+        results["svg.css-changed-drawn"] = { ok: now.every((n) => Math.abs(n - 400) <= 4) && was.every((n) => n === 0), info: `${now.join(", ")} pixels of the new colours, ${was.join(", ")} of the old` };
+      }
       results["colour.alpha-fill"] = { ok: Math.abs(around(127, 127, 255) - 5000) <= 10, info: `${around(127, 127, 255)} pixels of the half-blue fill` };
       results["colour.alpha-faint"] = { ok: around(240, 240, 240) >= 4990 && around(240, 240, 240) <= 5040 && at(0) < 3000, info: `${around(240, 240, 240)} faint grey pixels, ${at(0)} black` };
       results["colour.alpha-border"] = { ok: around(127, 191, 127, 2) >= 2650 && around(127, 191, 127, 2) <= 2810, info: `${around(127, 191, 127, 2)} pixels of the half-green border` };
@@ -931,6 +961,9 @@ async function userInput(id: number, out: () => string): Promise<void> {
   // page prevents)
   await click(440, 232, 1, 700);
   await click(560, 232, 1, 700);
+  // (a form's button and a link whose target names the frame #tfr)
+  await click(660, 202, 1, 1000);
+  await click(650, 232, 1, 2500);
   await click(60, 265);
 }
 
@@ -1237,6 +1270,12 @@ async function stateInput(id: number, out: () => string): Promise<void> {
   await key("Escape", "Escape");
   await click(420, 210);
   await key("Tab", "Tab", 800);
+  // (an inline SVG's path recoloured by :hover on the box holding it, then back)
+  await act("pointer-move", at(530, 150), 700);
+  const hovered = colours(id);
+  await away();
+  const left = colours(id);
+  stateSvg = { hovered: hovered.get(0x20a080) ?? 0, before: hovered.get(0x6040a0) ?? 0, left: left.get(0x6040a0) ?? 0, leftHovered: left.get(0x20a080) ?? 0 };
 }
 
 /** (layers) layers.html: a click outside its modal dialog, three Tabs, then the backdrop and the dialog by pixels. */
