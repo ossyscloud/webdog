@@ -662,6 +662,9 @@ struct anim_an {
 	 * CSS's, owned; none of the element's style's) */
 	int script;
 	lwc_string *text;
+	/* (a script's: its playback rate, and how far through it was at
+	 * start, from which it moves at that rate; its iterationStart) */
+	double rate, base, istart;
 };
 
 /* An element with something running (or held by a fill). */
@@ -1264,13 +1267,51 @@ static void node_free(struct html_anim *a, struct anim_node *e)
 
 /* ---- the values of the moment ---------------------------------------- */
 
+/* How far through an animation is (ms, its delay included). */
+static double an_elapsed(const struct anim_an *an, double now)
+{
+	if (an->paused)
+		return an->paused_elapsed;
+	if (an->script)
+		return an->base + (now - an->start) * an->rate;
+	return now - an->start;
+}
+
+/* Whether an animation is moving through its keyframes (past its delay, in
+ * its direction of play). */
+static bool an_moving(const struct anim_an *an, double now)
+{
+	double el;
+	if (!an->script)
+		return an->start + an->delay <= now;
+	el = an_elapsed(an, now);
+	return an->rate > 0 ? el >= an->delay : an->rate < 0 && el > an->delay;
+}
+
+/* When an animation that is not yet moving will next do something (it
+ * starts, or a reversed one comes back to its start and finishes), or -1. */
+static double an_wakes(const struct anim_an *an, double now)
+{
+	double el;
+	if (!an->script)
+		return an->start + an->delay;
+	el = an_elapsed(an, now);
+	if (an->rate > 0 && el < an->delay)
+		return now + (an->delay - el) / an->rate;
+	if (an->rate < 0 && el > 0)
+		return now + el / -an->rate;
+	return -1;
+}
+
 /* An animation's progress through its keyframes at a time; false if it
  * has no effect then. Its events are noted. */
 static bool an_progress(html_content *c, struct anim_node *e,
 		struct anim_an *an, double now, double *p, bool *active)
 {
-	double elapsed = an->paused ? an->paused_elapsed : now - an->start;
+	double elapsed = an_elapsed(an, now);
 	double local = elapsed - an->delay;
+	/* (a script's played backwards: it finishes at its start) */
+	bool backwards = an->script && an->rate < 0;
 	double total = an->duration <= 0 ? 0 : an->duration * an->iterations;
 	double overall, iter, frac;
 	bool reverse;
@@ -1281,9 +1322,13 @@ static bool an_progress(html_content *c, struct anim_node *e,
 	if (local < 0) {
 		if (!an->paused)
 			*active = true;
+		if (backwards && elapsed <= 0 && !an->ended) {
+			an->ended = true;
+			event_add(c, e->node, "ossys-finish", name, nlen, 0);
+		}
 		if (an->fill != 2 && an->fill != 3)
 			return false;
-		overall = 0;
+		overall = an->istart;
 	} else if (an->duration <= 0 || local >= total) {
 		if (!an->started) {
 			an->started = true;
@@ -1291,7 +1336,7 @@ static bool an_progress(html_content *c, struct anim_node *e,
 				event_add(c, e->node, "animationstart", name,
 						nlen, 0);
 		}
-		if (!an->ended) {
+		if (!an->ended && !backwards) {
 			an->ended = true;
 			/* (a script's: its Animation finishes) */
 			event_add(c, e->node, an->script ? "ossys-finish" :
@@ -1300,7 +1345,8 @@ static bool an_progress(html_content *c, struct anim_node *e,
 		}
 		if (an->fill != 1 && an->fill != 3)
 			return false;
-		overall = isfinite(an->iterations) ? an->iterations : 0;
+		overall = (isfinite(an->iterations) ? an->iterations : 0) +
+				an->istart;
 	} else {
 		if (!an->paused)
 			*active = true;
@@ -1310,7 +1356,7 @@ static bool an_progress(html_content *c, struct anim_node *e,
 				event_add(c, e->node, "animationstart", name,
 						nlen, 0);
 		}
-		overall = local / an->duration;
+		overall = local / an->duration + an->istart;
 		if (floor(overall) > an->iteration) {
 			an->iteration = floor(overall);
 			if (!an->script)
@@ -1497,7 +1543,7 @@ static double next_start(struct anim_node *e, double now)
 		if (t->start > now && (next < 0 || t->start - now < next))
 			next = t->start - now;
 	for (struct anim_an *an = e->an; an != NULL; an = an->next) {
-		double at = an->start + an->delay;
+		double at = an_wakes(an, now);
 		if (!an->paused && an->ntracks > 0 && at > now &&
 				(next < 0 || at - now < next))
 			next = at - now;
@@ -1531,7 +1577,7 @@ static void anim_run(html_content *c, bool laid_out)
 					moving = true;
 			for (struct anim_an *an = e->an; an != NULL; an = an->next)
 				if (!an->paused && !an->ended && an->ntracks > 0 &&
-						an->start + an->delay <= now)
+						an_moving(an, now))
 					moving = true;
 			if (moving) {
 				any = true;
@@ -2125,7 +2171,7 @@ void html_anim_script_cancel(html_content *c, dom_node *node, int id)
 bool html_anim_script_play(html_content *c, dom_node *node, int id,
 		const char *keyframes, const char *easing, double duration,
 		double delay, double iterations, int direction, int fill,
-		double current)
+		double current, double rate, double istart)
 {
 	struct html_anim *a = c->anim;
 	struct box *b = box_for_node(node);
@@ -2171,7 +2217,10 @@ bool html_anim_script_play(html_content *c, dom_node *node, int id,
 	an->iterations = iterations < 0 ? INFINITY : iterations;
 	an->direction = direction;
 	an->fill = fill;
-	an->start = now - current;
+	an->start = now;
+	an->base = current;
+	an->rate = isfinite(rate) ? rate : 1;
+	an->istart = isfinite(istart) && istart > 0 ? istart : 0;
 	/* (linear unless it says otherwise; read as
 	 * animation-timing-function is) */
 	easing_parse("l;", &an->e);
@@ -2207,13 +2256,14 @@ bool html_anim_script_pause(html_content *c, dom_node *node, int id,
 	if (an == NULL)
 		return false;
 	if (pause && !an->paused) {
+		an->paused_elapsed = an_elapsed(an, now);
 		an->paused = true;
-		an->paused_elapsed = now - an->start;
 	} else if (!pause && an->paused) {
 		an->paused = false;
-		an->start = now - an->paused_elapsed;
+		an->base = an->paused_elapsed;
+		an->start = now;
 	}
-	*current = an->paused ? an->paused_elapsed : now - an->start;
+	*current = an_elapsed(an, now);
 	script_now(c);
 	return true;
 }

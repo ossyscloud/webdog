@@ -145,11 +145,13 @@ void html_restyle_state(struct html_content *c, struct dom_node *node,
 		bool siblings, bool has);
 
 /**
- * OSSys: how many parts were built again, and how many restyled in place,
- * since the document was made (for the tests).
+ * OSSys: how many parts were built again, how many restyled in place, how
+ * many wholes a change of state asked for, and how many elements had their
+ * styles composed again in place (not selected), since the document was
+ * made (for the tests).
  */
 void html_restyle_counts(struct html_content *c, unsigned *rebuilt,
-		unsigned *painted, unsigned *whole);
+		unsigned *painted, unsigned *whole, unsigned *composed);
 
 /** The document is going. */
 void html_restyle_destroy(struct html_content *c);

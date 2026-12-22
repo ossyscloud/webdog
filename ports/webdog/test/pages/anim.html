@@ -70,6 +70,7 @@ body { margin: 0; background: #ffffff; }
 <div id="spin"></div>
 <div id="kfm"></div>
 <div id="wa" style="width: 20px; height: 10px"></div><div id="wp" style="width: 20px; height: 10px"></div><div id="wf" style="width: 20px; height: 10px"></div>
+<div id="wr" style="width: 20px; height: 10px; opacity: 0.5"></div><div id="wq" style="width: 20px; height: 10px"></div><div id="wc" style="width: 20px; height: 10px"></div><div id="wi" style="width: 20px; height: 10px"></div>
 <script>
 function $(id) { return document.getElementById(id); }
 function cs(id, p) { return getComputedStyle($(id))[p]; }
@@ -91,6 +92,32 @@ window.addEventListener("load", function () {
     a.cancel();
     T("anim.animate-finished", function () { var g = document.getAnimations(); return (fdone && heard === 1 && f.playState === "finished" && num("wf", "opacity") === 0.25 && a.playState === "idle" && num("wa", "opacity") === 1 && g.indexOf(p) >= 0 && g.indexOf(a) < 0) || [fdone, heard, f.playState, cs("wf", "opacity"), a.playState, cs("wa", "opacity"), g.length].join(); });
   }, 1500);
+});
+// (Element.animate's playback rate, reverse(), iterationStart and commitStyles)
+window.addEventListener("load", function () {
+  var x = $("wr").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 2000, fill: "both" }), xs = [];
+  x.playbackRate = 4;
+  var y = $("wq").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1000, fill: "both" });
+  y.pause(); y.currentTime = 500; y.updatePlaybackRate(-1); var yp = [y.playState, y.currentTime].join(); y.play();
+  var w = $("wi").animate([{ opacity: 0 }, { opacity: 1 }], { duration: 1000, iterationStart: 0.5, fill: "both" });
+  w.pause(); w.currentTime = 0;
+  var z = $("wc").animate([{ opacity: 0.25 }, { opacity: 0.75 }], { duration: 200, fill: "forwards" }), zs = "";
+  z.finished.then(function () { z.commitStyles(); z.cancel(); setTimeout(function () { zs = [$("wc").style.opacity, cs("wc", "opacity"), z.playState, $("wc").getAnimations().length].join(); }, 50); });
+  var bad = ""; try { x.playbackRate = Infinity; } catch (e) { bad = e.name; }
+  setTimeout(function () {
+    var w0 = num("wi", "opacity"); w.currentTime = 600; var w1 = num("wi", "opacity");
+    T("anim.iteration-start", function () { return (Math.abs(w0 - 0.5) < 0.02 && Math.abs(w1 - 0.1) < 0.02 && w.effect.getTiming().iterationStart === 0.5) || w0 + " " + w1; });
+    xs.push(x.playState, x.currentTime, num("wr", "opacity"));
+    T("anim.playback-rate", function () { return (xs.join() === "finished,2000,1" && x.playbackRate === 4 && bad === "TypeError" && yp === "paused,500" && y.playState === "finished" && y.currentTime === 0 && num("wq", "opacity") === 0) || [xs.join(), bad, yp, y.playState, y.currentTime, cs("wq", "opacity")].join(" "); });
+    x.reverse();
+    setTimeout(function () {
+      var r = [x.playState, x.playbackRate, x.currentTime, num("wr", "opacity")];
+      setTimeout(function () {
+        T("anim.reverse", function () { return (r[0] === "running" && r[1] === -4 && r[2] > 300 && r[2] < 1700 && r[3] > 0.15 && r[3] < 0.85 && x.playState === "finished" && x.currentTime === 0 && num("wr", "opacity") === 0) || r.join() + " then " + [x.playState, x.currentTime, cs("wr", "opacity")].join(); });
+        T("anim.commit-styles", function () { return zs === "0.75,0.75,idle,0" || zs; });
+      }, 600);
+    }, 250);
+  }, 900);
 });
 window.addEventListener("load", function () {
   /* the page has been laid out: the changes that start transitions */

@@ -1,0 +1,449 @@
+diff -ruN a/content/handlers/css/select.c b/content/handlers/css/select.c
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -348,23 +348,24 @@
+ 	nscss_generation++;
+ }
+ 
++static css_select_results *nscss_compose(nscss_select_ctx *ctx,
++		dom_node *n, const css_unit_ctx *unit_len_ctx,
++		const css_stylesheet *inline_style, css_select_results *styles,
++		const css_unit_ctx *own_ctx, struct html_cq_use *own_use);
++
+ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 		const css_media *media,
+ 		const css_unit_ctx *unit_len_ctx,
+ 		const css_stylesheet *inline_style)
+ {
+-	css_computed_style *composed;
+ 	css_select_results *styles;
+-	int pseudo_element;
+ 	css_error error;
+ 	/* (OSSys) with the sizes of its query containers, where the sheets
+ 	 * use container units (html/cq.c) */
+-	css_unit_ctx cq_space, cq_pseudo_space;
+-	struct html_cq_use cq_use, cq_pseudo_use = { NULL, NULL, 0 };
++	css_unit_ctx cq_space;
++	struct html_cq_use cq_use;
+ 	const css_unit_ctx *own_ctx = html_cq_unit_ctx(n, NULL, ctx->ctx,
+ 			inline_style, unit_len_ctx, &cq_space, &cq_use);
+-	const css_unit_ctx *pseudo_ctx = own_ctx;
+-	bool pseudos = false;
+ 
+ 	/* Select style for node (what libcss kept of :has()'s answers, if
+ 	 * nothing changed since: OSSys) */
+@@ -376,6 +377,43 @@
+ 		/* Failed selecting partial style -- bail out */
+ 		return NULL;
+ 	}
++	return nscss_compose(ctx, n, unit_len_ctx, inline_style, styles,
++			own_ctx, &cq_use);
++}
++
++/* exported interface documented in css/select.h */
++css_select_results *nscss_compose_again(nscss_select_ctx *ctx, dom_node *n,
++		const css_unit_ctx *unit_len_ctx)
++{
++	css_select_results *styles = css_select_kept_partial(n,
++			&selection_handler, ctx);
++	css_unit_ctx cq_space;
++	struct html_cq_use cq_use;
++	const css_unit_ctx *own_ctx;
++
++	if (styles == NULL)
++		return NULL;
++	own_ctx = html_cq_unit_ctx(n, NULL, ctx->ctx, NULL, unit_len_ctx,
++			&cq_space, &cq_use);
++	return nscss_compose(ctx, n, unit_len_ctx, NULL, styles, own_ctx,
++			&cq_use);
++}
++
++/* (OSSys) A node's partial styles, selected, composed with its parent's
++ * (ctx->parent_style) and its pseudo-elements' with its own: what
++ * nscss_get_style does after selecting, for nscss_compose_again too. */
++static css_select_results *nscss_compose(nscss_select_ctx *ctx,
++		dom_node *n, const css_unit_ctx *unit_len_ctx,
++		const css_stylesheet *inline_style, css_select_results *styles,
++		const css_unit_ctx *own_ctx, struct html_cq_use *own_use)
++{
++	css_computed_style *composed;
++	int pseudo_element;
++	css_error error;
++	css_unit_ctx cq_pseudo_space;
++	struct html_cq_use cq_pseudo_use = { NULL, NULL, 0 };
++	const css_unit_ctx *pseudo_ctx = own_ctx;
++	bool pseudos = false;
+ 
+ 	/* If there's a parent style, compose with partial to obtain
+ 	 * complete computed style for element */
+@@ -443,7 +481,7 @@
+ 
+ 	/* (OSSys) the containers whose units it used: a change of their
+ 	 * sizes styles it again (html/cq.c) */
+-	html_cq_used(n, &cq_use);
++	html_cq_used(n, own_use);
+ 	html_cq_used(n, &cq_pseudo_use);
+ 
+ 	return styles;
+diff -ruN a/content/handlers/css/select.h b/content/handlers/css/select.h
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -54,6 +54,17 @@
+ 		const css_unit_ctx *unit_len_ctx,
+ 		const css_stylesheet *inline_style);
+ 
++/**
++ * (OSSys) A node's styles composed again with ctx->parent_style from the
++ * partial styles libcss kept of its last selection, as nscss_get_style
++ * composes them, without selecting it: for a change that cannot alter which
++ * rules apply to it, only what it inherits (html/restyle.c). Its container
++ * units are those of its style sheets (an inline style's are not known
++ * here). NULL if libcss kept nothing of it.
++ */
++css_select_results *nscss_compose_again(nscss_select_ctx *ctx,
++		dom_node *n, const css_unit_ctx *unit_len_ctx);
++
+ css_computed_style *nscss_get_blank_style(nscss_select_ctx *ctx,
+ 		const css_unit_ctx *unit_len_ctx,
+ 		const css_computed_style *parent);
+diff -ruN a/content/handlers/html/box.h b/content/handlers/html/box.h
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -487,6 +487,13 @@
+ 	float img_density;
+ 
+ 	/**
++	 * (OSSys) The density of the candidate of the background-image's
++	 * image-set() chosen (img_choose.c): the picture is drawn at its
++	 * size divided by it. 0 for 1.
++	 */
++	float bg_density;
++
++	/**
+ 	 * (OSSys) The size the width and height attributes of an img give
+ 	 * (both set with HINT_DIM): until the picture arrives the box has
+ 	 * their ratio, as browsers' aspect-ratio: auto w / h. img_fit says
+@@ -525,4 +532,8 @@
+ #define BOX_IMG_SIZE(box, v) ((box)->img_density > 0 ? \
+ 		(int) ((v) / (box)->img_density + 0.5f) : (v))
+ 
++/** (OSSys) And of a background's picture, by its image-set()'s density. */
++#define BOX_BG_SIZE(box, v) ((box)->bg_density > 0 ? \
++		(int) ((v) / (box)->bg_density + 0.5f) : (v))
++
+ #endif
+diff -ruN a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -52,6 +52,7 @@
+ #include "html/shadow.h"
+ #include "html/relayout.h"
+ #include "html/keep.h"
++#include "html/img_choose.h"
+ 
+ /**
+  * Context for box tree construction
+@@ -885,14 +886,21 @@
+ 			CSS_BACKGROUND_IMAGE_IMAGE && bgimage_uri != NULL &&
+ 			!html_gradient_is(bgimage_uri) &&
+ 			nsoption_bool(background_images) == true) {
+-		nsurl *url;
++		nsurl *url = NULL;
+ 		nserror error;
+ 
+ 		/* TODO: we get a url out of libcss as a lwc string, but
+ 		 *       earlier we already had it as a nsurl after we
+ 		 *       nsurl_joined it.  Can this be improved?
+ 		 *       For now, just making another nsurl. */
+-		error = nsurl_create(lwc_string_data(bgimage_uri), &url);
++		if (ossys_image_set_is(bgimage_uri)) {
++			/* (OSSys) the candidate an image-set() chooses */
++			url = ossys_image_set_url(ctx->content, bgimage_uri,
++					&box->bg_density);
++			error = url != NULL ? NSERROR_OK : NSERROR_BAD_URL;
++		} else
++			error = nsurl_create(lwc_string_data(bgimage_uri),
++					&url);
+ 		if (error == NSERROR_OK) {
+ 			/* Fetch image if we got a valid URL */
+ 			if (html_fetch_object(ctx->content,
+diff -ruN a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -161,6 +161,7 @@
+ 	box->background = NULL;
+ 	box->mask = NULL;
+ 	box->img_density = 0;
++	box->bg_density = 0;
+ 	box->img_hw = box->img_hh = 0;
+ 	box->img_fit = 0;
+ 	box->object = NULL;
+diff -ruN a/content/handlers/html/box_textarea.c b/content/handlers/html/box_textarea.c
+--- a/content/handlers/html/box_textarea.c
++++ b/content/handlers/html/box_textarea.c
+@@ -65,7 +65,8 @@
+ 	case NS_KEY_CR:
+ 		/* (OSSys: the field's change is done with) */
+ 		html_input_form_changed(html, gadget, false);
+-		if (form) {
++		/* (OSSys: and its constraints and submit event, webinput.c) */
++		if (form && html_input_submit(html, form, NULL)) {
+ 			res = form_submit(content_get_url(c),
+ 					  html->bw,
+ 					  form,
+diff -ruN a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1464,6 +1464,11 @@
+ 	 */
+ 	switch (mas.result.action) {
+ 	case ACTION_SUBMIT:
++		/* (OSSys) the form's constraints checked, and its submit
++		 * event, first (webinput.c) */
++		if (!html_input_submit(html, mas.gadget.control->form,
++				mas.gadget.control))
++			break;
+ 		res = form_submit(content_get_url(c),
+ 				  browser_window_find_target(bw,
+ 							     mas.gadget.target,
+diff -ruN a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -5740,8 +5740,10 @@
+ static int fixed_vw, fixed_vh;
+ 
+ /* (OSSys) Whether a box is the containing block of the absolute and fixed
+- * boxes in it for its transform or filter, positioned or not. */
+-static bool holds_positioned(const struct box *b)
++ * boxes in it for its transform or filter, positioned or not, or for a
++ * will-change naming one (html_layer_will_change); with absolute, of the
++ * absolute ones (as will-change: position makes it). */
++static bool holds_positioned_as(const struct box *b, bool absolute)
+ {
+ 	lwc_string *t = NULL;
+ 	if (b->style == NULL)
+@@ -5751,17 +5753,25 @@
+ 		return true;
+ 	t = NULL;
+ 	css_computed_filter(b->style, &t);
+-	return t != NULL;
++	if (t != NULL)
++		return true;
++	return (html_layer_will_change(b->style) & (HTML_WILL_HOLD |
++			(absolute ? HTML_WILL_HOLD_ABSOLUTE : 0))) != 0;
++}
++
++static bool holds_positioned(const struct box *b)
++{
++	return holds_positioned_as(b, true);
+ }
+ 
+ /* (OSSys) Whether a position: fixed box's containing block is the viewport:
+- * no ancestor holds it (holds_positioned). */
++ * no ancestor holds it (holds_positioned_as). */
+ static bool fixed_to_viewport(const struct box *b)
+ {
+ 	if (fixed_vw <= 0 || fixed_vh <= 0)
+ 		return false;
+ 	for (b = b->parent; b != NULL; b = b->parent)
+-		if (holds_positioned(b))
++		if (holds_positioned_as(b, false))
+ 			return false;
+ 	return true;
+ }
+diff -ruN a/content/handlers/html/object.c b/content/handlers/html/object.c
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -345,7 +345,8 @@
+ 				css_computed_background_position(box->style,
+ 						&hpos, &hunit, &vpos, &vunit);
+ 
+-				w = content_get_width(box->background);
++				w = BOX_BG_SIZE(box,
++					content_get_width(box->background));
+ 				if (hunit == CSS_UNIT_PCT) {
+ 					l = (width - w) * hpos / INTTOFIX(100);
+ 				} else {
+@@ -355,7 +356,8 @@
+ 							hpos, hunit));
+ 				}
+ 
+-				h = content_get_height(box->background);
++				h = BOX_BG_SIZE(box,
++					content_get_height(box->background));
+ 				if (vunit == CSS_UNIT_PCT) {
+ 					t = (height - h) * vpos / INTTOFIX(100);
+ 				} else {
+diff -ruN a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -684,8 +684,8 @@
+ 		css_computed_background_position(background->style,
+ 				&hpos, &hunit, &vpos, &vunit);
+ 		if (hunit == CSS_UNIT_PCT) {
+-			x += (width -
+-				content_get_width(background->background)) *
++			x += (width - BOX_BG_SIZE(background,
++				content_get_width(background->background))) *
+ 				scale * FIXTOFLT(hpos) / 100.;
+ 		} else {
+ 			x += (int) (FIXTOFLT(css_unit_len2device_px(
+@@ -694,8 +694,8 @@
+ 		}
+ 
+ 		if (vunit == CSS_UNIT_PCT) {
+-			y += (height -
+-				content_get_height(background->background)) *
++			y += (height - BOX_BG_SIZE(background,
++				content_get_height(background->background))) *
+ 				scale * FIXTOFLT(vpos) / 100.;
+ 		} else {
+ 			y += (int) (FIXTOFLT(css_unit_len2device_px(
+@@ -808,8 +808,10 @@
+ 
+ 		/* and plot the image */
+ 		if (plot_content) {
+-			width = content_get_width(background->background);
+-			height = content_get_height(background->background);
++			width = BOX_BG_SIZE(background,
++				content_get_width(background->background));
++			height = BOX_BG_SIZE(background,
++				content_get_height(background->background));
+ 
+ 			/* ensure clip area only as large as required */
+ 			if (!repeat_x) {
+@@ -928,8 +930,8 @@
+ 		css_computed_background_position(box->style,
+ 				&hpos, &hunit, &vpos, &vunit);
+ 		if (hunit == CSS_UNIT_PCT) {
+-			x += (b.x1 - b.x0 -
+-					content_get_width(box->background) *
++			x += (b.x1 - b.x0 - BOX_BG_SIZE(box,
++					content_get_width(box->background)) *
+ 					scale) * FIXTOFLT(hpos) / 100.;
+ 
+ 			if (!repeat_x && ((hpos < 2 && !first) ||
+@@ -943,8 +945,8 @@
+ 		}
+ 
+ 		if (vunit == CSS_UNIT_PCT) {
+-			y += (b.y1 - b.y0 -
+-					content_get_height(box->background) *
++			y += (b.y1 - b.y0 - BOX_BG_SIZE(box,
++					content_get_height(box->background)) *
+ 					scale) * FIXTOFLT(vpos) / 100.;
+ 		} else {
+ 			y += (int) (FIXTOFLT(css_unit_len2device_px(
+@@ -969,8 +971,10 @@
+ 	}
+ 	/* and plot the image */
+ 	if (plot_content) {
+-		int width = content_get_width(box->background);
+-		int height = content_get_height(box->background);
++		int width = BOX_BG_SIZE(box,
++				content_get_width(box->background));
++		int height = BOX_BG_SIZE(box,
++				content_get_height(box->background));
+ 
+ 		if (!repeat_x) {
+ 			if (r.x0 < x)
+diff -ruN a/desktop/browser_private.h b/desktop/browser_private.h
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -166,6 +166,11 @@
+ 
+ 	/** Fragment identifier for current_content. */
+ 	lwc_string *frag_id;
++	/** (OSSys) Where scrolling to the fragment last put the window, while
++	 * frag_placed: it is scrolled to the fragment again as the content is
++	 * laid out again only while it is still there. */
++	bool frag_placed;
++	int frag_x, frag_y;
+ 
+ 	/**
+ 	 * Current drag status.
+diff -ruN a/desktop/browser_window.c b/desktop/browser_window.c
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -689,6 +689,32 @@
+  * \param bw browser window
+  * \return true if the scroll was sucessful
+  */
++/* (OSSys) Where the window is scrolled to now. */
++static void browser_window_scroll_now(struct browser_window *bw, int *x, int *y)
++{
++	*x = *y = 0;
++	if (bw->window != NULL) {
++		if (!guit->window->get_scroll(bw->window, x, y))
++			*x = *y = 0;
++		return;
++	}
++	if (bw->scroll_x != NULL)
++		*x = scrollbar_get_offset(bw->scroll_x);
++	if (bw->scroll_y != NULL)
++		*y = scrollbar_get_offset(bw->scroll_y);
++}
++
++/* (OSSys) Whether the window is still where loading put it (the top, or
++ * the fragment): the user or a script has not scrolled it since. */
++static bool browser_window_scroll_unmoved(struct browser_window *bw)
++{
++	int x, y;
++	browser_window_scroll_now(bw, &x, &y);
++	if (bw->frag_placed)
++		return x == bw->frag_x && y == bw->frag_y;
++	return x == 0 && y == 0;
++}
++
+ static bool frag_scroll(struct browser_window *bw)
+ {
+ 	struct rect rect;
+@@ -696,6 +722,13 @@
+ 	if (bw->frag_id == NULL) {
+ 		return false;
+ 	}
++	/* (OSSys: not once the window has been scrolled elsewhere; upstream's
++	 * todo, "don't do this if the user has scrolled". An image that
++	 * arrived lays the page out again, which scrolled the window back to
++	 * the fragment.) */
++	if (bw->frag_placed && !browser_window_scroll_unmoved(bw)) {
++		return true;
++	}
+ 
+ 	if (!html_get_id_offset(bw->current_content,
+ 				bw->frag_id,
+@@ -707,6 +740,8 @@
+ 	rect.x1 = rect.x0;
+ 	rect.y1 = rect.y0;
+ 	if (browser_window_set_scroll(bw, &rect) == NSERROR_OK) {
++		bw->frag_placed = true;
++		browser_window_scroll_now(bw, &bw->frag_x, &bw->frag_y);
+ 		if (bw->current_content != NULL &&
+ 		    bw->history != NULL &&
+ 		    bw->history->current != NULL) {
+@@ -736,6 +771,10 @@
+ 	if (bw->current_content == NULL) {
+ 		return;
+ 	}
++	/* (OSSys: new content is placed anew) */
++	if (scroll_to_top) {
++		bw->frag_placed = false;
++	}
+ 
+ 	switch (bw->browser_window_type) {
+ 
+@@ -935,7 +974,13 @@
+ 	browser_window_stop_throbber(bw);
+ 	browser_window_update_favicon(bw->current_content, bw, NULL);
+ 
+-	if (browser_window_history_get_scroll(bw, &sx, &sy) == NSERROR_OK) {
++	/* (OSSys: the place the history kept, only if there is one and the
++	 * window is still where loading put it. Upstream set it whatever had
++	 * happened since, so the last image to arrive on a new page took the
++	 * window back to the top after a script had scrolled it.) */
++	if (browser_window_history_get_scroll(bw, &sx, &sy) == NSERROR_OK &&
++			(sx != 0 || sy != 0) &&
++			browser_window_scroll_unmoved(bw)) {
+ 		scrollx = (int)((float)content_get_width(bw->current_content) * sx);
+ 		scrolly = (int)((float)content_get_height(bw->current_content) * sy);
+ 		rect.x0 = rect.x1 = scrollx;

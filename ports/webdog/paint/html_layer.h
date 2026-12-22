@@ -23,8 +23,9 @@
  *
  * A stacking context is made by the root, a positioned box with a z-index,
  * position: fixed or sticky, opacity below 1, a transform, a filter, a
- * mask, a clip-path, a flex or grid item with a z-index, and an element of
- * the top layer. Its members are the positioned boxes and the boxes making
+ * mask, a clip-path, isolation: isolate, a will-change naming a property
+ * that would make one (html_layer_will_change), a flex or grid item with a
+ * z-index, and an element of the top layer. Its members are the positioned boxes and the boxes making
  * contexts of their own under it, at any depth, but not under a context
  * of their own (a positioned box with z-index auto paints what is in flow
  * in it, its own members being its context's): they are painted in
@@ -84,6 +85,23 @@ void html_layer_changed(struct html_content *html);
  * order (else what has it is to be built and laid out again).
  */
 bool html_layer_same(const css_computed_style *a, const css_computed_style *b);
+
+/**
+ * What a style's will-change asks for, as a browser takes it: what a
+ * value other than the initial of a property it names would make of the
+ * box. HTML_WILL_CONTEXT: a stacking context (opacity, transform and its
+ * parts, perspective, filter, backdrop-filter, clip-path, mask, isolation,
+ * mix-blend-mode, position, contain); HTML_WILL_CONTEXT_Z: one if the box
+ * is positioned or a flex item (z-index); HTML_WILL_HOLD: the containing
+ * block of the absolutely positioned and fixed boxes in it (transform and
+ * its parts, perspective, filter, backdrop-filter, contain);
+ * HTML_WILL_HOLD_ABSOLUTE: of the absolutely positioned ones (position).
+ */
+#define HTML_WILL_CONTEXT 1
+#define HTML_WILL_CONTEXT_Z 2
+#define HTML_WILL_HOLD 4
+#define HTML_WILL_HOLD_ABSOLUTE 8
+unsigned html_layer_will_change(const css_computed_style *s);
 
 /**
  * Paints what a box holds (redraw.c's html_redraw_box_children): its

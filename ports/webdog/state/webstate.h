@@ -122,6 +122,14 @@ bool html_state_flag(struct dom_node *n, unsigned which);
 #define HTML_STATE_MODAL 2
 #define HTML_STATE_INDETERMINATE 4
 #define HTML_STATE_CUSTOM_ERROR 8
+#define HTML_STATE_USER_EDIT 16	/* its value last changed by the user's typing */
+
+/**
+ * A text control's value was changed: by the user's typing (user) or by a
+ * script, which tooLong and tooShort go by (only a value the user typed
+ * can fail them). Kept only for a control with maxlength or minlength.
+ */
+void html_state_value_edited(struct html_content *c, struct dom_node *n, bool user);
 
 /** A form control's custom validity message set (or cleared) by a script. */
 void html_state_set_custom_error(struct html_content *c, struct dom_node *n, bool on);
@@ -139,6 +147,9 @@ unsigned html_state_validity(struct dom_node *n);
 #define HTML_VALID_UNDER 8	/* under its min */
 #define HTML_VALID_OVER 16	/* over its max */
 #define HTML_VALID_CUSTOM 32	/* setCustomValidity */
+#define HTML_VALID_LONG 64	/* longer than its maxlength, as the user typed it */
+#define HTML_VALID_SHORT 128	/* shorter than its minlength, as the user typed it */
+#define HTML_VALID_STEP 512	/* not on its step */
 #define HTML_VALID_BARRED 0x100
 
 /**

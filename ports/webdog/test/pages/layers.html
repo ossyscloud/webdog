@@ -16,6 +16,16 @@ body { margin: 0; font: 14px sans-serif; }
 #n1 { left: 20px; top: 20px; width: 100px; height: 60px; z-index: -1; background: #c04040; }
 #p2 { left: 200px; top: 130px; width: 100px; height: 60px; z-index: 0; background: #80c080; }
 #n2 { left: 20px; top: 20px; width: 100px; height: 60px; z-index: -1; background: #c04040; }
+/* isolation: isolate and will-change naming opacity make contexts too; will-change: transform holds a fixed box,
+   and will-change: position an absolute one */
+#p3 { left: 400px; top: 130px; width: 100px; height: 60px; isolation: isolate; background: #80c080; }
+#p4 { left: 560px; top: 130px; width: 100px; height: 60px; will-change: opacity; background: #80c080; }
+#n3, #n4 { left: 20px; top: 20px; width: 100px; height: 60px; z-index: -1; background: #c04040; }
+#wc { left: 10px; top: 500px; width: 100px; height: 40px; will-change: transform; }
+#wcf { position: fixed; left: 5px; top: 5px; width: 10px; height: 10px; }
+#wpw { left: 200px; top: 500px; padding: 10px; width: 100px; }
+#wp { margin-left: 20px; height: 20px; will-change: position; }
+#wpa { left: 0; top: 0; width: 10px; height: 10px; }
 /* overflow: hidden clips an absolute box only on its containing block's chain */
 #wrap { left: 10px; top: 250px; width: 200px; height: 120px; }
 #clipper { width: 100px; height: 30px; overflow: hidden; background: #dddddd; }
@@ -36,6 +46,10 @@ body { margin: 0; font: 14px sans-serif; }
 <div class="a" id="ctxC"></div>
 <div class="a" id="p1"><div class="a" id="n1"></div></div>
 <div class="a" id="p2"><div class="a" id="n2"></div></div>
+<div class="a" id="p3"><div class="a" id="n3"></div></div>
+<div class="a" id="p4"><div class="a" id="n4"></div></div>
+<div class="a" id="wc"><div id="wcf"></div></div>
+<div class="a" id="wpw"><div id="wp"><div class="a" id="wpa"></div></div></div>
 <div class="a" id="wrap"><div id="clipper"><div class="a" id="escape"></div></div></div>
 <div class="a" id="wrap2"><div id="clipper2"><div class="a" id="esc2"></div></div></div>
 <div id="high"><button id="under">under</button></div>
@@ -53,6 +67,18 @@ window.addEventListener("load", function () { setTimeout(function () {
   T("layers.nested-auto", function () { return is(285, 70, "deepB"); });
   T("layers.negative-behind", function () { return is(60, 170, "p1"); });
   T("layers.negative-in-context", function () { return is(260, 170, "n2"); });
+  T("layers.isolation", function () {
+    return (is(460, 170, "n3") === true && getComputedStyle($("p3")).isolation === "isolate" &&
+      getComputedStyle($("p1")).isolation === "auto" && CSS.supports("isolation", "isolate") &&
+      !CSS.supports("isolation", "none")) || [at(460, 170), getComputedStyle($("p3")).isolation].join();
+  });
+  T("layers.will-change", function () {
+    var f = $("wcf").getBoundingClientRect(), a = $("wpa").getBoundingClientRect();
+    var v = [at(620, 170), f.left, f.top, a.left, getComputedStyle($("p4")).willChange, getComputedStyle($("wc")).willChange,
+      getComputedStyle($("p1")).willChange, CSS.supports("will-change", "transform, opacity"),
+      CSS.supports("will-change", "auto, opacity"), CSS.supports("will-change", "all")].join();
+    return v === "n4,15,505,230,opacity,transform,auto,true,false,false" || v;
+  });
   T("layers.escape-overflow", function () { return is(50, 330, "escape"); });
   T("layers.clipped-by-containing", function () { return is(290, 330, "wrap2"); });
   var clicks = [];

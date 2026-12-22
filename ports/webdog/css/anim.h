@@ -83,7 +83,9 @@ bool html_anim_in_place(struct html_content *c);
  * ("0% { ... } 100% { ... }"), its easing as animation-timing-function's,
  * its duration and delay in ms, its iterations (negative: infinite),
  * direction and fill (as animation-direction's and animation-fill-mode's,
- * from 0), and how far through it already is (ms). It runs with the CSS
+ * from 0), how far through it already is (ms), its playback rate (any
+ * finite number: negative plays it backwards, finishing at its start; 0
+ * holds it) and its iterationStart. It runs with the CSS
  * animations; its end is told as "ossys-finish" (and its element's boxes
  * going as "ossys-cancel"), named by its number. False if the element has
  * no box.
@@ -91,7 +93,8 @@ bool html_anim_in_place(struct html_content *c);
 bool html_anim_script_play(struct html_content *c, struct dom_node *node,
 		int id, const char *keyframes, const char *easing,
 		double duration, double delay, double iterations,
-		int direction, int fill, double current);
+		int direction, int fill, double current, double rate,
+		double istart);
 
 /** (OSSys) A script's animation stops, its effect gone. */
 void html_anim_script_cancel(struct html_content *c, struct dom_node *node,

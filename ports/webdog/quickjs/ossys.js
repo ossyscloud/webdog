@@ -197,6 +197,9 @@ function upgradeNative(e) {
 		if (e.type === "input") {
 			C = G.InputEvent;
 			own("data", d.data); own("inputType", d.inputType || ""); own("isComposing", false);
+		} else if (e.type === "submit") {
+			C = G.SubmitEvent;
+			own("submitter", d.related);
 		}
 	} else if (d.kind === 4) {
 		C = G.FocusEvent;
@@ -272,7 +275,12 @@ def(N, "animEvent", function (type, el, name, elapsed) {
 	if (type === "ossys-finish" || type === "ossys-cancel") {
 		const a = scriptAnims.get(Number(name));
 		if (!a || a._state !== "running") return;
-		if (type === "ossys-finish") a._finish(); else a.cancel();
+		if (type === "ossys-finish") {
+			/* (one told by a record since replaced, as the animation turned back or was moved: not its end) */
+			const r = a._rate, t = a._base + (performance.now() - a._started) * r;
+			if ((r > 0 ? (a._end - t) / r : r < 0 ? t / -r : Infinity) > 30) return;
+			a._finish();
+		} else a.cancel();
 		return;
 	}
 	if (!el) return;
@@ -349,10 +357,11 @@ def(G, "AbortSignal", AbortSignal);
 Object.defineProperty(Target, Symbol.hasInstance, { value: (o) => o !== null && typeof o === "object" && (Target.prototype.isPrototypeOf(o) || EventTargetP.isPrototypeOf(o) || o === G) });
 def(G, "EventTarget", Target);
 
-/* ---- Element.animate (the Web Animations API, a minimal one): html/anim.c runs it as it runs CSS animations,
- * from keyframes written as a @keyframes rule's. What it animates is what CSS animations do there (colours,
- * lengths, opacity, transform, visibility). Its timeline is the document's; playbackRate stays 1; composite
- * and iterationStart are not read; getAnimations() lists the script's animations alone. ---- */
+/* ---- Element.animate (the Web Animations API): html/anim.c runs it as it runs CSS animations, from
+ * keyframes written as a @keyframes rule's, at the animation's playback rate (any finite number; negative
+ * plays it backwards, to finish at its start) from its iterationStart. What it animates is what CSS
+ * animations do there (colours, lengths, opacity, transform, visibility). Its timeline is the document's;
+ * composite is not read (every effect replaces); getAnimations() lists the script's animations alone. ---- */
 const scriptAnims = new Map(); /* number -> Animation */
 let animCount = 0;
 /* (property names as CSS's: kebab, with the style attribute's) */
@@ -394,41 +403,66 @@ function keyframesText(frames) {
 		return (off[i] * 100) + "% { " + decls.join("; ") + " }";
 	}).join(" ");
 }
-const playStates = { idle: 1, running: 1, paused: 1, finished: 1 };
+/* (the properties keyframes name, as CSS's) */
+function keyframeProps(frames) {
+	const names = new Set();
+	const add = (f) => { for (const k of Object.keys(Object(f))) if (k !== "offset" && k !== "easing" && k !== "composite") names.add(kebab(k)); };
+	if (frames == null) return [];
+	if (!Array.isArray(frames) && typeof frames[Symbol.iterator] !== "function") add(frames); else for (const f of frames) add(f);
+	return [...names];
+}
+function checkTiming(t) {
+	if (!(t.duration >= 0) || Number.isNaN(t.duration)) throw new TypeError("The duration must be a number of milliseconds, 0 or more");
+	if (!(t.iterations >= 0)) throw new TypeError("The iteration count must be 0 or more");
+	if (!(t.iterationStart >= 0) || !Number.isFinite(t.iterationStart)) throw new TypeError("iterationStart must be a finite number, 0 or more");
+	if (!Number.isFinite(t.delay) || !Number.isFinite(t.endDelay)) throw new TypeError("The delays must be finite numbers");
+}
 class KeyframeEffect {
 	constructor(target, frames, options) {
 		const o = typeof options === "number" ? { duration: options } : Object(options || {});
 		this.target = target;
 		this._text = keyframesText(frames);
 		this._frames = frames;
+		this._props = keyframeProps(frames);
+		this._anim = null;
 		this._timing = {
 			duration: o.duration === "auto" || o.duration == null ? 0 : Number(o.duration),
 			delay: Number(o.delay || 0), endDelay: Number(o.endDelay || 0),
 			iterations: o.iterations == null ? 1 : Number(o.iterations),
+			iterationStart: Number(o.iterationStart || 0),
 			direction: o.direction || "normal", fill: o.fill || "auto", easing: o.easing || "linear",
 		};
-		if (!(this._timing.duration >= 0) || !(this._timing.iterations >= 0)) throw new TypeError("Bad timing");
+		checkTiming(this._timing);
 	}
-	getTiming() { return Object.assign({}, this._timing, { iterationStart: 0 }); }
+	getTiming() { return Object.assign({}, this._timing); }
 	getComputedTiming() {
 		const t = this._timing, active = t.duration * t.iterations;
 		return Object.assign(this.getTiming(), { activeDuration: active, endTime: Math.max(0, t.delay + active + t.endDelay) });
 	}
-	updateTiming(o) { Object.assign(this._timing, o || {}); }
+	updateTiming(o) {
+		const t = Object.assign({}, this._timing);
+		for (const k of Object.keys(Object(o || {}))) if (k in t) t[k] = typeof t[k] === "number" ? Number(o[k]) : String(o[k]);
+		checkTiming(t);
+		this._timing = t;
+		/* (a running animation takes its new timing from where it is) */
+		const a = this._anim;
+		if (a && a._state !== "idle") { const ct = a.currentTime; if (a._state === "paused") { a._run(ct); N.anim("pause", this.target, a._n); } else if (a._state === "running") a._run(ct); }
+	}
 	getKeyframes() { return Array.isArray(this._frames) ? this._frames.map((f) => Object.assign({}, f)) : []; }
 }
 class Animation extends Target {
 	constructor(effect, timeline) {
 		super();
 		this.effect = effect || null;
+		if (this.effect) this.effect._anim = this;
 		this.timeline = timeline === undefined ? G.document.timeline : timeline;
 		this.id = "";
-		this.playbackRate = 1;
 		this.onfinish = null; this.oncancel = null; this.onremove = null;
 		Object.defineProperty(this, "_n", { value: ++animCount });
+		this._rate = 1;
 		this._state = "idle";
 		this._held = null; /* (the current time while paused or finished or idle) */
-		this._started = 0;
+		this._base = 0; this._started = 0; /* (while running: the current time at _started, a timeline time) */
 		this._newFinished();
 		this.ready = Promise.resolve(this);
 	}
@@ -441,60 +475,115 @@ class Animation extends Target {
 	get playState() { return this._state; }
 	get pending() { return false; }
 	get replaceState() { return "active"; }
-	get startTime() { return this._state === "running" ? this._started : null; }
-	set startTime(v) { if (v != null) { this.currentTime = performance.now() - Number(v); } }
+	get playbackRate() { return this._rate; }
+	set playbackRate(r) { this._setRate(r); }
+	updatePlaybackRate(r) { this._setRate(r); }
+	get startTime() { return this._state === "running" && this._rate !== 0 ? this._started - this._base / this._rate : null; }
+	set startTime(v) {
+		if (v == null) return;
+		const t = (performance.now() - Number(v)) * this._rate;
+		if (this._state === "finished") this._newFinished();
+		this._state = "running";
+		this._run(t);
+	}
 	get currentTime() {
-		if (this._state === "running") return performance.now() - this._started;
-		return this._held;
+		if (this._state !== "running") return this._held;
+		const t = this._base + (performance.now() - this._started) * this._rate;
+		/* (until html/anim.c says it finished, no further than its end) */
+		return this._rate > 0 ? Math.min(t, this._end) : this._rate < 0 ? Math.max(t, 0) : t;
 	}
 	set currentTime(v) {
-		if (v == null) return;
+		if (v == null) { if (this._state !== "idle") throw new TypeError("The current time cannot be made unresolved"); return; }
 		const t = Number(v);
+		if (!Number.isFinite(t)) throw new TypeError("The current time must be a finite number");
 		if (this._state === "running") this._run(t);
-		else { this._held = t; if (this._state === "idle") this._state = "paused"; this._run(t); N.anim("pause", this.effect && this.effect.target, this._n); }
+		else if (this._state === "finished" && this._inRange(t)) { this._newFinished(); this._state = "running"; this._run(t); }
+		else if (this._state === "finished") { this._held = t; if (this._holds()) this._run(t); }
+		else { this._held = t; this._state = "paused"; this._run(t); N.anim("pause", this.effect && this.effect.target, this._n); }
 	}
 	get _end() { const t = this.effect ? this.effect._timing : null; return t ? Math.max(0, t.delay + t.duration * t.iterations + t.endDelay) : 0; }
+	/* (whether a time is short of where it would finish, in its direction of play) */
+	_inRange(t) { return this._rate > 0 ? t < this._end : this._rate < 0 ? t > 0 : false; }
 	_fill() {
 		const f = this.effect._timing.fill;
 		return f === "forwards" ? 1 : f === "backwards" ? 2 : f === "both" ? 3 : 0;
 	}
+	/* (whether its effect stays once finished: its fill at the end it finishes at) */
+	_holds() { return this.effect ? (this._fill() & (this._rate < 0 ? 2 : 1)) !== 0 : false; }
 	_run(from) {
 		const e = this.effect;
 		if (!e || !e.target) return;
 		const t = e._timing, dirs = ["normal", "reverse", "alternate", "alternate-reverse"];
 		scriptAnims.set(this._n, this);
-		this._started = performance.now() - from;
+		this._base = from; this._started = performance.now();
 		if (!N.anim("play", e.target, this._n, e._text, t.easing, t.duration, t.delay, Number.isFinite(t.iterations) ? t.iterations : -1,
-			Math.max(0, dirs.indexOf(t.direction)), this._fill(), from)) {
+			Math.max(0, dirs.indexOf(t.direction)), this._fill(), from, this._rate, t.iterationStart)) {
 			/* (no box: nothing to see; it runs to its end in time all the same) */
-			const left = this._end - from;
-			setTimeout(() => { if (this._state === "running" && this._n) this._finish(); }, Math.max(0, left));
+			const r = this._rate, left = r > 0 ? (this._end - from) / r : r < 0 ? from / -r : Infinity;
+			if (Number.isFinite(left)) { const n = this._started; setTimeout(() => { if (this._state === "running" && this._started === n) this._finish(); }, Math.max(0, left)); }
 		}
+	}
+	_setRate(r) {
+		r = Number(r);
+		if (!Number.isFinite(r)) throw new TypeError("The playback rate must be a finite number");
+		if (r === this._rate) return;
+		const ct = this.currentTime, st = this._state;
+		this._rate = r;
+		if (st === "running") this._run(ct);
+		/* (a finished one now headed back into its time runs again; a paused one is shown where it was) */
+		else if (st === "finished" && ct != null && this._inRange(ct)) { this._newFinished(); this._state = "running"; this._run(ct); }
+		else if (st === "paused") { this._run(ct); N.anim("pause", this.effect && this.effect.target, this._n); }
 	}
 	play() {
 		if (this._state === "running") return;
+		const r = this._rate, end = this._end;
 		let from = this._held;
-		if (this._state === "paused" && from != null) {
-			const t = N.anim("resume", this.effect && this.effect.target, this._n);
-			this._state = "running";
-			if (t < 0) this._run(from); else this._started = performance.now() - t;
-			return;
-		}
-		if (this._state === "finished" || from == null || from >= this._end) from = 0;
+		/* (from its start, or played backwards its end, when it is outside its time) */
+		if (r > 0 && (from == null || from < 0 || from >= end)) from = 0;
+		else if (r < 0 && (from == null || from <= 0 || from > end)) {
+			if (!Number.isFinite(end)) throw new DOMException("An animation that never ends cannot be played backwards from its end", "InvalidStateError");
+			from = end;
+		} else if (from == null) from = 0;
 		if (this._state === "finished") this._newFinished();
 		this._state = "running";
 		this._run(from);
 	}
 	pause() {
 		if (this._state === "paused") return;
-		if (this._state === "idle" || this._state === "finished") { this._held = this._state === "finished" ? this._end : 0; if (this._state === "finished") this._newFinished(); this._state = "paused"; this._run(this._held); }
-		const t = N.anim("pause", this.effect && this.effect.target, this._n);
-		this._held = t >= 0 ? t : this.currentTime;
+		const target = this.effect && this.effect.target;
+		if (this._state !== "running") {
+			let h = this._state === "finished" ? this._held : null;
+			if (h == null) {
+				if (this._rate < 0 && !Number.isFinite(this._end)) throw new DOMException("An animation that never ends cannot be paused at its end", "InvalidStateError");
+				h = this._rate < 0 ? this._end : 0;
+			}
+			if (this._state === "finished") this._newFinished();
+			this._state = "paused"; this._held = h;
+			this._run(h); N.anim("pause", target, this._n);
+			return;
+		}
+		const now = this.currentTime, t = N.anim("pause", target, this._n);
+		this._held = typeof t === "number" && t >= 0 ? t : now;
 		this._state = "paused";
 	}
+	reverse() {
+		const r = this._rate, st = this._state;
+		if (r === 0) { this.play(); return; }
+		const ct = this.currentTime;
+		this._rate = -r;
+		if (st === "running") {
+			/* (on from where it is, the other way) */
+			this._run(ct);
+			return;
+		}
+		try { this.play(); } catch (x) { this._rate = r; throw x; }
+	}
 	finish() {
-		if (!Number.isFinite(this._end)) throw new DOMException("Cannot finish an infinite animation", "InvalidStateError");
-		if (this._fill() & 1) this._run(this._end);
+		const r = this._rate;
+		if (r === 0) throw new DOMException("An animation with a playback rate of 0 cannot be finished", "InvalidStateError");
+		if (r > 0 && !Number.isFinite(this._end)) throw new DOMException("Cannot finish an infinite animation", "InvalidStateError");
+		if (this._state === "finished") return;
+		if (this._holds()) this._run(r > 0 ? this._end : 0);
 		this._finish();
 	}
 	cancel() {
@@ -507,19 +596,26 @@ class Animation extends Target {
 		this._newFinished();
 		this.dispatchEvent(new Event("cancel"));
 	}
-	reverse() { throw new DOMException("reverse() is not supported", "NotSupportedError"); }
-	updatePlaybackRate(r) { if (Number(r) !== 1) throw new DOMException("playbackRate other than 1 is not supported", "NotSupportedError"); }
 	persist() { }
-	commitStyles() { }
+	/* (the values it gives its element now, written into the element's style attribute) */
+	commitStyles() {
+		const e = this.effect, el = e && e.target;
+		if (!el) return;
+		if (!el.style || el.nodeType !== ELEMENT) throw new DOMException("The target has no style attribute", "NoModificationAllowedError");
+		if (!el.isConnected) throw new DOMException("The target is not rendered", "InvalidStateError");
+		const cs = G.getComputedStyle(el), vals = e._props.map((p) => [p, cs.getPropertyValue(p)]);
+		for (const [p, v] of vals) if (v !== "") el.style.setProperty(p, v);
+	}
 	_finish() {
 		if (this._state === "finished") return;
-		/* (with no fill forwards, its effect goes now) */
-		if (!(this._fill() & 1) && this.effect && this.effect.target) { N.anim("cancel", this.effect.target, this._n); scriptAnims.delete(this._n); }
+		/* (with no fill at the end it finished at, its effect goes now) */
+		if (!this._holds() && this.effect && this.effect.target) { N.anim("cancel", this.effect.target, this._n); scriptAnims.delete(this._n); }
+		const back = this._rate < 0;
 		this._state = "finished";
-		this._held = this._end;
+		this._held = back ? 0 : this._end;
 		this._done(this);
 		const ev = new Event("finish");
-		try { Object.defineProperty(ev, "currentTime", { value: this._end }); Object.defineProperty(ev, "timelineTime", { value: performance.now() }); } catch (x) { }
+		try { Object.defineProperty(ev, "currentTime", { value: this._held }); Object.defineProperty(ev, "timelineTime", { value: performance.now() }); } catch (x) { }
 		/* (onfinish too: Target dispatches to on... handlers) */
 		queueMicrotask(() => this.dispatchEvent(ev));
 	}
@@ -3365,19 +3461,18 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 	/* (Constraint validation: what a control fails is html/webstate.c's, as :valid and :invalid have
 	 * it; a script's message, setCustomValidity's, kept here and told there.) */
 	const customs = new WeakMap();
-	const flags = { valueMissing: 1, typeMismatch: 2, patternMismatch: 4, rangeUnderflow: 8, rangeOverflow: 16, customError: 32 };
+	const flags = { valueMissing: 1, typeMismatch: 2, patternMismatch: 4, rangeUnderflow: 8, rangeOverflow: 16, customError: 32, tooLong: 64, tooShort: 128,
+		stepMismatch: 512 };
 	const vbits = (e) => { const v = S("validity", e); return typeof v === "number" ? v : 0x100; };
 	class ValidityState {
 		constructor(key, e) { if (key !== flags) throw new TypeError("Illegal constructor"); Object.defineProperty(this, "_e", { value: e }); }
 		get valid() { const v = vbits(this._e); return v === 0 || v === 0x100; }
 		get badInput() { return false; }
-		get stepMismatch() { return false; }
-		get tooLong() { return false; }
-		get tooShort() { return false; }
 	}
 	for (const k of Object.keys(flags)) Object.defineProperty(ValidityState.prototype, k, { get() { const v = vbits(this._e); return v !== 0x100 && (v & flags[k]) !== 0; }, configurable: true, enumerable: true });
 	def(G, "ValidityState", ValidityState);
-	const messages = [[32, null], [1, "Please fill in this field."], [2, "Please enter a valid value."], [4, "Please match the requested format."], [8, "Value must be greater than or equal to the minimum."], [16, "Value must be less than or equal to the maximum."]];
+	const messages = [[32, null], [1, "Please fill in this field."], [2, "Please enter a valid value."], [4, "Please match the requested format."], [8, "Value must be greater than or equal to the minimum."], [16, "Value must be less than or equal to the maximum."],
+		[64, "Please shorten this text."], [128, "Please lengthen this text."], [512, "Please enter a valid value."]];
 	const states = new WeakMap();
 	for (const P of [InputP, protoOf("HTMLSelectElement"), protoOf("HTMLTextAreaElement"), protoOf("HTMLButtonElement"), protoOf("HTMLFieldSetElement"), protoOf("HTMLOutputElement")]) {
 		if (!P) continue;

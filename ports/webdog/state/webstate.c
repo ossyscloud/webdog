@@ -29,6 +29,7 @@
 #include <strings.h>
 #include <ctype.h>
 #include <regex.h>
+#include <math.h>
 
 #include <dom/dom.h>
 #include <libcss/libcss.h>
@@ -941,6 +942,158 @@ static bool barred(dom_node *n, dom_html_element_type tag, const char *type)
 	return false;
 }
 
+/* A value's length as scripts count it: in UTF-16 code units. */
+static long utf16_length(const char *s)
+{
+	long n = 0;
+	for (const unsigned char *p = (const unsigned char *) s; *p; p++)
+		if ((*p & 0xc0) != 0x80)
+			n += *p >= 0xf0 ? 2 : 1;
+	return n;
+}
+
+/* A non-negative integer attribute (maxlength, minlength); -1 if there is
+ * none or it is not one. */
+static long length_attr(dom_node *n, const char *name)
+{
+	char a[32], *end;
+	long v;
+	if (!attr(n, name, a, sizeof a) || a[0] == 0)
+		return -1;
+	v = strtol(a, &end, 10);
+	while (*end == ' ' || *end == '\t' || *end == '\n')
+		end++;
+	return *end == 0 && v >= 0 && isdigit((unsigned char) a[0]) ? v : -1;
+}
+
+/* Days from 1970-01-01 to a date of the proleptic Gregorian calendar. */
+static long days_from_civil(long y, unsigned m, unsigned d)
+{
+	y -= m <= 2;
+	long era = (y >= 0 ? y : y - 399) / 400;
+	unsigned yoe = (unsigned) (y - era * 400);
+	unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + (long) doe - 719468;
+}
+
+/* A value of a date or time input as a number in the unit its step counts
+ * against (milliseconds; months for month), as HTML parses each; false if
+ * it is not one. */
+static bool time_value(const char *type, const char *s, double *out)
+{
+	int y = 0, mo = 0, d = 0, h = 0, mi = 0, n = 0;
+	double sec = 0;
+	if (strcmp(type, "month") == 0) {
+		if (sscanf(s, "%d-%2d%n", &y, &mo, &n) != 2 || s[n] != 0 ||
+				mo < 1 || mo > 12)
+			return false;
+		*out = (y - 1970) * 12.0 + (mo - 1);
+		return true;
+	}
+	if (strcmp(type, "week") == 0) {
+		int w = 0;
+		if (sscanf(s, "%d-W%2d%n", &y, &w, &n) != 2 || s[n] != 0 ||
+				w < 1 || w > 53)
+			return false;
+		/* (week 1 is the one with 4 January in it, from its Monday) */
+		long jan4 = days_from_civil(y, 1, 4);
+		long monday = jan4 - ((jan4 + 3) % 7 + 7) % 7;
+		*out = (monday + (w - 1) * 7.0) * 86400000.0;
+		return true;
+	}
+	if (strcmp(type, "date") == 0) {
+		if (sscanf(s, "%d-%2d-%2d%n", &y, &mo, &d, &n) != 3 || s[n] != 0 ||
+				mo < 1 || mo > 12 || d < 1 || d > 31)
+			return false;
+		*out = days_from_civil(y, mo, d) * 86400000.0;
+		return true;
+	}
+	if (strcmp(type, "datetime-local") == 0) {
+		if (sscanf(s, "%d-%2d-%2d%n", &y, &mo, &d, &n) != 3 ||
+				(s[n] != 'T' && s[n] != ' ') ||
+				mo < 1 || mo > 12 || d < 1 || d > 31)
+			return false;
+		s += n + 1;
+	} else if (strcmp(type, "time") != 0)
+		return false;
+	n = 0;
+	if (sscanf(s, "%2d:%2d%n", &h, &mi, &n) != 2 || h > 23 || mi > 59)
+		return false;
+	s += n;
+	if (*s == ':') {
+		char *end;
+		sec = strtod(s + 1, &end);
+		if (end == s + 1 || *end != 0 || sec < 0 || sec >= 60)
+			return false;
+	} else if (*s != 0)
+		return false;
+	*out = ((h * 60.0 + mi) * 60.0 + sec) * 1000.0;
+	if (strcmp(type, "datetime-local") == 0)
+		*out += days_from_civil(y, mo, d) * 86400000.0;
+	return true;
+}
+
+/* Whether an input's value is off its step (stepMismatch): number, date,
+ * month, week, time and datetime-local (range's value is always put on its
+ * step by the browser, so never). */
+static bool off_step(dom_node *n, const char *type, const char *value)
+{
+	char a[64];
+	double step, scale, v, base = 0, k;
+	bool number = strcmp(type, "number") == 0;
+	if (number)
+		step = 1, scale = 1;
+	else if (strcmp(type, "date") == 0)
+		step = 1, scale = 86400000.0;
+	else if (strcmp(type, "month") == 0)
+		step = 1, scale = 1;
+	else if (strcmp(type, "week") == 0)
+		step = 1, scale = 604800000.0;
+	else if (strcmp(type, "time") == 0 || strcmp(type, "datetime-local") == 0)
+		step = 60, scale = 1000.0;
+	else
+		return false;
+	if (attr(n, "step", a, sizeof a) && a[0]) {
+		char *end;
+		double s;
+		if (strcasecmp(a, "any") == 0)
+			return false;
+		s = strtod(a, &end);
+		if (*end == 0 && s > 0)
+			step = s;
+	}
+	step *= scale;
+	if (number) {
+		char *end;
+		v = strtod(value, &end);
+		if (*end != 0)
+			return false;
+	} else if (!time_value(type, value, &v))
+		return false;
+	/* (the step base: min, else the value attribute, else 0; a week's
+	 * 0 is 1970-W01's Monday) */
+	if (strcmp(type, "week") == 0)
+		base = -259200000.0;
+	if (attr(n, "min", a, sizeof a) && a[0]) {
+		char *end;
+		double m;
+		if (number ? (m = strtod(a, &end), *end == 0) : time_value(type, a, &m))
+			base = m;
+		else if (attr(n, "value", a, sizeof a) && a[0] &&
+				(number ? (m = strtod(a, &end), *end == 0) :
+				 time_value(type, a, &m)))
+			base = m;
+	} else if (attr(n, "value", a, sizeof a) && a[0]) {
+		char *end;
+		double m;
+		if (number ? (m = strtod(a, &end), *end == 0) : time_value(type, a, &m))
+			base = m;
+	}
+	k = (v - base) / step;
+	return fabs(k - floor(k + 0.5)) > 1e-9 * (fabs(k) > 1 ? fabs(k) : 1);
+}
+
 /* What a control (input, select, textarea, button) fails. */
 static unsigned control_validity(dom_node *n, dom_html_element_type tag)
 {
@@ -989,8 +1142,23 @@ static unsigned control_validity(dom_node *n, dom_html_element_type tag)
 			bad |= HTML_VALID_MISSING;
 		return bad;
 	}
+	/* (maxlength and minlength: only a value the user typed fails them) */
+	if ((tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA || strcmp(type, "text") == 0 ||
+			strcmp(type, "search") == 0 || strcmp(type, "tel") == 0 ||
+			strcmp(type, "url") == 0 || strcmp(type, "email") == 0 ||
+			strcmp(type, "password") == 0) &&
+			html_state_flag(n, HTML_STATE_USER_EDIT)) {
+		long len = utf16_length(value), max = length_attr(n, "maxlength"),
+			min = length_attr(n, "minlength");
+		if (max >= 0 && len > max)
+			bad |= HTML_VALID_LONG;
+		if (min >= 0 && len < min)
+			bad |= HTML_VALID_SHORT;
+	}
 	if (tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA)
 		return bad;
+	if (off_step(n, type, value))
+		bad |= HTML_VALID_STEP;
 	if (strcmp(type, "email") == 0) {
 		bool multiple = has_attr(n, "multiple");
 		const char *s = value;
@@ -1538,6 +1706,19 @@ void html_state_set_indeterminate(html_content *c, dom_node *n, bool on)
 	if (d != NULL && n != NULL)
 		set_flag(d, n, HTML_STATE_INDETERMINATE, on,
 				CSS_STATE_INDETERMINATE);
+}
+
+void html_state_value_edited(html_content *c, dom_node *n, bool user)
+{
+	struct doc *d;
+	if (n == NULL || (user && length_attr(n, "maxlength") < 0 &&
+			length_attr(n, "minlength") < 0))
+		return;
+	d = doc_of(c, user);
+	if (d == NULL)
+		return;
+	set_flag(d, n, HTML_STATE_USER_EDIT, user, CSS_STATE_VALID);
+	validity_up(d, n);
 }
 
 void html_state_set_custom_error(html_content *c, dom_node *n, bool on)

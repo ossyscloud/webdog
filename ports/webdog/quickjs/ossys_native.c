@@ -2983,6 +2983,24 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 		css_computed_container_name(s, &names);
 		put(ctx, "container-name", names != NULL ? lwc_string_data(names) : "none");
 	}
+	PUT_ENUM("isolation", css_computed_isolation(s), "", "auto", "isolate");	/* (OSSys) */
+	{
+		/* (kept with single spaces; a browser gives the list with commas) */
+		lwc_string *names = NULL;
+		char buf[600];
+		size_t n = 0;
+		css_computed_will_change(s, &names);
+		if (names != NULL) {
+			const char *d = lwc_string_data(names);
+			for (size_t i = 0; i < lwc_string_length(names) && n + 3 < sizeof buf; i++) {
+				if (d[i] == ' ')
+					buf[n++] = ',';
+				buf[n++] = d[i];
+			}
+		}
+		buf[n] = 0;
+		put(ctx, "will-change", n > 0 ? buf : "auto");
+	}
 	{
 		css_fixed r = 0;
 		char buf[32];
@@ -3059,6 +3077,31 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 		if (gv != NULL) {
 			put(ctx, "background-image", gv);
 			free(gv);
+		} else if (boxed && url != NULL && lwc_string_length(url) > 10 &&
+				strncmp(lwc_string_data(url), "image-set(", 10) == 0) {
+			/* (OSSys) libcss's "image-set(<density> <type> <url>\n...)", as browsers give it */
+			const char *q = lwc_string_data(url) + 10, *end = lwc_string_data(url) + lwc_string_length(url) - 1;
+			size_t cap = lwc_string_length(url) * 2 + 64, n = 0;
+			char *v = malloc(cap);
+			if (v != NULL) {
+				n += snprintf(v + n, cap - n, "image-set(");
+				while (q < end) {
+					const char *nl = memchr(q, '\n', end - q), *s1, *s2;
+					if (nl == NULL) nl = end;
+					s1 = memchr(q, ' ', nl - q);
+					s2 = s1 != NULL ? memchr(s1 + 1, ' ', nl - s1 - 1) : NULL;
+					if (s2 != NULL) {
+						n += snprintf(v + n, cap - n, "%surl(\"%.*s\") %.*sx", n > 10 ? ", " : "",
+							(int) (nl - s2 - 1), s2 + 1, (int) (s1 - q), q);
+						if (!(s2 - s1 == 2 && s1[1] == '*'))
+							n += snprintf(v + n, cap - n, " type(\"%.*s\")", (int) (s2 - s1 - 1), s1 + 1);
+					}
+					q = nl + 1;
+				}
+				snprintf(v + n, cap - n, ")");
+				put(ctx, "background-image", v);
+				free(v);
+			}
 		} else if (boxed && url != NULL) {
 			size_t l = lwc_string_length(url) + 8;
 			char *v = malloc(l);
@@ -3538,7 +3581,7 @@ static duk_ret_t n_frame_loaded(duk_context *ctx)
 
 /* ---- (OSSys) a script's animations: html/anim.c ----------------------------- */
 
-/* anim("play", el, id, keyframes, easing, duration, delay, iterations, direction, fill, current) -> whether it
+/* anim("play", el, id, keyframes, easing, duration, delay, iterations, direction, fill, current, rate, istart) -> whether it
  * runs; anim("cancel", el, id); anim("pause"|"resume", el, id) -> how far through it is (ms), or -1. */
 static duk_ret_t n_anim(duk_context *ctx)
 {
@@ -3553,7 +3596,8 @@ static duk_ret_t n_anim(duk_context *ctx)
 		laid_out(p);
 		duk_push_boolean(ctx, html_anim_script_play(c, n, id, duk_safe_to_string(ctx, 3), duk_safe_to_string(ctx, 4),
 				duk_get_number(ctx, 5), duk_get_number(ctx, 6), duk_get_number(ctx, 7), duk_to_int(ctx, 8),
-				duk_to_int(ctx, 9), duk_get_number(ctx, 10)));
+				duk_to_int(ctx, 9), duk_get_number(ctx, 10), duk_is_number(ctx, 11) ? duk_get_number(ctx, 11) : 1,
+				duk_is_number(ctx, 12) ? duk_get_number(ctx, 12) : 0));
 	} else if (strcmp(what, "cancel") == 0) {
 		html_anim_script_cancel(c, n, id);
 		duk_push_boolean(ctx, true);
@@ -3678,12 +3722,13 @@ static duk_ret_t n_state(duk_context *ctx)
 		return 1;
 	}
 	if (strcmp(what, "counts") == 0) {
-		unsigned r = 0, pa = 0, w = 0;
-		html_restyle_counts(c, &r, &pa, &w);
+		unsigned r = 0, pa = 0, w = 0, co = 0;
+		html_restyle_counts(c, &r, &pa, &w, &co);
 		duk_push_array(ctx);
 		duk_push_uint(ctx, r); duk_put_prop_index(ctx, -2, 0);
 		duk_push_uint(ctx, pa); duk_put_prop_index(ctx, -2, 1);
 		duk_push_uint(ctx, w); duk_put_prop_index(ctx, -2, 2);
+		duk_push_uint(ctx, co); duk_put_prop_index(ctx, -2, 3);
 		return 1;
 	}
 	if (n == NULL) return 0;
@@ -3709,7 +3754,10 @@ static duk_ret_t n_state(duk_context *ctx)
 	} else if (strcmp(what, "indeterminate") == 0) {
 		html_state_set_indeterminate(c, n, duk_to_boolean(ctx, 2));
 	} else if (strcmp(what, "changed") == 0) {
-		html_state_changed(c, n, (uint32_t)duk_to_uint(ctx, 2));
+		uint32_t bits = (uint32_t)duk_to_uint(ctx, 2);
+		/* (a value a script set is not the user's: tooLong and tooShort) */
+		if (bits & 0x100) html_state_value_edited(c, n, false);
+		html_state_changed(c, n, bits);
 	} else if (strcmp(what, "clicked") == 0) {
 		html_state_clicked(c, n);
 	} else if (strcmp(what, "close") == 0) {

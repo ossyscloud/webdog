@@ -154,7 +154,9 @@ static void flush(void *pw)
 		struct queued *q = queue;
 		queue = q->next;
 		if (queue == NULL) queue_end = &queue;
-		fire(q->target, &q->d, q->bubbles, false);
+		/* (a control that failed its constraints, given focus after the mouse action or key press: html_input_submit) */
+		if (strcmp(q->type, "(focus)") == 0) html_state_focus(q->html, q->target, true);
+		else fire(q->target, &q->d, q->bubbles, false);
 		dom_node_unref(q->target);
 		if (q->d.related != NULL) dom_node_unref(q->d.related);
 		free(q);
@@ -686,6 +688,8 @@ void html_input_text_changed(struct html_content *html, struct form_control *con
 {
 	/* (:placeholder-shown, :valid and :invalid, if a rule tests them) */
 	if (control->node != NULL) html_state_changed(html, control->node, CSS_STATE_PLACEHOLDER | CSS_STATE_VALID);
+	/* (the user's typing: maxlength and minlength are checked against it) */
+	if (typing != 0 && !control->syncing && control->node != NULL) html_state_value_edited(html, control->node, true);
 	if (typing == 0 || control->syncing || control->node == NULL || html->jsthread == NULL) return;
 	const char *type = "insertText";
 	char data[8] = "";
@@ -804,18 +808,37 @@ void html_input_focus_moved(struct html_content *html, struct dom_node *from, st
 	}
 }
 
-bool html_input_wheel(struct browser_window *root, int x, int y, int dx, int dy)
+/* The wheel at x, y in a window's document (CSS pixels, with its scroll): a wheel event at the element there, or,
+ * over a frame, in the frame's own document, at the point under it; false if a listener prevented it. */
+static bool wheel_at(struct browser_window *bw, int x, int y, int dx, int dy, int depth)
 {
 	struct html_content *html = NULL;
-	if (root == NULL || root->current_content == NULL || content_get_type(root->current_content) != CONTENT_HTML) return true;
-	html = (struct html_content *)hlcache_handle_get_content(root->current_content);
-	if (html == NULL || html->jsthread == NULL || html->layout == NULL || html->document == NULL) return true;
-	float scale = root->scale > 0 ? root->scale : 1;
-	x /= scale;
-	y /= scale;
-	bool frame;
-	struct dom_node *target = element_at(html, x, y, &frame);
-	if (target == NULL || frame) return true;
+	if (bw == NULL || bw->current_content == NULL || content_get_type(bw->current_content) != CONTENT_HTML) return true;
+	html = (struct html_content *)hlcache_handle_get_content(bw->current_content);
+	if (html == NULL || html->layout == NULL || html->document == NULL) return true;
+	struct box *b = html->layout, *next, *hit = NULL, *frame = NULL;
+	int bx = b->margin[LEFT], by = b->margin[TOP];
+	while ((next = html_layer_box_at(html, b, x, y, &bx, &by)) != NULL) {
+		b = next;
+		if (b->node != NULL) hit = b;
+		if (b->iframe != NULL) frame = b;
+	}
+	if (frame != NULL) {
+		/* (as html.c passes a scroll into a frame: from the frame's box, in its document with its own scroll) */
+		struct html_content *in = NULL;
+		struct browser_window *f = frame->iframe;
+		int fx, fy, sx, sy;
+		if (depth >= 8 || f->current_content == NULL || content_get_type(f->current_content) != CONTENT_HTML) return true;
+		in = (struct html_content *)hlcache_handle_get_content(f->current_content);
+		if (in == NULL) return true;
+		box_coords(frame, &fx, &fy);
+		scroll_of(in, &sx, &sy);
+		return wheel_at(f, x - fx + sx, y - fy + sy, dx, dy, depth + 1);
+	}
+	if (html->jsthread == NULL) return true;
+	struct dom_node *target = element_of(hit != NULL ? hit->node : html->layout->node);
+	if (target == NULL) target = element_of(html->layout->node);
+	if (target == NULL) return true;
 	struct html_input_details d;
 	mouse_details(html, &d, "wheel", x, y);
 	d.delta_x = dx;
@@ -826,6 +849,79 @@ bool html_input_wheel(struct browser_window *root, int x, int y, int dx, int dy)
 	dom_node_ref(target);
 	bool ok = fire(target, &d, true, true);
 	dom_node_unref(target);
+	return ok;
+}
+
+bool html_input_wheel(struct browser_window *root, int x, int y, int dx, int dy)
+{
+	if (root == NULL) return true;
+	float scale = root->scale > 0 ? root->scale : 1;
+	return wheel_at(root, x / scale, y / scale, dx, dy, 0);
+}
+
+static bool has_attribute(struct dom_node *n, const char *name)
+{
+	dom_string *s = NULL;
+	bool has = false;
+	if (n == NULL || dom_string_create((const uint8_t *)name, strlen(name), &s) != DOM_NO_ERR) return false;
+	if (dom_element_has_attribute(n, s, &has) != DOM_NO_ERR) has = false;
+	dom_string_unref(s);
+	return has;
+}
+
+/* The next element after n in the tree under root (a reference released for n), or NULL. */
+static struct dom_node *next_under(struct dom_node *n, struct dom_node *root)
+{
+	struct dom_node *next = NULL;
+	if (dom_node_get_first_child(n, &next) == DOM_NO_ERR && next != NULL) { dom_node_unref(n); return next; }
+	while (n != NULL && n != root) {
+		if (dom_node_get_next_sibling(n, &next) == DOM_NO_ERR && next != NULL) { dom_node_unref(n); return next; }
+		struct dom_node *up = NULL;
+		dom_node_get_parent_node(n, &up);
+		dom_node_unref(n);
+		n = up;
+	}
+	if (n != NULL) dom_node_unref(n);
+	return NULL;
+}
+
+bool html_input_submit(struct html_content *html, struct form *form, struct form_control *submitter)
+{
+	struct dom_node *f = form != NULL ? form->node : NULL;
+	if (html == NULL || f == NULL) return true;
+	dom_node_ref(f);
+	if (!has_attribute(f, "novalidate") && !(submitter != NULL && has_attribute(submitter->node, "formnovalidate"))) {
+		struct dom_node *first = NULL;
+		bool bad = false;
+		for (struct dom_node *e = next_under(dom_node_ref(f), f); e != NULL; e = next_under(e, f)) {
+			dom_node_type t;
+			unsigned v;
+			if (dom_node_get_node_type(e, &t) != DOM_NO_ERR || t != DOM_ELEMENT_NODE) continue;
+			v = html_state_validity(e);
+			if (v == 0 || v == HTML_VALID_BARRED) continue;
+			/* (an input, select, textarea or button: a form or fieldset under it is not one) */
+			dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+			dom_html_element_get_tag_type(e, &tag);
+			if (tag != DOM_HTML_ELEMENT_TYPE_INPUT && tag != DOM_HTML_ELEMENT_TYPE_SELECT &&
+			    tag != DOM_HTML_ELEMENT_TYPE_TEXTAREA && tag != DOM_HTML_ELEMENT_TYPE_BUTTON) continue;
+			bad = true;
+			struct html_input_details d = { .type = "invalid", .kind = 3 };
+			if (fire(e, &d, false, true) && first == NULL) first = dom_node_ref(e);
+		}
+		if (bad) {
+			/* (a browser shows the first's message by it: the keyboard goes to it, once NetSurf is done with
+			 * the click or key) */
+			if (first != NULL) {
+				enqueue(html, first, "(focus)", 4, false, NULL, NULL, NULL);
+				dom_node_unref(first);
+			}
+			dom_node_unref(f);
+			return false;
+		}
+	}
+	struct html_input_details d = { .type = "submit", .kind = 3, .related = submitter != NULL ? submitter->node : NULL };
+	bool ok = fire(f, &d, true, true);
+	dom_node_unref(f);
 	return ok;
 }
 

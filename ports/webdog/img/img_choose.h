@@ -31,6 +31,7 @@
 struct dom_node;
 struct html_content;
 struct nsurl;
+struct lwc_string_s;
 
 /**
  * The address of the picture an img element shows now, joined to the page's
@@ -50,6 +51,21 @@ struct nsurl *ossys_img_url(struct html_content *c, struct dom_node *img,
  */
 struct nsurl *ossys_img_url_ratio(struct html_content *c, struct dom_node *img,
 		float *density, bool *responsive, int *hw, int *hh);
+
+/**
+ * Whether a background-image's text is an image-set()'s (libcss's
+ * background_image.c: "image-set(<density> <type> <url>\n...)").
+ */
+bool ossys_image_set_is(struct lwc_string_s *set);
+
+/**
+ * The candidate of an image-set() a browser would show now: of those of a
+ * type WebDog decodes (or of no type), the one of the smallest density
+ * enough for the window's scale, failing that the largest; NULL if there
+ * is none. *density is its density.
+ */
+struct nsurl *ossys_image_set_url(struct html_content *c,
+		struct lwc_string_s *set, float *density);
 
 /**
  * A source element's attribute changed: if it is in a picture, the part of

@@ -54,6 +54,7 @@ struct html_content;
 struct browser_window;
 struct dom_node;
 struct form_control;
+struct form;
 
 /** Modifier keys, as html_input_front_key gives them. */
 #define HTML_INPUT_SHIFT 1
@@ -126,12 +127,23 @@ void html_input_focus(struct html_content *html, struct form_control *from, stru
 /** Focus moved from one element to another (either may be NULL): blur, focusout, focus, focusin. */
 void html_input_focus_moved(struct html_content *html, struct dom_node *from, struct dom_node *to);
 
+/**
+ * The user submits a form (a submit button clicked, Return in a field): unless the form has novalidate or the
+ * button formnovalidate, an invalid event at each control in it that fails its constraints (html_state_validity),
+ * focus to the first, and no submission if one does; then the submit event (a SubmitEvent, its submitter the button).
+ *
+ * 
+eturn whether the form is to be submitted
+ */
+bool html_input_submit(struct html_content *html, struct form *form, struct form_control *submitter);
+
 /** Whether Shift is held, as the front end last said. */
 bool html_input_shift(void);
 
 /**
  * The front end: the wheel turned over the page at x, y (the root window's, in its pixels with its scroll), to
- * scroll it by dx, dy: a wheel event, at the element there (not over a frame, whose own document would hear it).
+ * scroll it by dx, dy: a wheel event, at the element there, or over a frame at the element under it in the frame's
+ * own document.
  *
  * \return false if a script prevented its default (the page is not scrolled then)
  */

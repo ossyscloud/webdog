@@ -168,6 +168,14 @@ static uint8_t kind_of(const struct box *b, const css_computed_style *s,
 		css_computed_mask_image(s, &t);
 		context = t != NULL;
 	}
+	if (!context)
+		context = css_computed_isolation(s) == CSS_ISOLATION_ISOLATE;
+	if (!context) {
+		unsigned w = html_layer_will_change(s);
+		context = (w & HTML_WILL_CONTEXT) != 0 ||
+				((w & HTML_WILL_CONTEXT_Z) != 0 &&
+				 (pos != CSS_POSITION_STATIC || flex_item));
+	}
 	if (context)
 		k |= L_CONTEXT;
 	if (context || pos != CSS_POSITION_STATIC)
@@ -175,6 +183,56 @@ static uint8_t kind_of(const struct box *b, const css_computed_style *s,
 	if (zset && (pos != CSS_POSITION_STATIC || flex_item))
 		*z = zi;
 	return k;
+}
+
+unsigned html_layer_will_change(const css_computed_style *s)
+{
+	static const struct { const char *name; unsigned what; } names[] = {
+		{ "opacity", HTML_WILL_CONTEXT },
+		{ "transform", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "-webkit-transform", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "translate", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "rotate", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "scale", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "perspective", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "filter", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "-webkit-filter", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "backdrop-filter", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "-webkit-backdrop-filter", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "contain", HTML_WILL_CONTEXT | HTML_WILL_HOLD },
+		{ "clip-path", HTML_WILL_CONTEXT },
+		{ "-webkit-clip-path", HTML_WILL_CONTEXT },
+		{ "mask", HTML_WILL_CONTEXT },
+		{ "mask-image", HTML_WILL_CONTEXT },
+		{ "mask-border", HTML_WILL_CONTEXT },
+		{ "-webkit-mask", HTML_WILL_CONTEXT },
+		{ "-webkit-mask-image", HTML_WILL_CONTEXT },
+		{ "isolation", HTML_WILL_CONTEXT },
+		{ "mix-blend-mode", HTML_WILL_CONTEXT },
+		{ "position", HTML_WILL_CONTEXT | HTML_WILL_HOLD_ABSOLUTE },
+		{ "z-index", HTML_WILL_CONTEXT_Z },
+	};
+	lwc_string *t = NULL;
+	const char *p, *end;
+	unsigned what = 0;
+	if (s == NULL || css_computed_will_change(s, &t) !=
+			CSS_WILL_CHANGE_SET || t == NULL)
+		return 0;
+	p = lwc_string_data(t);
+	end = p + lwc_string_length(t);
+	while (p < end) {
+		const char *e = memchr(p, ' ', end - p);
+		size_t n;
+		if (e == NULL)
+			e = end;
+		n = e - p;
+		for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+			if (strlen(names[i].name) == n &&
+					memcmp(names[i].name, p, n) == 0)
+				what |= names[i].what;
+		p = e + 1;
+	}
+	return what;
 }
 
 bool html_layer_same(const css_computed_style *a, const css_computed_style *b)

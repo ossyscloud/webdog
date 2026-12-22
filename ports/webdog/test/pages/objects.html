@@ -10,6 +10,10 @@ body { margin: 0; background: #ffffff; }
 #none { object-fit: none; }
 #down { object-fit: scale-down; }
 #thin { object-fit: cover; height: 20px; }
+/* image-set(): a type not decoded is passed over; at a scale of 1 the 2x picture (160 by 80) is chosen over the 3x
+   one and drawn at 80 by 40 (objects.image-set-drawn, by pixels) */
+#iset { position: absolute; left: 600px; top: 0; width: 200px; height: 100px;
+  background: image-set(url(/img/e0e000.png?w=80&h=40) type("image/avif") 1x, "/img/40a0e0.png?w=160&h=80" 2x, url(/img/ff0000.png?w=240&h=120) 288dpi) no-repeat; }
 /* aspect-ratio */
 .wrap { width: 300px; }
 #ar-auto { aspect-ratio: 2 / 1; background: #e0e0e0; }
@@ -22,6 +26,7 @@ body { margin: 0; background: #ffffff; }
 #ar-bad { width: 100px; height: 20px; aspect-ratio: 2 / 0; background: #e0e0e0; }
 </style></head>
 <body>
+<div id="iset"></div>
 <img id="fill" class="fit" src="/img/2080f0.png">
 <img id="contain" class="fit" src="/img/f08020.png">
 <img id="cover" class="fit" src="/img/20c060.png">
@@ -98,6 +103,13 @@ window.addEventListener("load", function () {
     })();
     T("objects.fit-box-unchanged", function () { return want("contain", 100, 100); });
     T("objects.fit-computed", function () { var v = getComputedStyle(document.getElementById("cover")).objectFit; return v === "cover" || v; });
+    T("objects.image-set", function () {
+      var v = getComputedStyle(document.getElementById("iset")).backgroundImage;
+      var ok = /^image-set\(url\("[^"]*e0e000\.png\?w=80&h=40"\) 1x type\("image\/avif"\), url\("[^"]*40a0e0[^"]*"\) 2x, url\("[^"]*"\) 3x\)$/.test(v) &&
+        CSS.supports("background-image", "-webkit-image-set('a.png' 1x, url(b.png) 2dppx)") &&
+        !CSS.supports("background-image", "image-set('a.png' 1q)") && !CSS.supports("background-image", "image-set()");
+      return ok || v;
+    });
     T("aspect.computed", function () { var v = getComputedStyle(document.getElementById("ar-auto")).aspectRatio; return v === "2 / 1" || v; });
   }, 50);
   }

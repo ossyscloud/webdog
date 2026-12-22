@@ -155,7 +155,13 @@
 # lang attribute of the element or an ancestor, lays out a position: fixed box against the viewport and draws it
 # moved by the scroll (as a stuck sticky box is), lets transformed and filtered boxes contain absolute and fixed
 # ones, places inline-blocks and replaced boxes on their line's baseline (and by vertical-align) and flex items by
-# align-items: baseline, and tells scripts of the wheel (input/webinput.c) before it scrolls. Fonts:
+# align-items: baseline, and tells scripts of the wheel (input/webinput.c) before it scrolls. More of 22 Dec 2026
+# (patches/libcss-webzzzzzzzzzzmore.patch and webzzzzzzzzzzzzzzzzzzzzzzzzzzmore.patch): libcss reads isolation,
+# will-change and image-set() in background-image (its candidates kept as text, chosen by img/img_choose.c), and
+# gives a node's kept partial styles (css_select_kept_partial) for css/restyle.c to compose again with a new parent
+# style where an inherited property changed high in the tree; NetSurf draws a background at its image-set()
+# density, lets will-change hold absolute and fixed boxes, keeps the page where it was scrolled when the last
+# picture arrives, and checks a form's constraints before the user's submission (input/webinput.c). Fonts:
 # FreeType (built here again, as toolchains/ports/sjlj-libs builds it but with Brotli 1.1.0's decoder, MIT, for
 # WOFF2), with the DejaVu fonts in /usr/share/fonts/dejavu and the four faces the image lacks (serif and
 # oblique) in the application's Fonts directory. Loaders of chunks (webpack's, Vite's, Next.js's Turbopack)

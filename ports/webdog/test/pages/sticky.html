@@ -2,7 +2,7 @@
 <html><head><title>Sticky</title><script src="check.js"></script>
 <style>
 body { margin: 0; background: #ffffff; }
-#spacer { height: 100px; background: #e0e0e0; }
+#spacer { height: 100px; background: #c8d8e8; }
 /* Sticky to the window's top; its section ends at 1500 pixels. A second, in a short section that
  * has scrolled away, goes with it. */
 #section { height: 1400px; }
@@ -24,10 +24,13 @@ body { margin: 0; background: #ffffff; }
 <div id="tail"></div>
 <div id="fix"></div>
 <div id="held"><div id="held-fix"></div></div>
+<img id="late" src="/img/40c0c0.png?delay=2500">
 <script>
 // The runner looks at the window after the script has scrolled down 800 pixels: the orange bar 10
 // pixels below its top, over the green boxes that went under it; the blue one, whose section is
 // above the window, gone.
+// A picture at the page's end with no size arrives after the scroll: the window stays where the script put it,
+// and so does what is drawn.
 // It goes there in steps of 20 pixels, as a wheel would, so that each is a move of what was drawn
 // with the sticky bar drawn again: no trace of the bar may be left behind.
 window.addEventListener("load", function () {
@@ -43,6 +46,9 @@ window.addEventListener("load", function () {
         var b = document.getElementById("bar").getBoundingClientRect();
         return (r.bottom === innerHeight && r.right === innerWidth && r.width === 30 && h.top === 100 + 200 + 1400 + 2000 - 800 && b.top === 10) || [r.right, r.bottom, innerWidth, innerHeight, h.top, b.top].join(" ");
       });
+      var img = document.getElementById("late"), was = img.complete;
+      var kept = function () { setTimeout(function () { T("sticky.late-image-kept", function () { return (!was && img.naturalWidth === 80 && scrollY === 800) || [was, img.naturalWidth, scrollY].join(" "); }); }, 300); };
+      if (img.complete) kept(); else img.addEventListener("load", kept);
     };
     setTimeout(step, 200);
   }, 100);

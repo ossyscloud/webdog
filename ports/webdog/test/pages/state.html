@@ -65,6 +65,20 @@ T("state.invalid", function () {
   var v = $("ve").validity.valueMissing && !$("ve").validity.typeMismatch && $("vp").validity.patternMismatch && $("vn").validity.rangeOverflow && $("vok").validity.valid && $("vc").validity.valueMissing && $("vs").validity.valueMissing && !$("vd").willValidate && $("vd").validity.valid && $("vf").matches(":invalid") && !$("vd").matches(":valid, :invalid");
   return (v && r.join() === "31,31,31,41,10,31,7,3px") || [v].concat(r).join();
 });
+// (stepMismatch: a number off its step from min, a time a script set off the default 60 seconds from its min, a date off a step of 2 days
+// from min, a week and a month on theirs, step="any"; tooLong and tooShort are input.html's, as they need typing)
+T("state.step-mismatch", function () {
+  var made = function (type, attrs) { var i = document.createElement("input"); i.type = type; for (var k in attrs) i.setAttribute(k, attrs[k]); $("vf").appendChild(i); return i; };
+  var n = made("number", { step: "0.5", min: "1", value: "2.25" }), n2 = made("number", { step: "0.5", min: "1", value: "2.5" });
+  var t = made("time", { min: "00:00" }), d = made("date", { step: "2", min: "2026-01-01", value: "2026-01-02" });
+  var d2 = made("date", { step: "2", min: "2026-01-01", value: "2026-01-03" }), w = made("week", { value: "2026-W05" });
+  var m = made("month", { value: "2026-03" }), a = made("number", { step: "any", value: "0.123" });
+  t.value = "12:30:15";
+  var v = [n, n2, t, d, d2, w, m, a].map(function (i) { return i.validity.stepMismatch; }).join();
+  var msg = n.validationMessage !== "" && !n.validity.valid && n.validity.tooLong === false && n.validity.tooShort === false;
+  [n, n2, t, d, d2, w, m, a].forEach(function (i) { $("vf").removeChild(i); });
+  return (v === "true,false,true,true,false,false,false,false" && msg) || v + " " + msg;
+});
 $("vq").setCustomValidity("set before the page was laid out");
 window.addEventListener("load", function () { later(100, function () {
 T("state.valid-restyle", function () {

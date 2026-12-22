@@ -403,6 +403,8 @@ calc.number-length-dropped
 calc.painted
 sticky.no-trails
 sticky.fixed-drawn
+sticky.late-image-kept
+sticky.late-image-drawn
 webfonts.swap-fallback-first
 webfonts.block-early
 webfonts.references
@@ -454,6 +456,7 @@ srcset.lazy-loaded
 picture.source-changed
 objects.fit-box-unchanged
 objects.fit-computed
+objects.image-set
 aspect.computed
 objects.fit-fill
 objects.fit-contain
@@ -461,6 +464,7 @@ objects.fit-cover
 objects.fit-none
 objects.fit-scale-down
 objects.fit-cover-clipped
+objects.image-set-drawn
 transform.translate
 transform.percent
 transform.scale
@@ -552,6 +556,10 @@ anim.keyframes-in-media
 anim.matchmedia
 anim.element-animate
 anim.animate-finished
+anim.iteration-start
+anim.playback-rate
+anim.reverse
+anim.commit-styles
 anim.motion-live-event
 anim.motion-live-css
 anim.transition-midway
@@ -640,6 +648,9 @@ input.change-on-blur
 input.window-listener
 input.key-prevented
 input.wheel
+input.wheel-frame
+input.too-short
+input.submit-checked
 input.link-prevented
 input.ready
 urlbar.ready
@@ -870,6 +881,7 @@ jsonmodules.unknown-attribute
 # restyle for the pointer over elements no rule tests, transitions both ways, details, dialog, popover, [hidden].
 state.ready
 state.invalid
+state.step-mismatch
 state.valid-restyle
 state.hidden
 state.details-closed
@@ -910,6 +922,8 @@ layers.nested-context
 layers.nested-auto
 layers.negative-behind
 layers.negative-in-context
+layers.isolation
+layers.will-change
 layers.escape-overflow
 layers.clipped-by-containing
 layers.modal-above
@@ -1095,6 +1109,7 @@ keep.custom-property
 keep.inline-style
 keep.has-narrow
 keep.own-narrow
+keep.inherited-composed
 keep.container-crossed
 keep.container-units
 keep.sheet-added

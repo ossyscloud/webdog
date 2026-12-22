@@ -23,6 +23,9 @@ input:checked + .lab { color: rgb(0, 150, 150); }
 #vr .vin { width: var(--w, 5px); height: 2px; }
 .hs { width: 10px; height: 2px; } .hs:has(.hot) { width: 30px; }
 .own-pad { padding-left: 7px; } .own-ink { color: rgb(9, 8, 7); }
+#ih { font-size: 10px; color: rgb(5, 5, 5); } #ih.ih-ink { color: rgb(200, 10, 20); } #ih.ih-big { font-size: 20px; } #ih.ih-cv { --wv: 9px; }
+#ih .ih-own { color: rgb(1, 1, 1); } #ih .ih-bd { border: 1px solid; } #ih .ih-em { display: inline-block; width: 2em; font-size: 2em; }
+#ih .ih-var { width: var(--wv, 4px); height: 1px; } #ih .ih-in { color: inherit; } #ih i { font-style: normal; }
 .cq { container-type: inline-size; } .cq-in { height: 2px; }
 .cu { container-type: inline-size; } .cu-in { width: 10cqw; height: 2px; } .cu p { margin: 0; height: 1px; }
 @container (min-width: 300px) { .cq-in { width: 111px; } } @container (width < 300px) { .cq-in { width: 112px; } }
@@ -33,6 +36,7 @@ input:checked + .lab { color: rgb(0, 150, 150); }
      selected again, as a tree built from scratch would have it. -->
 <div id="pad"></div>
 <div id="big" class="big"></div>
+<div id="ih"><p class="ih-own" id="ih-own">a</p><p id="ih-inh">b</p><div class="ih-bd" id="ih-bd"><span class="ih-em" id="ih-em">c</span></div><div class="ih-var" id="ih-var"></div><p style="margin: 0" id="ih-st"><b class="ih-in" id="ih-in">d</b></p><div id="ih-many"></div></div>
 <div id="anc"><div><p class="t" id="t1">text</p></div></div>
 <div><div id="sa"></div><div class="sb" id="sb"></div></div>
 <div><div id="g0"></div><div></div><div><div class="deep" id="deep"></div></div></div>
@@ -50,6 +54,7 @@ input:checked + .lab { color: rgb(0, 150, 150); }
 function $(id) { return document.getElementById(id); }
 for (var i = 0; i < 40; i++) $("pad").appendChild(document.createElement("div"));
 for (var i = 0; i < 200; i++) { var p = document.createElement("p"); p.textContent = "p" + i; $("big").appendChild(p); }
+for (var i = 0; i < 1600; i++) { var e = document.createElement("i"); e.textContent = "i"; $("ih-many").appendChild(e); }
 for (var i = 0; i < 50; i++) $("cu").appendChild(document.createElement("p"));
 var z = 0;
 // (more changes than are noted one by one: the whole tree is built again when the layout is next asked for)
@@ -138,6 +143,24 @@ window.addEventListener("load", function () { setTimeout(function () {
     var x2 = p.offsetLeft, c2 = getComputedStyle(p).color;
     return (x1 === 7 && /9, 8, 7/.test(c1) && x2 === 0 && !/9, 8, 7/.test(c2) && s1 - s0 < 20) ||
       [x1, c1, x2, c2, s1 - s0].join(" ");
+  });
+  // (a colour and a font size that everything inherits, changed on an element holding more than 1,500: those under it
+  // are composed again with what they inherit, not selected, and nothing is built again; one that sets its own colour
+  // keeps it, a border takes the new colour, sizes in em follow, a style attribute's element is selected again; a
+  // custom property changed with them has what is under it selected again, as a var() reads it)
+  T("keep.inherited-composed", function () {
+    document.body.offsetHeight;
+    var c0 = __ossysRestyleCounts(), s0 = __ossysKeptCounts()[1];
+    $("ih").className = "ih-ink ih-big";
+    var v = [col("ih-own"), col("ih-inh"), getComputedStyle($("ih-bd")).borderTopColor, $("ih-em").offsetWidth, col("ih-in"), $("ih-many").children[1500].offsetHeight > 0, $("ih-var").offsetWidth];
+    var c1 = __ossysRestyleCounts(), s1 = __ossysKeptCounts()[1];
+    $("ih").className = "ih-ink ih-big ih-cv";
+    var w = $("ih-var").offsetWidth;
+    $("ih").className = "";
+    var back = [col("ih-inh"), $("ih-em").offsetWidth, $("ih-var").offsetWidth].join();
+    var want = "rgb(1, 1, 1),rgb(200, 10, 20),rgb(200, 10, 20),76,rgb(200, 10, 20),true,4";
+    return (v.join() === want && c1[3] - c0[3] > 1600 && s1 - s0 < 10 && c1[0] === c0[0] && w === 9 && back === "rgb(5, 5, 5),38,4") ||
+      [v.join(), c1[3] - c0[3], s1 - s0, c1[0] - c0[0], w, back].join(" | ");
   });
   // (a style sheet added: nothing is kept, and the new rule applies to what was kept before)
   var s = document.createElement("style"); s.textContent = ".big p { height: 3px; }";

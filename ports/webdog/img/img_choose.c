@@ -734,6 +734,69 @@ static char *choose(const char *srcset, const char *sizes, const struct mctx *m,
 	return strndup(c[best].url, c[best].len);
 }
 
+/* --- image-set() -------------------------------------------------------------- */
+
+static bool type_ok(const char *t);
+
+bool ossys_image_set_is(lwc_string *set)
+{
+	return set != NULL && lwc_string_length(set) > 10 &&
+			strncmp(lwc_string_data(set), "image-set(", 10) == 0;
+}
+
+struct nsurl *ossys_image_set_url(struct html_content *c, lwc_string *set,
+		float *density)
+{
+	struct mctx m;
+	const char *p = lwc_string_data(set) + 10;
+	const char *end = lwc_string_data(set) + lwc_string_length(set) - 1;
+	const char *best = NULL;
+	size_t best_len = 0;
+	double best_d = 0;
+	nsurl *url = NULL;
+	char *u;
+
+	mctx_of(c, &m);
+	while (p < end) {
+		const char *nl = memchr(p, '\n', end - p);
+		const char *sp1, *sp2;
+		char type[128];
+		double d;
+		if (nl == NULL)
+			nl = end;
+		d = strtod(p, NULL);
+		sp1 = memchr(p, ' ', nl - p);
+		sp2 = sp1 != NULL ? memchr(sp1 + 1, ' ', nl - sp1 - 1) : NULL;
+		if (sp2 != NULL && d > 0 && (size_t) (sp2 - sp1 - 1) < sizeof type) {
+			memcpy(type, sp1 + 1, sp2 - sp1 - 1);
+			type[sp2 - sp1 - 1] = 0;
+			if (strcmp(type, "*") == 0 || type_ok(type)) {
+				/* the smallest density that is enough; failing
+				 * that, the largest (as for a srcset) */
+				bool take = best == NULL ||
+					(best_d >= m.dpr ? (d >= m.dpr && d < best_d) :
+					 d > best_d);
+				if (take) {
+					best = sp2 + 1;
+					best_len = nl - sp2 - 1;
+					best_d = d;
+				}
+			}
+		}
+		p = nl + 1;
+	}
+	if (best == NULL)
+		return NULL;
+	u = strndup(best, best_len);
+	if (u == NULL)
+		return NULL;
+	if (nsurl_create(u, &url) != NSERROR_OK)
+		url = NULL;
+	free(u);
+	*density = (float) best_d;
+	return url;
+}
+
 /* --- the element's attributes ---------------------------------------------------------- */
 
 static dom_string *a_srcset, *a_sizes, *a_media, *a_type, *a_src, *a_width, *a_height;

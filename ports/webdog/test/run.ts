@@ -435,7 +435,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "geometry.html" ? ["geometry.scrolled-shown"]
     : page === "css.html" ? ["css.var-root-shown", "css.var-inherit-shown", "css.var-fallback-shown", "css.var-cycle-shown", "css.var-short-shown", "css.var-script-shown",
       "css.gradient-hard-stop", "css.gradient-down", "css.gradient-angle", "css.gradient-radial", "css.gradient-repeating", "css.gradient-var", "css.selector-has-shown"]
-    : page === "sticky.html" ? ["sticky.held", "sticky.gone", "sticky.no-trails", "sticky.fixed-drawn"]
+    : page === "sticky.html" ? ["sticky.held", "sticky.gone", "sticky.no-trails", "sticky.fixed-drawn", "sticky.late-image-drawn"]
     : page === "canvas.html" ? ["canvas.drawn-on-page", "canvas.redrawn-after-change"] // (canvas)
     : page === "fonts.html" ? ["fonts.cjk-drawn", "fonts.emoji-colour"] // (fonts)
     : page === "calc.html" ? ["calc.painted"]
@@ -449,7 +449,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "layers.html" ? ["layers.backdrop-drawn", "layers.modal-drawn"] // (layers)
     : page === "paint.html" ? ["paint.round", "paint.corner", "paint.shadow", "paint.inset", "paint.blur", "paint.grayscale", "paint.clip-circle", "paint.mask-gradient", "paint.clip-polygon", "paint.object-position", "paint.group-opacity", "paint.z-index", "paint.flex-clip", "paint.child-rounded"] // (paint)
     : page === "anim.html" ? ["anim.opacity-drawn", "anim.opacity-zero-hidden", "anim.moved-drawn"]
-    : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped"]
+    : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped", "objects.image-set-drawn"]
     : page === "elements.html" ? ["ce.drawn", "ce.defined-css", "ce.not-defined-css", "shadow.shown", "shadow.host-styled", "shadow.style-own", "shadow.changed-shown", "shadow.fallback-shown", "shadow.unassigned-hidden", "shadow.adopted-shown", "dom.template-hidden"] : [];
   const t0 = performance.now();
   const r = await webdog(`${process.env.WEBDOG_ARGS ?? ""} ${base}${page}${page === "cors.html" || page === "windows.html" ? `?other=${otherPort}` : page === "fetchmeta.html" ? `?other=${otherPort}${lanHost ? `&lan=${lanHost}` : ""}` : ""}`.trim(), async (since, out) => {
@@ -570,6 +570,8 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       // (The fixed box: 30 by 30 in the page area's bottom right corner (above the scroll bar and status
       // line), once, with no trace of where it was before the scrolls.)
       results["sticky.fixed-drawn"] = { ok: at(0xa030f0) === 900, info: `${at(0xa030f0)} purple pixels` };
+      // (The picture that came after the scroll left it as it was: nothing of the page's top, the pale blue spacer, is drawn.)
+      results["sticky.late-image-drawn"] = { ok: at(0xc8d8e8) === 0 && top[1] === 0xf0a030, info: `${at(0xc8d8e8)} pixels of the spacer` };
     } else if (page === "transforms.html") {
       // (Under NetSurf's 30-pixel toolbar. The blue box moved to 170, 40 in its row; the orange one, 50 by 20,
       // drawn twice the size; the green square of 60 turned 45 degrees about its centre (130, 50 in the fourth
@@ -645,6 +647,8 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       results["objects.fit-none"] = { ok: near(at(0xc020c0), 3200), info: `${at(0xc020c0)} pixels` };
       results["objects.fit-scale-down"] = { ok: near(at(0x808000), 3200), info: `${at(0x808000)} pixels` };
       results["objects.fit-cover-clipped"] = { ok: near(at(0x30d0d0), 20 * 100), info: `${at(0x30d0d0)} pixels (a box 100 by 20)` };
+      // (the image-set()'s 2x picture, 160 by 80, drawn at 80 by 40; neither of the others)
+      results["objects.image-set-drawn"] = { ok: near(at(0x40a0e0), 3200) && at(0xe0e000) === 0 && at(0xff0000) === 0, info: `${at(0x40a0e0)} pixels, ${at(0xe0e000)} and ${at(0xff0000)} of the others` };
     } else if (page === "webfonts.html") {
       await sleep(500);
       const red = colours(id).get(0xd02020) ?? 0;
@@ -913,13 +917,20 @@ async function userInput(id: number, out: () => string): Promise<void> {
   await key("KeyX", "x");
   await click(40, 220, 1, 700);
   // (the wheel down over #box2, which prevents it, then over #box, which scrolls the page 100 down; then up over
-  // empty page, back to the top)
+  // empty page, back to the top; then over the frame)
   await act("pointer-move", at(300, 60));
   await act("wheel", { ...at(300, 60), dy: -1 }, 700);
   await act("pointer-move", at(100, 60));
   await act("wheel", { ...at(100, 60), dy: -1 }, 700);
   await act("pointer-move", at(600, 300));
   await act("wheel", { ...at(600, 300), dy: 1 }, 700);
+  // (and up over the frame, whose own document hears it)
+  await act("pointer-move", at(500, 60));
+  await act("wheel", { ...at(500, 60), dy: 1 }, 700);
+  // (the send buttons of a form with a required field empty, then of one with novalidate, whose submit event the
+  // page prevents)
+  await click(440, 232, 1, 700);
+  await click(560, 232, 1, 700);
   await click(60, 265);
 }
 

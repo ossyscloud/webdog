@@ -16,10 +16,16 @@ body { margin: 0; font: 14px sans-serif; }
 <body>
 <div id="box"></div><div id="box2"></div>
 <input type="checkbox" id="cb1"><input type="checkbox" id="cb2">
-<input type="text" id="t1" value=""><input type="text" id="t2" value="">
+<input type="text" id="t1" value="" minlength="2"><input type="text" id="t2" value="">
 <a id="lnk" href="#navigated">link</a>
 <div id="done"></div>
 <div id="echo" style="position: absolute; left: 400px; top: 160px">-</div>
+<form id="sf" action="frame.html"><input id="sfi" name="q" required style="position: absolute; left: 400px; top: 260px; width: 60px">
+<button id="sfb" style="position: absolute; left: 400px; top: 220px; width: 80px; height: 24px">send</button></form>
+<form id="nf" action="frame.html" novalidate><input id="nfi" name="q" required style="position: absolute; left: 520px; top: 260px; width: 60px">
+<button id="nfb" style="position: absolute; left: 520px; top: 220px; width: 80px; height: 24px">send</button></form>
+<iframe id="fr" style="position: absolute; left: 400px; top: 20px; width: 200px; height: 80px; border: 0"
+  srcdoc="<body style='margin: 0'><div id=fw style='height: 80px; background: #e0c0ff'></div><script>document.getElementById('fw').addEventListener('wheel', function (e) { e.preventDefault(); parent.frameWheels.push([e.deltaY, e.clientX, e.clientY, e.defaultPrevented].join()); });</script>"></iframe>
 <div style="height: 3000px"></div>
 <script>
 // The runner (../run.ts) moves the pointer, clicks and types at the places above (under NetSurf's toolbar),
@@ -52,7 +58,14 @@ document.getElementById("lnk").addEventListener("click", function (e) { note(e);
 document.getElementById("done").addEventListener("click", function () { setTimeout(report, 400); });
 // (The wheel: over #box2, whose listener prevents it, the page stays put; over #box it scrolls, though the
 // document's listener tries to prevent it too: a listener there is passive unless it says otherwise.)
-var wheels = [], scrolled = [];
+var wheels = [], scrolled = [], frameWheels = [];
+// (submissions: the invalid form's invalid event and no submit event; the novalidate one's submit event, which
+// this page prevents, so it stays)
+var subs = [];
+var focusedInvalid = null;
+document.getElementById("sfb").addEventListener("click", function () { setTimeout(function () { focusedInvalid = document.activeElement && document.activeElement.id; }, 200); });
+document.getElementById("sfi").addEventListener("invalid", function (e) { subs.push("invalid:" + e.target.id + ":" + e.bubbles); });
+document.addEventListener("submit", function (e) { e.preventDefault(); subs.push("submit:" + e.target.id + ":" + (e instanceof SubmitEvent) + ":" + (e.submitter && e.submitter.id)); });
 document.getElementById("box2").addEventListener("wheel", function (e) { note(e); e.preventDefault(); setTimeout(function () { scrolled.push(scrollY); }, 300); });
 box.addEventListener("wheel", function (e) { note(e); setTimeout(function () { scrolled.push(scrollY); }, 300); });
 document.addEventListener("wheel", function (e) { e.preventDefault(); wheels.push(e.defaultPrevented); });
@@ -84,6 +97,13 @@ function report() {
   T("input.wheel", function () {
     var a = of("wheel", "box2")[0], b = of("wheel", "box")[0];
     return (a && b && a.e instanceof WheelEvent && a.e.deltaY === 100 && a.e.clientX === 300 && b.e.deltaY === 100 && wheels.join() === "true,false,false" && scrolled.join() === "0,100") || [a && a.e.deltaY, b && b.e.deltaY, wheels.join(), scrolled.join()].join(" ");
+  });
+  // (the wheel over the frame: heard in its own document, at the point in it, which prevents it)
+  T("input.wheel-frame", function () { return (frameWheels.join(";") === "-100,100,40,true" && wheels.length === 3 && scrollY === 0) || frameWheels.join(";") + " " + wheels.length + " " + scrollY; });
+  // (tooShort: only for a value the user typed, not one a script set)
+  T("input.too-short", function () { var a = t1.validity.tooShort, m = t1.validationMessage; t1.value = t1.value; var b = t1.validity.tooShort; return (a === true && b === false && m !== "") || [a, b, m].join(); });
+  T("input.submit-checked", function () {
+    return (subs.join() === "invalid:sfi:false,submit:nf:true:nfb" && focusedInvalid === "sfi" && location.search === "") || subs.join() + " " + focusedInvalid + " " + location.search;
   });
   T("input.link-prevented", function () { return (location.hash === "" && of("click", "lnk").length === 1) || location.hash; });
 }

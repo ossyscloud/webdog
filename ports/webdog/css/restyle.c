@@ -66,6 +66,11 @@
  * tree is built instead: a part is built at once, the whole tree a few
  * elements at a time, between which the browser goes on answering. */
 #define RESTYLE_MOST_ELEMENTS 1500
+/** Elements under an element whose own style changed that may have theirs
+ * composed again with what they inherit, from what libcss kept of their
+ * selection (nscss_compose_again), before its part is built instead:
+ * composing is a small part of selecting. */
+#define RESTYLE_MOST_COMPOSED 200000
 
 struct restyle_note {
 	dom_node *node;		/**< the element (referenced) */
@@ -134,6 +139,9 @@ struct html_restyle {
 	/** parts built again, restyled in place (state), and wholes asked
 	 * for by a change of state */
 	unsigned rebuilt, painted, wholes;
+	/** elements whose styles were composed again in place, not selected
+	 * (for the tests) */
+	unsigned composed;
 };
 
 static bool in_document(dom_node *n);
@@ -1261,12 +1269,13 @@ void html_restyle_sheets_changed(html_content *c)
 
 /* exported interface documented in html/restyle.h */
 void html_restyle_counts(html_content *c, unsigned *rebuilt,
-		unsigned *painted, unsigned *whole)
+		unsigned *painted, unsigned *whole, unsigned *composed)
 {
 	struct html_restyle *r = c->restyle;
 	*rebuilt = r != NULL ? r->rebuilt : 0;
 	*painted = r != NULL ? r->painted : 0;
 	*whole = r != NULL ? r->wholes : 0;
+	*composed = r != NULL ? r->composed : 0;
 }
 
 /* exported interface documented in html/restyle.h */
@@ -1890,6 +1899,12 @@ struct paint {
 	bool narrow;
 	bool layout;			/* some style changed in what is laid
 					 * out */
+	/* narrow, and what the element's children inherit changed but not
+	 * its custom properties: those under it are composed again with
+	 * their new parents' styles from what libcss kept of their selection
+	 * (which rules apply to them cannot have changed), not selected */
+	bool compose;
+	unsigned composed;
 };
 
 static unsigned paint_slot(const struct paint *p, const dom_node *n)
@@ -1949,6 +1964,49 @@ static css_select_results *paint_select(html_content *c, dom_node *n,
 	if (inline_style != NULL)
 		css_stylesheet_destroy(inline_style);
 	return res;
+}
+
+/* An element's styles composed again with a new parent style from what
+ * libcss kept of its selection (no selection: the rules that apply to it are
+ * as they were); NULL where libcss kept nothing of it, or it has a style
+ * attribute (whose container units are not known without reading it). */
+static css_select_results *paint_compose(html_content *c, dom_node *n,
+		const css_computed_style *parent, const css_computed_style *root)
+{
+	nscss_select_ctx ctx;
+	bool has = false;
+
+	if (nsoption_bool(author_level_css) && (dom_element_has_attribute(n,
+			corestring_dom_style, &has) != DOM_NO_ERR || has))
+		return NULL;
+	ctx.ctx = shadow_select_ctx(c, n);
+	if (ctx.ctx == NULL)
+		ctx.ctx = c->select_ctx;
+	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
+	ctx.base_url = c->base_url;
+	ctx.universal = c->universal;
+	ctx.root_style = root;
+	ctx.parent_style = parent;
+	return nscss_compose_again(&ctx, n, &c->unit_len_ctx);
+}
+
+/* Whether two styles have the same custom properties (by name and value):
+ * what an element's selection takes from its parent's style (var() is
+ * resolved as it is selected), beyond what composing gives it. */
+static bool customs_same(const css_computed_style *a,
+		const css_computed_style *b)
+{
+	lwc_string *name, *va, *vb;
+	uint32_t i, na;
+	if (a == b)
+		return true;
+	for (i = 0; css_computed_custom_property_at(a, i, &name, &va); i++)
+		if (!css_computed_custom_property(b, name, &vb) || vb != va)
+			return false;
+	na = i;
+	for (i = 0; css_computed_custom_property_at(b, i, &name, &vb); i++)
+		;
+	return i == na;
 }
 
 /* exported interface documented in html/restyle.h */
@@ -2366,18 +2424,33 @@ static bool paint_select_tree(struct paint *p, dom_node *top,
 				}
 				ps = s->now->styles[CSS_PSEUDO_ELEMENT_NONE];
 			}
-			if (++count > RESTYLE_MOST_ELEMENTS ||
-					(shadow_trees_exist &&
-					shadow_root_of(n) != NULL)) {
+			if (shadow_trees_exist && shadow_root_of(n) != NULL) {
 				ok = false;
 				break;
 			}
-			/* (narrow: what libcss kept of this one's selection
-			 * alone; it and those around it are as they were) */
-			if (p->narrow)
-				nscss_forget_node_data_one(n);
-			now = paint_select(p->c, n, ps, root, false);
-			html_keep_selected_in_place(p->c);
+			/* (under the top, where only what it inherits changed:
+			 * composed again, not selected) */
+			now = p->compose && n != top ?
+					paint_compose(p->c, n, ps, root) : NULL;
+			if (now != NULL) {
+				if (++p->composed > RESTYLE_MOST_COMPOSED) {
+					css_select_results_destroy(now);
+					ok = false;
+					break;
+				}
+			} else {
+				if (++count > RESTYLE_MOST_ELEMENTS) {
+					ok = false;
+					break;
+				}
+				/* (narrow: what libcss kept of this one's
+				 * selection alone; it and those around it are
+				 * as they were) */
+				if (p->narrow)
+					nscss_forget_node_data_one(n);
+				now = paint_select(p->c, n, ps, root, false);
+				html_keep_selected_in_place(p->c);
+			}
 			if (now == NULL) {
 				ok = false;
 				break;
@@ -2414,12 +2487,22 @@ static bool paint_select_tree(struct paint *p, dom_node *top,
 					p->s[p->n - 1].old->styles[
 					CSS_PSEUDO_ELEMENT_NONE],
 					now->styles[CSS_PSEUDO_ELEMENT_NONE]);
-				/* (narrow, at the top: what they take from it
-				 * changed, and there are more under it than
-				 * would be selected again: its part is built
-				 * again, or the whole tree, at once) */
+				/* (narrow, at the top, what they take from it
+				 * changed: they are composed again unless its
+				 * custom properties changed too, which their
+				 * selection reads) */
+				if (down && p->narrow && n == top)
+					p->compose = customs_same(
+						p->s[p->n - 1].old->styles[
+						CSS_PSEUDO_ELEMENT_NONE],
+						now->styles[
+						CSS_PSEUDO_ELEMENT_NONE]);
+				/* (and there are more under it than would be
+				 * selected, or composed, again: its part is
+				 * built again, or the whole tree, at once) */
 				if (down && p->narrow && n == top &&
-						!elements_within(top,
+						!elements_within(top, p->compose ?
+						RESTYLE_MOST_COMPOSED :
 						RESTYLE_MOST_ELEMENTS)) {
 					ok = false;
 					break;
@@ -2568,7 +2651,8 @@ static bool paint_boxes(struct paint *p, struct box *b, struct box *last,
 static bool paint_in_place(html_content *c, dom_node *top, bool narrow,
 		struct area *area, bool *apart, bool *laid)
 {
-	struct paint p = { c, NULL, 0, 0, NULL, 0, 0, false, narrow, false };
+	struct paint p = { c, NULL, 0, 0, NULL, 0, 0, false, narrow, false,
+			false, 0 };
 	struct box *b = box_for_node(top), *pb;
 	const css_computed_style *parent = NULL, *root = NULL;
 	dom_node *pe;
@@ -2651,6 +2735,8 @@ static bool paint_in_place(html_content *c, dom_node *top, bool narrow,
 	}
 	for (unsigned i = 0; i < p.n; i++)
 		css_select_results_destroy(ok ? p.s[i].old : p.s[i].now);
+	if (ok && c->restyle != NULL)
+		c->restyle->composed += p.composed;
 	free(p.s);
 	free(p.index);
 	if (ok && narrow && html_keep_checking())
