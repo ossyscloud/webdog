@@ -87,4 +87,34 @@ setTimeout(function () {
   }, 1200);
 }, 1500);
 </script>
+<div id="hdiv" style="display: none"><iframe id="hd1" src="frame.html?hid1"></iframe></div>
+<iframe id="hd2" class="side" style="top: 150px; visibility: hidden" src="frame.html?hid2"></iframe>
+<script>
+// (Frames not shown, by an ancestor's display: none or their own visibility: hidden: each loads as a shown one does,
+// its element hears load once with its page's window and document, its script runs, and messages go both ways; the
+// first's src changed, and one put in where it is not shown, load too; none is drawn, which the runner sees.)
+var hid = { hid1: [], hid2: [], hid3: [], hid4: [] };
+window.addEventListener("message", function (e) {
+  var m = String(e.data).split(" ");
+  if (!hid[m[1]]) return;
+  hid[m[1]].push(m[0] + (m[2] ? ":" + m[2] : ""));
+  if (m[0] === "hello") e.source.postMessage("ping", "*");
+});
+function hidLoads(f) {
+  f.addEventListener("load", function () {
+    var w = f.contentWindow, k = w.key;
+    if (!hid[k]) return;
+    hid[k].push("load:" + w.location.search + ":" + (f.contentDocument === w.document && f.contentDocument.body !== null));
+    if (k === "hid1") setTimeout(function () { f.src = "frame.html?hid3"; }, 100);
+  });
+}
+hidLoads(document.getElementById("hd1")); hidLoads(document.getElementById("hd2"));
+setTimeout(function () { var f = document.createElement("iframe"); hidLoads(f); f.src = "frame.html?hid4"; document.getElementById("hdiv").appendChild(f); }, 300);
+setTimeout(function () {
+  T("frames.hidden-loaded", function () {
+    var r = ["hid1", "hid2", "hid3", "hid4"].map(function (k) { return hid[k].slice().sort().join(); }).join(" / ");
+    return r === "echo:ping,hello,load:?hid1:true / echo:ping,hello,load:?hid2:true / echo:ping,hello,load:?hid3:true / echo:ping,hello,load:?hid4:true" || r;
+  });
+}, 4000);
+</script>
 </body></html>

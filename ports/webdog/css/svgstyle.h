@@ -73,10 +73,17 @@ struct dom_node *html_svg_root_of(struct html_content *c, struct dom_node *n);
 /**
  * The data: URL of an svg element's picture, its elements styled, under its
  * own style (that of its box); was, referenced, if it is that; NULL if it
- * cannot be written.
+ * cannot be written. As the box tree is built again, the picture it had
+ * (was) is given without being written again if nothing it is made from has
+ * changed since it was made: the element keeps, as user data, a digest of
+ * its subtree (names, attributes, text), its box's styles and the number
+ * html/keep.c had given then; the picture is kept if the subtree's digest
+ * and the box's style are the same and keep.c says what is under the element
+ * keeps its styles (nothing at it, above it or inside it changed since).
+ * With WEBDOG_STYLE=check it is written all the same and compared.
  */
 struct nsurl *html_svg_url(struct html_content *c, struct dom_node *svg,
-		const css_computed_style *style, struct nsurl *was);
+		struct box *box, struct nsurl *was);
 
 /**
  * An inline SVG's picture made again from its elements and their styles

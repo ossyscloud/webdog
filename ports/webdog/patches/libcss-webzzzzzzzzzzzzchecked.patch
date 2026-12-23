@@ -1,0 +1,14 @@
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -1760,9 +1760,9 @@
+ 			"focus-visible", "placeholder-shown", "indeterminate",
+ 			"required", "optional", "read-only", "read-write",
+ 			"open", "modal", "popover-open", "valid", "invalid",
+-			NULL };
++			"default", NULL };
+ 		/* (interned once, and kept, as never_name is) */
+-		static lwc_string *names[13];
++		static lwc_string *names[14];
+ 		const char *d = lwc_string_data(qname.name);
+ 		size_t n = lwc_string_length(qname.name);
+ 		for (int k = 0; states[k] != NULL; k++) {

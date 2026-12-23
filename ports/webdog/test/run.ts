@@ -432,7 +432,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
-    : page === "frames.html" ? ["frames.restyled", "frames.added", "frames.kept-resized", "frames.removed", "frames.added-shown", "frames.srcdoc-drawn", "frames.srcdoc-rewritten-drawn", "frames.written-drawn", "frames.dom-drawn", "frames.srcdoc-changed-drawn"]
+    : page === "frames.html" ? ["frames.restyled", "frames.added", "frames.kept-resized", "frames.removed", "frames.added-shown", "frames.srcdoc-drawn", "frames.srcdoc-rewritten-drawn", "frames.written-drawn", "frames.dom-drawn", "frames.srcdoc-changed-drawn", "frames.hidden-not-drawn"]
     : page === "frameset.html" ? ["frameset.src-shown", "frameset.cols", "frameset.added-shown", "frameset.removed", "frameset.nested"]
     : page === "geometry.html" ? ["geometry.scrolled-shown"]
     : page === "css.html" ? ["css.var-root-shown", "css.var-inherit-shown", "css.var-fallback-shown", "css.var-cycle-shown", "css.var-short-shown", "css.var-script-shown",
@@ -442,7 +442,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "fonts.html" ? ["fonts.cjk-drawn", "fonts.emoji-colour"] // (fonts)
     : page === "calc.html" ? ["calc.painted"]
     : page === "rebuild.html" ? ["rebuild.drawn"]
-    : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-drawn", "svg.css-class", "svg.css-var", "svg.css-current-color", "svg.css-over-attribute", "svg.css-style-attribute", "svg.css-stroke", "svg.css-fill-opacity", "svg.css-gradient", "svg.css-fill-rule", "svg.css-display-none", "svg.css-use-inherits", "svg.css-changed-drawn"]
+    : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-drawn", "svg.css-class", "svg.css-var", "svg.css-current-color", "svg.css-over-attribute", "svg.css-style-attribute", "svg.css-stroke", "svg.css-fill-opacity", "svg.css-gradient", "svg.css-fill-rule", "svg.css-display-none", "svg.css-use-inherits", "svg.css-changed-drawn", "svg.kept-drawn"]
     : page === "partial.html" ? ["partial.picture-drawn", "partial.shrunk-no-trail", "partial.moved-no-trail", "partial.hidden-gone", "partial.shown-drawn"]
     : page === "grid.html" ? ["grid.painted"]
     : page === "state.html" ? ["state.svg-hover-drawn", "state.svg-unhover-drawn"]
@@ -502,6 +502,8 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       // (The kept frame, 200 by 60 at first, is 300 by 100 now.)
       results["frames.kept-resized"] = { ok: at(0x2050e0) > 300 * 100 * 0.8, info: `${at(0x2050e0)} blue pixels` };
       results["frames.removed"] = { ok: at(0xe02050) === 0, info: `${at(0xe02050)} red pixels` };
+      // (the frames not shown, loaded all the same: frames.hidden-loaded)
+      results["frames.hidden-not-drawn"] = { ok: at(0x9030a0) === 0, info: `${at(0x9030a0)} purple pixels` };
       results["frames.added-shown"] = { ok: at(0x20c040) > box, info: `${at(0x20c040)} green pixels` };
       // (The frames of no address, each 100 by 40: the srcdoc one's markup, the document written into it, and its attribute changed; the
       // one script wrote into, and the one it filled through the DOM.)
@@ -734,6 +736,12 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
         const was = [0xff00ff, 0xff00fe, 0xff00fd, 0xff00fc, 0xff00fb, 0xff00fa].map((c) => at(c));
         results["svg.css-changed-drawn"] = { ok: now.every((n) => Math.abs(n - 400) <= 4) && was.every((n) => n === 0), info: `${now.join(", ")} pixels of the new colours, ${was.join(", ")} of the old` };
       }
+      {
+        // (#kp's pictures, kept as its part was built again, then four of them changed as it was built again: svg.kept)
+        const now = [0xc06090, 0x6090c0, 0x90c060, 0xb06040, 0x40a0a0].map((c) => at(c));
+        const was = [0xff00f9, 0xff00f8, 0xff00f7, 0xff00f6].map((c) => at(c));
+        results["svg.kept-drawn"] = { ok: now.every((n) => Math.abs(n - 400) <= 4) && was.every((n) => n === 0), info: `${now.join(", ")} pixels of the new colours, ${was.join(", ")} of the old` };
+      }
       results["colour.alpha-fill"] = { ok: Math.abs(around(127, 127, 255) - 5000) <= 10, info: `${around(127, 127, 255)} pixels of the half-blue fill` };
       results["colour.alpha-faint"] = { ok: around(240, 240, 240) >= 4990 && around(240, 240, 240) <= 5040 && at(0) < 3000, info: `${around(240, 240, 240)} faint grey pixels, ${at(0)} black` };
       results["colour.alpha-border"] = { ok: around(127, 191, 127, 2) >= 2650 && around(127, 191, 127, 2) <= 2810, info: `${around(127, 191, 127, 2)} pixels of the half-green border` };
@@ -959,6 +967,12 @@ async function userInput(id: number, out: () => string): Promise<void> {
   await act("wheel", { ...at(500, 60), dy: 1 }, 700);
   // (the send buttons of a form with a required field empty, then of one with novalidate, whose submit event the
   // page prevents)
+  // (a radio button of a form's group, then one of a group with no form, then that group's prevented one, then the
+  // form's reset button)
+  await click(140, 130, 1, 300);
+  await click(270, 130, 1, 300);
+  await click(300, 130, 1, 300);
+  await click(185, 130, 1, 500);
   await click(440, 232, 1, 700);
   await click(560, 232, 1, 700);
   // (a form's button and a link whose target names the frame #tfr)

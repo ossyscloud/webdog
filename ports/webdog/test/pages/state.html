@@ -36,6 +36,11 @@ body { margin: 0; font: 14px sans-serif; }
 #vf input:valid { width: 41px; }
 #vf:invalid { border-left-width: 7px; }
 #vf select:invalid { margin-left: 3px; }
+/* (checkedness and selectedness, the elements' own: :checked by them, [checked] and :default by the attributes) */
+#ck { position: absolute; left: 600px; top: 380px; }
+#ck input { margin: 0; }
+#ck input:checked { margin-left: 5px; }
+#ck input[checked] { margin-top: 3px; }
 </style></head>
 <body>
 <div class="b" id="h"></div>
@@ -47,6 +52,7 @@ body { margin: 0; font: 14px sans-serif; }
 <div class="b" id="ih"><svg class="ic" width="20" height="20"><path id="ihp" d="M0 0h20v20H0z"/></svg></div>
 <!-- (before the buttons: Tab from the last goes round to #tab1) -->
 <form id="vf"><input type="email" id="ve" required><input id="vp" pattern="[0-9]{3}" value="12a"><input type="number" id="vn" min="1" max="5" value="7"><input type="email" id="vok" value="a@b.co"><input id="vq"><input id="vd" required disabled><input type="checkbox" id="vc" required><select id="vs" required><option value="">choose</option><option>one</option></select></form>
+<form id="ck"><input type="checkbox" id="ck1" checked><input type="radio" name="g" id="ckr1" checked><input type="radio" name="g" id="ckr2"><select id="cks"><option id="cko1">a</option><option id="cko2" selected>b</option></select></form>
 <details id="det"><summary>More</summary><p id="detp">inside</p></details>
 <button class="b" id="open">dialog</button>
 <button class="b" id="pop" popovertarget="pp">popover</button>
@@ -201,6 +207,28 @@ $("ih").addEventListener("mouseenter", function () { ic = counts(); when(functio
 $("ih").addEventListener("mouseleave", function () { when(function () { return getComputedStyle($("ihp")).fill === "rgb(96, 64, 160)"; }, function () {
   T("state.svg-unhover", function () { return getComputedStyle($("ihp")).fill === "rgb(96, 64, 160)" || getComputedStyle($("ihp")).fill; });
 }); });
+// (checkedness is the input's own, defaultChecked and [checked] the attribute's; a script setting it, a radio button's
+// group following, a clone, an option's selectedness, a click() prevented or not, and a form's reset)
+T("state.checkedness", function () {
+  var ck1 = $("ck1"), r1 = $("ckr1"), r2 = $("ckr2"), s = $("cks"), o1 = $("cko1"), o2 = $("cko2"), r = [], resets = 0;
+  var ml = function (e) { return getComputedStyle(e).marginLeft + "/" + getComputedStyle(e).marginTop; };
+  ck1.checked = false; ck1.setAttribute("checked", "");
+  r.push(ck1.checked, ck1.defaultChecked, ck1.matches(":checked"), ck1.matches(":default"), ml(ck1), ck1.cloneNode().checked);
+  r2.checked = true;
+  r.push(r1.checked, r1.hasAttribute("checked"), ml(r1), ml(r2));
+  o1.selected = true;
+  r.push(o2.selected, o2.defaultSelected, s.selectedIndex, o1.matches(":checked"), o2.matches(":default"));
+  var fresh = document.createElement("input"); fresh.type = "checkbox";
+  fresh.setAttribute("checked", ""); r.push(fresh.checked); fresh.removeAttribute("checked"); r.push(fresh.checked);
+  var heard = [];
+  fresh.addEventListener("change", function () { heard.push("change"); });
+  fresh.click(); r.push(fresh.checked);
+  fresh.addEventListener("click", function (e) { e.preventDefault(); }); fresh.click(); r.push(fresh.checked, heard.join());
+  $("ck").addEventListener("reset", function () { resets++; });
+  $("ck").reset();
+  r.push(ck1.checked, r1.checked, r2.checked, o2.selected, s.selectedIndex, resets, ml(ck1), ml(r2));
+  return r.join() === "false,true,false,true,0px/3px,false,false,true,0px/3px,5px/0px,false,true,0,true,true,true,false,true,true,change,true,true,false,true,1,1,5px/3px,0px/0px" || r.join();
+});
 R("state.ready", true);
 </script>
 </body></html>

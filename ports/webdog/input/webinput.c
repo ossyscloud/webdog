@@ -401,8 +401,10 @@ void html_input_mouse(struct html_content *html, browser_mouse_state mouse, int 
 	dom_node_unref(at);
 }
 
-/* The control a click ticked (before its click event), and its document. */
+/* The control a click ticked (before its click event), and its document; for a radio button, the one its group had
+ * checked before (a reference, or NULL). */
 static struct form_control *toggled;
+static struct dom_node *toggled_prev;
 
 bool html_input_click(struct html_content *html, browser_mouse_state mouse, int x, int y, struct dom_node *node)
 {
@@ -447,16 +449,29 @@ bool html_input_click(struct html_content *html, browser_mouse_state mouse, int 
 	return ok;
 }
 
-/* A check box or radio button was ticked or unticked: :checked (a radio button's group, all of it). */
+/* A check box or radio button was ticked or unticked: its gadget, a radio button's group's (unchecked by libdom),
+ * and :checked (html/webstate.c). */
 static void checked_changed(struct form_control *control)
 {
 	if (control->html == NULL || control->node == NULL) return;
-	if (control->type == GADGET_RADIO && control->form != NULL) {
-		for (struct form_control *o = control->form->controls; o != NULL; o = o->next)
-			if (o->type == GADGET_RADIO && o->node != NULL) html_state_changed(control->html, o->node, CSS_STATE_CHECKED | CSS_STATE_VALID);
-		return;
-	}
-	html_state_changed(control->html, control->node, CSS_STATE_CHECKED | CSS_STATE_VALID);
+	html_state_checked(control->html, control->node, true);
+}
+
+struct radio_find { struct dom_node *checked; };
+static void radio_found(dom_html_input_element *m, void *pw)
+{
+	struct radio_find *f = pw;
+	bool on = false;
+	if (f->checked == NULL && dom_html_input_element_get_checked(m, &on) == DOM_NO_ERR && on) f->checked = dom_node_ref(m);
+}
+
+void html_input_radio_before(struct form_control *control)
+{
+	struct radio_find f = { NULL };
+	if (toggled_prev != NULL) { dom_node_unref(toggled_prev); toggled_prev = NULL; }
+	if (control == NULL || control->node == NULL) return;
+	dom_html_input_element_radio_group((dom_html_input_element *)control->node, radio_found, &f);
+	toggled_prev = f.checked;
 }
 
 void html_input_toggled(struct form_control *control)
@@ -468,21 +483,39 @@ void html_input_toggled(struct form_control *control)
 void html_input_click_done(struct html_content *html, bool prevented)
 {
 	struct form_control *c = toggled;
+	struct dom_node *prev = toggled_prev;
 	toggled = NULL;
-	if (c == NULL || c->html != html) return;
+	toggled_prev = NULL;
+	if (c == NULL || c->html != html) { if (prev != NULL) dom_node_unref(prev); return; }
 	if (prevented) {
-		/* (A check box is put back as it was; a radio button, which unticked another, is left.) */
+		/* (A check box is put back as it was; a radio button too, and the one its group had checked before.) */
 		if (c->type == GADGET_CHECKBOX) {
 			c->selected = !c->selected;
 			dom_html_input_element_set_checked((dom_html_input_element *)c->node, c->selected);
 			if (c->box != NULL) html__redraw_a_box(html, c->box);
 			checked_changed(c);
+		} else if (c->type == GADGET_RADIO) {
+			if (prev != NULL && prev != c->node) dom_html_input_element_set_checked((dom_html_input_element *)prev, true);
+			else dom_html_input_element_set_checked((dom_html_input_element *)c->node, false);
+			checked_changed(c);
 		}
+		if (prev != NULL) dom_node_unref(prev);
 		return;
 	}
+	if (prev != NULL) dom_node_unref(prev);
 	if (html->jsthread == NULL) return;
 	enqueue(html, c->node, "input", 3, true, NULL, NULL, NULL);
 	enqueue(html, c->node, "change", 3, true, NULL, NULL, NULL);
+}
+
+void html_input_reset(struct html_content *html, struct form *form)
+{
+	struct dom_node *f = form != NULL ? form->node : NULL;
+	if (html == NULL || f == NULL) return;
+	dom_node_ref(f);
+	struct html_input_details d = { .type = "reset", .kind = 3 };
+	if (fire(f, &d, true, true)) html_state_form_reset(html, f);
+	dom_node_unref(f);
 }
 
 /* ---- the keyboard -------------------------------------------------------------- */
@@ -718,9 +751,9 @@ void html_input_text_changed(struct html_content *html, struct form_control *con
 
 void html_input_form_changed(struct html_content *html, struct form_control *control, bool input)
 {
-	/* (a choice in a select: :valid and :invalid, if a rule tests them) */
+	/* (a choice in a select: its options' :checked, and :valid and :invalid, if a rule tests them) */
 	if (input && control != NULL && control->node != NULL && control->type == GADGET_SELECT)
-		html_state_changed(html, control->node, CSS_STATE_VALID);
+		html_state_options_changed(html, control->node);
 	if (control == NULL || control->node == NULL || html->jsthread == NULL) return;
 	if (!input) {
 		/* (Return in a text field: its change, if the user changed it.) */

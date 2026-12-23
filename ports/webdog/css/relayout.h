@@ -119,6 +119,7 @@ enum relayout_part {
 				 * selected (html/svgstyle.c; within parts,
 				 * whole or given in place) */
 	RELAYOUT_SVG_REPLACE,	/**< their pictures asked for (the same) */
+	RELAYOUT_SVG_KEPT,	/**< their pictures kept, not written again */
 	RELAYOUT_N
 };
 

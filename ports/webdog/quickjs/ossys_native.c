@@ -3262,12 +3262,15 @@ static duk_ret_t n_computed_style(duk_context *ctx)
  * origin as a number, the browser window's address, for which ossys.js makes a stand-in that can only post
  * messages, navigate it and look at its relatives. */
 
-/* The page a browser window shows now (its current content's, or the one it is loading, whose scripts
- * run before it is shown), or NULL. */
+/* The page a browser window has now (the one it is loading, whose scripts run before it is shown, else its
+ * current content's), or NULL. */
 static struct page *page_of_bw(struct browser_window *bw)
 {
 	if (bw == NULL) return NULL;
-	struct hlcache_handle *h[2] = { bw->current_content, bw->loading_content };
+	/* (A page that is loading, once its scripts run, is the window's: what is sent there, and what a frame's
+	 * contentWindow is, are its, as a browser's are from the moment a navigation's document is made; the page it
+	 * replaces stays shown until it is ready, but is gone for scripts.) */
+	struct hlcache_handle *h[2] = { bw->loading_content, bw->current_content };
 	for (int i = 0; i < 2; i++) {
 		if (h[i] == NULL || content_get_type(h[i]) != CONTENT_HTML) continue;
 		struct html_content *c = (struct html_content *)hlcache_handle_get_content(h[i]);
@@ -3594,25 +3597,50 @@ static duk_ret_t n_srcdoc(duk_context *ctx)
 	return 1;
 }
 
-/* A frame's page has loaded: its element (in the page above) hears of it as a task, as a browser's does. */
+/* A frame's page has loaded: its element (in the page above) hears of it as a task, as a browser's does, once
+ * that page is the one its window shows. (A page fires its own load before its box tree is made, in steps, and
+ * its window takes it as its current page only when that is done: delivered before then, the element's
+ * listeners found the window's old page, its address and document, and a frame navigated by a link or a
+ * form seemed to load its old page twice.) */
 struct framed {
 	struct browser_window *to;
 	struct html_content *page;
 	struct dom_node *node;
+	struct browser_window *from;	/* the frame's window */
+	struct html_content *child;	/* the page that loaded */
+	unsigned tries;
 	struct framed *next;
 };
 static struct framed *framed, **framed_end = &framed;
 
+/* Whether a window shows a page (1), is still making it ready (0), or has neither (-1). */
+static int framed_state(struct browser_window *bw, struct html_content *child)
+{
+	if (!bw_known(bw)) return -1;
+	if (bw->current_content != NULL && (struct html_content *)hlcache_handle_get_content(bw->current_content) == child) return 1;
+	if (bw->loading_content != NULL && (struct html_content *)hlcache_handle_get_content(bw->loading_content) == child) return 0;
+	return -1;
+}
+
 static void framed_deliver(void *pw)
 {
 	(void)pw;
-	struct framed *f = framed;
+	struct framed *f = framed, *later = NULL, **later_end = &later;
 	framed = NULL;
 	framed_end = &framed;
 	while (f != NULL) {
 		struct framed *next = f->next;
+		int state = framed_state(f->from, f->child);
+		if (state == 0 && ++f->tries <= 500) {
+			/* (not yet its window's page: again in 10 ms, for 5 s at most) */
+			f->next = NULL;
+			*later_end = f;
+			later_end = &f->next;
+			f = next;
+			continue;
+		}
 		struct page *p = page_of_bw(f->to);
-		if (p != NULL && p->htmlc == f->page) {
+		if (state == 1 && p != NULL && p->htmlc == f->page) {
 			duk_context *ctx = p->ctx;
 			duk_quickjs_prepare(ctx);
 			duk_get_global_string(ctx, "__ossys");
@@ -3625,6 +3653,14 @@ static void framed_deliver(void *pw)
 		dom_node_unref(f->node);
 		free(f);
 		f = next;
+	}
+	if (later != NULL) {
+		/* (before anything queued while these were delivered) */
+		bool idle = framed == NULL;
+		*later_end = framed;
+		if (framed == NULL) framed_end = later_end;
+		framed = later;
+		if (idle) guit->misc->schedule(10, framed_deliver, NULL);
 	}
 }
 
@@ -3640,6 +3676,8 @@ static duk_ret_t n_frame_loaded(duk_context *ctx)
 	f->to = bw->parent;
 	f->page = up->htmlc;
 	f->node = dom_node_ref(bw->iframe_node);
+	f->from = bw;
+	f->child = p->htmlc;
 	if (framed == NULL) guit->misc->schedule(0, framed_deliver, NULL);
 	*framed_end = f;
 	framed_end = &f->next;
@@ -3759,7 +3797,7 @@ void ossys_native_media_changed(struct html_content *c)
 /* state(what, element, arg): "is" (arg a pseudo-class's name), "focus" (arg: as by the keyboard), "blur",
  * "focused", "modal", "popover", "indeterminate" (arg: on), "changed" (arg: libcss's CSS_STATE_ bits),
  * "clicked" (a script's click() not prevented), "close" (a dialog), "counts" (parts built again, restyled
- * in place, wholes: for the tests), "validity" (html_state_validity's bits), "custom" (arg: a custom
+ * in place, wholes, composed, inline SVGs' pictures kept: for the tests), "validity" (html_state_validity's bits), "custom" (arg: a custom
  * validity message set). */
 static duk_ret_t n_state(duk_context *ctx)
 {
@@ -3797,6 +3835,7 @@ static duk_ret_t n_state(duk_context *ctx)
 		duk_push_uint(ctx, pa); duk_put_prop_index(ctx, -2, 1);
 		duk_push_uint(ctx, w); duk_put_prop_index(ctx, -2, 2);
 		duk_push_uint(ctx, co); duk_put_prop_index(ctx, -2, 3);
+		duk_push_uint(ctx, html_keep_svg_count(c)); duk_put_prop_index(ctx, -2, 4);
 		return 1;
 	}
 	if (n == NULL) return 0;
@@ -3825,7 +3864,15 @@ static duk_ret_t n_state(duk_context *ctx)
 		uint32_t bits = (uint32_t)duk_to_uint(ctx, 2);
 		/* (a value a script set is not the user's: tooLong and tooShort) */
 		if (bits & 0x100) { html_state_value_edited(c, n, false); html_state_value_set(c, n); }
+		/* (checkedness and selectedness are the elements' own, not their attributes: what shows them, and a
+		 * radio button's group or a select's other options, which setting them may have changed, are told) */
+		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+		dom_html_element_get_tag_type((dom_html_element *)n, &tag);
+		if (tag == DOM_HTML_ELEMENT_TYPE_INPUT && (bits & 0x40)) html_state_checked(c, n, true);
+		else if (tag == DOM_HTML_ELEMENT_TYPE_OPTION || tag == DOM_HTML_ELEMENT_TYPE_SELECT) html_state_options_changed(c, n);
 		html_state_changed(c, n, bits);
+	} else if (strcmp(what, "reset") == 0) {
+		html_state_form_reset(c, n);
 	} else if (strcmp(what, "clicked") == 0) {
 		html_state_clicked(c, n);
 	} else if (strcmp(what, "close") == 0) {

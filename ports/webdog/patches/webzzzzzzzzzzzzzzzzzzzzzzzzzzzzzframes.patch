@@ -1,0 +1,568 @@
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -507,6 +507,10 @@
+ 		nsurl_unref(f->url);
+ 		f->url = NULL;
+ 	}
++	if (f->node != NULL) {
++		dom_node_unref(f->node);
++		f->node = NULL;
++	}
+ 
+ 	return 0;
+ }
+@@ -1109,13 +1113,16 @@
+ }
+ 
+ /**
+- * Inline subwindow [16.5].
++ * OSSys: an iframe element's descriptor, added to the content's list: for
++ * one shown, with its box; for one not shown (display: none, its own or an
++ * ancestor's, or visibility: hidden), with none, so that it has a window and
++ * loads as a shown one does, though nothing of it is laid out or drawn.
++ *
++ * \return 1 if one was made, 0 if the element needs none (no address, and no
++ * window a target made), -1 if memory ran out
+  */
+-static bool
+-box_iframe(dom_node *n,
+-	   html_content *content,
+-	   struct box *box,
+-	   bool *convert_children)
++static int
++iframe_descriptor(dom_node *n, html_content *content, struct box *box)
+ {
+ 	nsurl *url;
+ 	dom_string *s;
+@@ -1123,18 +1130,6 @@
+ 	struct content_html_iframe *iframe;
+ 	int i;
+ 
+-	if (box->style && ns_computed_display(box->style,
+-			box_is_root(n)) == CSS_DISPLAY_NONE)
+-		return true;
+-
+-	if (box->style &&
+-	    css_computed_visibility(box->style) == CSS_VISIBILITY_HIDDEN) {
+-		/* Don't create iframe discriptors for invisible iframes
+-		 * TODO: handle hidden iframes at browser_window generation
+-		 * time instead? */
+-		return true;
+-	}
+-
+ 	/* get frame URL (OSSys: a srcdoc attribute wins over src, and its markup is
+ 	 * fetched as about:srcdoc/<n>; a frame with no src, or about:blank, has a
+ 	 * window only when script gave it a document, as its wd-doc attribute says) */
+@@ -1145,14 +1140,14 @@
+ 					nsurl_access(content->base_url)));
+ 		dom_string_unref(s);
+ 		if (url == NULL)
+-			return false;
++			return -1;
+ 	} else {
+ 		err = dom_element_get_attribute(n, corestring_dom_src, &s);
+ 		if (err == DOM_NO_ERR && s != NULL) {
+ 			if (box_extract_link(content, s, content->base_url,
+ 					&url) == false) {
+ 				dom_string_unref(s);
+-				return false;
++				return -1;
+ 			}
+ 			dom_string_unref(s);
+ 		}
+@@ -1173,26 +1168,27 @@
+ 		if (iframe_window_key() == NULL || dom_node_get_user_data(n,
+ 				iframe_window_key(), &mark) != DOM_NO_ERR ||
+ 				mark == NULL)
+-			return true;
++			return 0;
+ 	}
+ 
+ 	/* don't include ourself */
+ 	if (url != NULL && nsurl_compare(content->base_url, url,
+ 			NSURL_COMPLETE)) {
+ 		nsurl_unref(url);
+-		return true;
++		return 0;
+ 	}
+ 
+ 	/* create a new iframe */
+ 	iframe = talloc(content->bctx, struct content_html_iframe);
+ 	if (iframe == NULL) {
+ 		nsurl_unref(url);
+-		return false;
++		return -1;
+ 	}
+ 
+ 	talloc_set_destructor(iframe, box_iframes_talloc_destructor);
+ 
+ 	iframe->box = box;
++	iframe->node = dom_node_ref(n);
+ 	iframe->margin_width = 0;
+ 	iframe->margin_height = 0;
+ 	iframe->name = NULL;
+@@ -1251,6 +1247,36 @@
+ 		dom_string_unref(s);
+ 	}
+ 
++	return 1;
++}
++
++/**
++ * Inline subwindow [16.5].
++ */
++static bool
++box_iframe(dom_node *n,
++	   html_content *content,
++	   struct box *box,
++	   bool *convert_children)
++{
++	int made;
++
++	/* (OSSys: an iframe not shown has a window all the same, with no
++	 * box: html_iframes_unshown) */
++	if (box->style && ns_computed_display(box->style,
++			box_is_root(n)) == CSS_DISPLAY_NONE)
++		return true;
++
++	if (box->style &&
++	    css_computed_visibility(box->style) == CSS_VISIBILITY_HIDDEN)
++		return true;
++
++	made = iframe_descriptor(n, content, box);
++	if (made < 0)
++		return false;
++	if (made == 0)
++		return true;
++
+ 	/* box */
+ 	assert(box->style);
+ 	box->flags |= IFRAME;
+@@ -1263,6 +1289,133 @@
+ }
+ 
+ 
++/* (OSSys) Whether a node is inside a template element (its contents are
++ * not the document's). */
++static bool iframe_in_template(dom_node *n)
++{
++	dom_node *p = dom_node_ref(n), *up;
++	bool in = false;
++	while (p != NULL && !in) {
++		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++		up = NULL;
++		if (dom_node_get_parent_node(p, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(p);
++		p = up;
++		if (p != NULL && dom_html_element_get_tag_type(p, &tag) ==
++				DOM_NO_ERR && tag == DOM_HTML_ELEMENT_TYPE_TEMPLATE)
++			in = true;
++	}
++	if (p != NULL)
++		dom_node_unref(p);
++	return in;
++}
++
++/* exported function documented in html/box_special.h */
++void html_iframes_hidden_change(html_content *content, dom_node *n,
++		bool removed)
++{
++	struct content_html_iframe *cur;
++	bool boxless = false;
++	dom_node *at, *next;
++	for (cur = content->iframe; cur != NULL && !boxless; cur = cur->next)
++		boxless = cur->box == NULL;
++	/* (with none not shown, only an iframe put in matters) */
++	if (removed && !boxless)
++		return;
++	if (boxless && !removed) {
++		html_iframes_changed(content);
++		return;
++	}
++	/* (the element and what is under it, for an iframe) */
++	at = dom_node_ref(n);
++	while (at != NULL) {
++		dom_node_type type = DOM_TEXT_NODE;
++		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++		if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE &&
++				dom_html_element_get_tag_type(at, &tag) ==
++				DOM_NO_ERR && tag == DOM_HTML_ELEMENT_TYPE_IFRAME) {
++			dom_node_unref(at);
++			html_iframes_changed(content);
++			return;
++		}
++		next = NULL;
++		if (type == DOM_ELEMENT_NODE &&
++				dom_node_get_first_child(at, &next) == DOM_NO_ERR &&
++				next != NULL) {
++			dom_node_unref(at);
++			at = next;
++			continue;
++		}
++		while (at != NULL) {
++			if (at == n) {
++				dom_node_unref(at);
++				at = NULL;
++				break;
++			}
++			next = NULL;
++			if (dom_node_get_next_sibling(at, &next) == DOM_NO_ERR &&
++					next != NULL) {
++				dom_node_unref(at);
++				at = next;
++				break;
++			}
++			if (dom_node_get_parent_node(at, &next) != DOM_NO_ERR)
++				next = NULL;
++			dom_node_unref(at);
++			at = next;
++		}
++	}
++}
++
++/* exported function documented in html/box_special.h */
++nserror html_iframes_unshown(html_content *content)
++{
++	struct content_html_iframe **at = &content->iframe, *cur;
++	dom_nodelist *list = NULL;
++	dom_string *tag = NULL;
++	uint32_t length = 0, i;
++	nserror ret = NSERROR_OK;
++
++	if (content->document == NULL || content->bctx == NULL)
++		return NSERROR_OK;
++	/* (those made before, by an earlier pass, made again) */
++	while ((cur = *at) != NULL) {
++		if (cur->box == NULL) {
++			*at = cur->next;
++			talloc_free(cur);
++		} else {
++			at = &cur->next;
++		}
++	}
++	if (dom_string_create_interned((const uint8_t *) "iframe", 6, &tag) !=
++			DOM_NO_ERR)
++		return NSERROR_NOMEM;
++	if (dom_document_get_elements_by_tag_name(content->document, tag,
++			&list) != DOM_NO_ERR || list == NULL ||
++			dom_nodelist_get_length(list, &length) != DOM_NO_ERR)
++		length = 0;
++	for (i = 0; i < length; i++) {
++		dom_node *n = NULL;
++		bool has = false;
++		if (dom_nodelist_item(list, i, &n) != DOM_NO_ERR || n == NULL)
++			continue;
++		for (cur = content->iframe; cur != NULL && !has;
++				cur = cur->next)
++			has = cur->node == n;
++		if (!has && !iframe_in_template(n) &&
++				iframe_descriptor(n, content, NULL) < 0)
++			ret = NSERROR_NOMEM;
++		dom_node_unref(n);
++	}
++	if (list != NULL)
++		dom_nodelist_unref(list);
++	dom_string_unref(tag);
++	return ret;
++}
++
++
+ /**
+  * Embedded image [13.2].
+  */
+@@ -1918,7 +2071,9 @@
+ 		gadget->data.select.current->initial_selected =
+ 			gadget->data.select.current->selected = true;
+ 		gadget->data.select.num_selected = 1;
+-		dom_html_option_element_set_selected(
++		/* (OSSys: as a select does, its selectedness without its
++		 * dirtiness, which is a script's or the user's) */
++		dom_html_option_element_set_selectedness(
+ 				gadget->data.select.current->node, true);
+ 	}
+ 
+@@ -2056,7 +2211,7 @@
+ 	/* (built again: the picture it had, kept if it comes out the same,
+ 	 * else shown until the new one is ready, html_object_replace) */
+ 	had = html_object_of_node(content, n);
+-	url = html_svg_url(content, n, box->style,
++	url = html_svg_url(content, n, box,
+ 			had != NULL ? hlcache_handle_get_url(had) : NULL);
+ 	if (url == NULL)
+ 		return true;
+--- a/content/handlers/html/box_special.h
++++ b/content/handlers/html/box_special.h
+@@ -32,4 +32,28 @@
+  */
+ bool convert_special_elements(dom_node *node, html_content *content, struct box *box, bool *convert_children);
+ 
++/**
++ * OSSys: the iframe elements of the document that were not given a box (not
++ * shown: display: none, their own or an ancestor's, or visibility: hidden)
++ * are given descriptors without one in the content's iframe list, so that
++ * each has a window, loaded as a shown one's is, though nothing of it is laid
++ * out or drawn. Those an earlier call made are made again.
++ */
++nserror html_iframes_unshown(html_content *content);
++
++/**
++ * OSSys: an iframe element was put in, taken out, or had an attribute
++ * changed, where the box tree may not be built again for it (inside an
++ * element not shown): the unshown iframes' windows follow, soon.
++ */
++void html_iframes_changed(html_content *content);
++
++/**
++ * OSSys: an element not shown changed (n, its attributes or its children),
++ * or n is being taken out: if an iframe not shown may be put in, taken out or
++ * changed by it, html_iframes_changed.
++ */
++void html_iframes_hidden_change(html_content *content, struct dom_node *n,
++		bool removed);
++
+ #endif
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -39,6 +39,7 @@
+ #include "html/restyle.h"
+ #include "html/keep.h"
+ #include "html/private.h"
++#include "html/box_special.h"
+ #include "html/object.h"
+ #include "html/img_choose.h"
+ #include "html/css.h"
+@@ -868,6 +869,9 @@
+ 		html_css_node_removed(htmlc, (dom_node *)node);
+ 		/* (what :has() matches may change: html/restyle.c) */
+ 		html_restyle_subtree(htmlc, (dom_node *)node);
++		/* (an iframe not shown taken out: its window closes,
++		 * box_special.c) */
++		html_iframes_hidden_change(htmlc, (dom_node *)node, true);
+ 		if (htmlc->jsthread != NULL)
+ 			ossys_native_elements_changed(htmlc, (dom_node *)node, 1, evt);
+ 		dom_node_unref(node);
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -1997,31 +1997,15 @@
+ /* private interface described in html/form_internal.h */
+ void form_radio_set(struct form_control *radio)
+ {
+-	struct form_control *control;
+-
+ 	assert(radio);
+-	if (!radio->form)
+-		return;
+ 
+ 	if (radio->selected)
+ 		return;
+ 
+-	for (control = radio->form->controls; control;
+-			control = control->next) {
+-		if (control->type != GADGET_RADIO)
+-			continue;
+-		if (control == radio)
+-			continue;
+-		if (strcmp(control->name, radio->name) != 0)
+-			continue;
+-
+-		if (control->selected) {
+-			control->selected = false;
+-			dom_html_input_element_set_checked(control->node, false);
+-			html__redraw_a_box(radio->html, control->box);
+-		}
+-	}
+-
++	/* (OSSys: checkedness is the element's own; libdom unchecks the
++	 * others of its group, with a form or without, as it is checked, and
++	 * their gadgets and :checked follow: html_state_checked, which the
++	 * caller's html_input_toggled calls) */
+ 	radio->selected = true;
+ 	dom_html_input_element_set_checked(radio->node, true);
+ 	html__redraw_a_box(radio->html, radio->box);
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -70,6 +70,7 @@
+ #include "html/interaction.h"
+ #include "html/box.h"
+ #include "html/box_construct.h"
++#include "html/box_special.h"
+ #include "html/box_inspect.h"
+ #include "html/html_layer.h"
+ #include "html/form_internal.h"
+@@ -292,6 +293,9 @@
+ 	/* (OSSys) animations start, before the first layout */
+ 	html_anim_restyled(c, NULL);
+ 
++	/* (OSSys) iframes not shown have windows too (box_special.c) */
++	html_iframes_unshown(c);
++
+ 	content_set_ready(&c->base);
+ 
+ 	html_proceed_to_done(c);
+@@ -1330,6 +1334,36 @@
+ 	c->rebuild_old_bctx = NULL;
+ }
+ 
++/* OSSys: the windows of the iframes not shown follow what changed (an
++ * iframe put in or taken out, or its address changed, inside an element not
++ * shown, where the box tree is not built again for it): their descriptors
++ * are made again, and the windows go with them. */
++static void html_iframes_follow(void *p)
++{
++	html_content *c = p;
++	if (c->box_conversion_context != NULL || c->base.locked ||
++	    c->reflowing || c->rebuild_pending) {
++		/* (later; a rebuild does it itself) */
++		guit->misc->schedule(HTML_RESTYLE_DELAY_MS,
++				html_iframes_follow, c);
++		return;
++	}
++	if (c->layout == NULL || c->bctx == NULL || !c->had_initial_layout)
++		return;
++	html_iframes_unshown(c);
++	if (c->bw != NULL && c->page == NULL &&
++	    browser_window_get_content(c->bw) != NULL &&
++	    hlcache_handle_get_content(browser_window_get_content(c->bw)) ==
++	    &c->base)
++		browser_window_rebuild_iframes(c->bw);
++}
++
++/* exported function documented in html/box_special.h */
++void html_iframes_changed(html_content *c)
++{
++	guit->misc->schedule(HTML_RESTYLE_DELAY_MS, html_iframes_follow, c);
++}
++
+ static void html_rebuild_done(html_content *c, bool success)
+ {
+ 	uint64_t now;
+@@ -1366,6 +1400,8 @@
+ 	c->focus_type = HTML_FOCUS_SELF;
+ 	c->focus_owner.self = true;
+ 	c->visible_select_menu = NULL;
++	/* (OSSys) iframes not shown have windows too (box_special.c) */
++	html_iframes_unshown(c);
+ 	/* The iframes' windows go over to the new tree (while the old one
+ 	 * still exists): those of the page this content is in a window as. */
+ 	if (c->bw != NULL && c->page == NULL &&
+@@ -1754,6 +1790,8 @@
+ 		guit->misc->schedule(-1, html_rebuild, html);
+ 		html->rebuild_pending = false;
+ 	}
++	/* (OSSys) the unshown iframes' windows follow no more */
++	guit->misc->schedule(-1, html_iframes_follow, html);
+ 	html_restyle_destroy(html);
+ 	html_keep_destroy(html);
+ 	html_cq_destroy(html);
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -156,7 +156,8 @@
+  * Inline frame list (iframe tag)
+  */
+ struct content_html_iframe {
+-	struct box *box;
++	struct box *box;	/** (OSSys) NULL for an iframe not shown */
++	struct dom_node *node;	/** (OSSys) its element (a reference) */
+ 
+ 	int margin_width;	/** frame margin width */
+ 	int margin_height;	/** frame margin height */
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -576,6 +576,7 @@
+ 		      ACTION_NONE,
+ 		      ACTION_NOSEND, /**< do not send status and pointer message */
+ 		      ACTION_SUBMIT,
++		      ACTION_RESET,
+ 		      ACTION_GO,
+ 		      ACTION_JS,
+ 		} action;
+@@ -883,6 +884,11 @@
+ 		mas->result.status = messages_get("FormRadio");
+ 		if (mouse & BROWSER_MOUSE_CLICK_1) {
+ 			bool was = mas->gadget.control->selected;
++			/* (OSSys: the radio button its group had checked,
++			 * put back if the click's default is prevented) */
++			if (!was) {
++				html_input_radio_before(mas->gadget.control);
++			}
+ 			form_radio_set(mas->gadget.control);
+ 			if (!was) {
+ 				html_input_toggled(mas->gadget.control);
+@@ -972,6 +978,11 @@
+ 
+ 	case GADGET_RESET:
+ 		mas->result.status = messages_get("FormReset");
++		/* (OSSys: its form reset, after the click event) */
++		if ((mouse & BROWSER_MOUSE_CLICK_1) &&
++		    mas->gadget.control->form != NULL) {
++			mas->result.action = ACTION_RESET;
++		}
+ 		break;
+ 
+ 	case GADGET_FILE:
+@@ -1463,6 +1474,11 @@
+ 	 * and must therefore be done after set_status/pointer
+ 	 */
+ 	switch (mas.result.action) {
++	case ACTION_RESET:
++		/* (OSSys) its reset event, then the form reset (webinput.c) */
++		html_input_reset(html, mas.gadget.control->form);
++		break;
++
+ 	case ACTION_SUBMIT:
+ 		/* (OSSys) the form's constraints checked, and its submit
+ 		 * event, first (webinput.c) */
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -229,13 +229,16 @@
+ 	if (window->box != NULL && window->box->iframe == window) {
+ 		window->box->iframe = NULL;
+ 	}
++	/* (one not shown has no box: it is neither laid out nor drawn) */
+ 	window->box = cur->box;
+-	cur->box->iframe = window;
+-	if (window->iframe_node != cur->box->node) {
++	if (cur->box != NULL) {
++		cur->box->iframe = window;
++	}
++	if (window->iframe_node != cur->node) {
+ 		if (window->iframe_node != NULL) {
+ 			dom_node_unref(window->iframe_node);
+ 		}
+-		window->iframe_node = cur->box->node;
++		window->iframe_node = cur->node;
+ 		if (window->iframe_node != NULL) {
+ 			dom_node_ref(window->iframe_node);
+ 		}
+@@ -378,12 +381,14 @@
+ 		bw->iframes[index++] = window;
+ 		bw->iframe_count = index;
+ 
+-		/* iframe dimensions */
+-		box_bounds(window->box, &rect);
+-
+-		browser_window_set_position(window, rect.x0, rect.y0);
+-		browser_window_set_dimensions(window, rect.x1 - rect.x0,
+-				rect.y1 - rect.y0);
++		/* iframe dimensions (OSSys: none for one not shown) */
++		if (window->box != NULL) {
++			box_bounds(window->box, &rect);
++
++			browser_window_set_position(window, rect.x0, rect.y0);
++			browser_window_set_dimensions(window,
++					rect.x1 - rect.x0, rect.y1 - rect.y0);
++		}
+ 	}
+ 
+ 	/* calculate dimensions */
+@@ -545,7 +550,7 @@
+ 		for (i = 0; i < bw->iframe_count; i++) {
+ 			old = bw->iframes[i];
+ 			if (old != NULL && old->iframe_node != NULL &&
+-			    old->iframe_node == cur->box->node) {
++			    old->iframe_node == cur->node) {
+ 				window = old;
+ 				bw->iframes[i] = NULL;
+ 				break;

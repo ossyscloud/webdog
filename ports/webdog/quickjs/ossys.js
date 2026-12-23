@@ -853,6 +853,8 @@ function matchCompound(e, c, scope) {
 		case "scope": if (e !== scope && !(scope && scope.nodeType === DOCUMENT && e === document.documentElement)) return false; break;
 		case "empty": if (e.firstChild) return false; break;
 		case "checked": if (!(e.checked || e.selected)) return false; break;
+		/* (by the attributes, which a reset gives: not a form's default button) */
+		case "default": if (!(e.localName === "input" && /^(checkbox|radio)$/i.test(e.type) ? e.hasAttribute("checked") : e.localName === "option" && e.hasAttribute("selected"))) return false; break;
 		case "disabled": if (!e.hasAttribute("disabled")) return false; break;
 		case "enabled": if (e.hasAttribute("disabled")) return false; break;
 		case "link": case "any-link": if (!(/^(a|area)$/i.test(e.nodeName) && e.hasAttribute("href"))) return false; break;
@@ -3431,13 +3433,42 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 	getter(DocumentP, "activeElement", function () { return (this === G.document && (N.focused() || S("focused"))) || activeElement || this.body; });
 	/* (a.download reflects the attribute that names the file a link saves: the bindings' own is a stub.) */
 	getter(protoOf("HTMLAnchorElement") || HTMLElementP, "download", function () { return this.getAttribute("download") || ""; }, function (v) { this.setAttribute("download", String(v)); });
+	/* (A form's reset: its reset event, then each control whose form owner it is put back as its attributes
+	 * have it, its dirty value, checkedness and selectedness forgotten: html/webstate.c.) */
+	const FormPr = protoOf("HTMLFormElement");
+	if (FormPr) def(FormPr, "reset", function reset() { if (this.dispatchEvent(new Event("reset", { bubbles: true, cancelable: true }))) S("reset", this); });
+	/* (The radio buttons of one's group: the same name and form owner.) */
+	const radioGroup = (r) => r.name === "" ? [r] : Array.from((r.ownerDocument || document).getElementsByTagName("input")).filter((e) => e === r || (String(e.type).toLowerCase() === "radio" && e.name === r.name && e.form === r.form));
+	const clicking = new WeakSet();
 	def(HTMLElementP, "click", function () {
-		if (this.hasAttribute("disabled")) return;
-		if (this.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }))) {
-			/* (A link with the download attribute is saved, as a click on it does.) */
-			if (this.localName === "a" && this.hasAttribute("download") && this.hasAttribute("href")) N.download(this.getAttribute("href"), this.getAttribute("download"));
-			else S("clicked", this);
+		if (this.hasAttribute("disabled") || clicking.has(this)) return;
+		/* (A check box or radio button is ticked before its click event, and put back if a listener prevents
+		 * it; else input and change follow. A reset button resets its form.) */
+		const type = this.localName === "input" ? String(this.type).toLowerCase() : this.localName === "button" ? this.type : "";
+		let undo = null;
+		if (this.localName === "input" && type === "checkbox") {
+			const was = this.checked;
+			this.checked = !was;
+			undo = () => { this.checked = was; };
+		} else if (this.localName === "input" && type === "radio" && !this.checked) {
+			const prev = radioGroup(this).find((e) => e !== this && e.checked) || null;
+			this.checked = true;
+			undo = () => { if (prev) prev.checked = true; else this.checked = false; };
 		}
+		clicking.add(this);
+		let ok;
+		try { ok = this.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })); } finally { clicking.delete(this); }
+		if (!ok) { if (undo) undo(); return; }
+		if (undo) {
+			this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+			this.dispatchEvent(new Event("change", { bubbles: true }));
+		} else if (type === "reset") {
+			const f = this.form || this.closest("form");
+			if (f) f.reset();
+		} else if (this.localName === "a" && this.hasAttribute("download") && this.hasAttribute("href")) {
+			/* (A link with the download attribute is saved, as a click on it does.) */
+			N.download(this.getAttribute("href"), this.getAttribute("download"));
+		} else S("clicked", this);
 	});
 	/* (A property a script sets that a state is read from: the state is told.) */
 	const after = (P, name, bits) => {

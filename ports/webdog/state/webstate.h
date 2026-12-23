@@ -137,6 +137,31 @@ void html_state_value_edited(struct html_content *c, struct dom_node *n, bool us
  */
 void html_state_value_set(struct html_content *c, struct dom_node *n);
 
+/**
+ * An input's checkedness was set (by a script, a form's reset, the user, or
+ * its checked attribute while it followed that): it (self) and a radio
+ * button's group, which setting it may have changed, told: their gadgets
+ * and :checked.
+ */
+void html_state_checked(struct html_content *c, struct dom_node *n, bool self);
+
+/**
+ * An option's selectedness (or a select's, by its value or selectedIndex)
+ * was set: the select's gadget shows its options as they are, and each
+ * option's :checked (and the select's :valid, :invalid) are told. n is the
+ * option or the select.
+ */
+void html_state_options_changed(struct html_content *c, struct dom_node *n);
+
+/** A select's options' selectedness put back as a form's reset does. */
+void html_state_select_reset(struct html_content *c, struct dom_node *n);
+
+/**
+ * A form's reset (form.reset(), a reset button), its reset event heard and
+ * not prevented: each control whose form owner it is put back as it was.
+ */
+void html_state_form_reset(struct html_content *c, struct dom_node *form);
+
 /** A form control's custom validity message set (or cleared) by a script. */
 void html_state_set_custom_error(struct html_content *c, struct dom_node *n, bool on);
 

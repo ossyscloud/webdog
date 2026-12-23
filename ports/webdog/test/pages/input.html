@@ -12,10 +12,15 @@ body { margin: 0; font: 14px sans-serif; }
 #t2 { left: 240px; top: 160px; width: 120px; height: 24px; }
 #lnk { left: 20px; top: 210px; width: 100px; height: 20px; background: #f0e060; }
 #done { left: 20px; top: 250px; width: 100px; height: 30px; background: #e04040; }
+#rf input, #rf button, .fl { position: absolute; top: 120px; width: 20px; height: 20px; margin: 0; }
 </style></head>
 <body>
 <div id="box"></div><div id="box2"></div>
 <input type="checkbox" id="cb1"><input type="checkbox" id="cb2">
+<!-- (radio buttons clicked: their group's checkedness, not its attributes; then the form reset by its button; a
+group with no form, whose last button's click is prevented) -->
+<form id="rf"><input type="radio" name="rg" id="rg1" checked style="left: 100px"><input type="radio" name="rg" id="rg2" style="left: 130px"><button type="reset" id="rrb" style="left: 160px; width: 50px">reset</button></form>
+<input type="radio" name="fl" id="fl1" class="fl" checked style="left: 230px"><input type="radio" name="fl" id="fl2" class="fl" style="left: 260px"><input type="radio" name="fl" id="fl3" class="fl" style="left: 290px">
 <input type="text" id="t1" value="" minlength="2"><input type="text" id="t2" value="">
 <a id="lnk" href="#navigated">link</a>
 <div id="done"></div>
@@ -56,6 +61,12 @@ document.getElementById("box2").addEventListener("click", note);
 var cb1 = document.getElementById("cb1"), cb2 = document.getElementById("cb2");
 ["click", "input", "change"].forEach(function (type) { cb1.addEventListener(type, note); cb2.addEventListener(type, note); });
 cb2.addEventListener("click", function (e) { e.preventDefault(); });
+var rg1 = document.getElementById("rg1"), rg2 = document.getElementById("rg2"), fl1 = document.getElementById("fl1"), fl2 = document.getElementById("fl2"), fl3 = document.getElementById("fl3");
+var rgSeen = null, rgReset = null, flSeen = null;
+rg2.addEventListener("change", function () { rgSeen = [rg1.checked, rg2.checked, rg1.hasAttribute("checked"), rg1.matches(":default"), rg2.matches(":checked"), rg1.matches(":checked")].join(); });
+document.getElementById("rf").addEventListener("reset", function (e) { setTimeout(function () { rgReset = [e.type, rg1.checked, rg2.checked].join(); }, 100); });
+fl2.addEventListener("change", function () { flSeen = [fl1.checked, fl2.checked, fl3.checked].join(); });
+fl3.addEventListener("click", function (e) { e.preventDefault(); });
 var t1 = document.getElementById("t1"), t2 = document.getElementById("t2");
 ["focus", "blur", "keydown", "keypress", "keyup", "input", "change"].forEach(function (type) { t1.addEventListener(type, note); });
 ["keydown", "input"].forEach(function (type) { t2.addEventListener(type, note); });
@@ -95,6 +106,9 @@ function report() {
   T("input.mouseout-leave", function () { var o = order("box", ["mouseout", "mouseleave"]); return o.indexOf("mouseout,mouseleave") === 0 || o; });
   T("input.checkbox", function () { return (order("cb1", ["click", "input", "change"]) === "click,input,change" && cb1.checked === true && of("change", "cb1")[0].checked === true) || order("cb1", ["click", "input", "change"]) + " " + cb1.checked; });
   T("input.checkbox-prevented", function () { return (cb2.checked === false && of("change", "cb2").length === 0) || cb2.checked + " " + order("cb2", ["click", "input", "change"]); });
+  // (a radio button clicked unchecks its group's checked one, whose attribute stays (:default); a reset puts it back;
+  // with no form the same, and a click prevented puts the group back as it was)
+  T("input.radio-group", function () { return (rgSeen === "false,true,true,true,true,false" && rgReset === "reset,true,false" && rg1.checked && flSeen === "false,true,false" && fl2.checked && !fl3.checked && !fl1.checked) || [rgSeen, rgReset, flSeen, fl1.checked, fl2.checked, fl3.checked].join(" "); });
   T("input.focus", function () { return (of("focus", "t1").length === 1 && focusedSeen === t1) || of("focus", "t1").length + " " + (focusedSeen && focusedSeen.id); });
   T("input.keydown", function () { var k = of("keydown", "t1")[0]; return (k && k.e instanceof KeyboardEvent && k.e.key === "h" && k.e.code === "KeyH" && k.e.keyCode === 72 && k.e.repeat === false) || (k && [k.e.key, k.e.code, k.e.keyCode].join()); });
   T("input.keypress", function () { var k = of("keypress", "t1")[0]; return (k && k.e.key === "h" && k.e.charCode === 104 && k.e.which === 104) || (k && [k.e.key, k.e.charCode].join()); });
@@ -117,8 +131,9 @@ function report() {
     return (subs.join() === "invalid:sfi:false,submit:nf:true:nfb" && focusedInvalid === "sfi" && location.search === "") || subs.join() + " " + focusedInvalid + " " + location.search;
   });
   T("input.link-prevented", function () { return (location.hash === "" && of("click", "lnk").length === 1) || location.hash; });
-  // (a frame not shown, and one with no document: each has a window when a target names it)
-  T("input.target-hidden-frame", function () { return hidLoads.join() === "?via=script4" || hidLoads.join(); });
+  // (a frame not shown, which loads its own page as a shown one does, then what a target sends it; and one with no
+  // document, which has a window when a target names it)
+  T("input.target-hidden-frame", function () { return hidLoads.join() === "?via=hidden,?via=script4" || hidLoads.join(); });
   T("input.target-blank-frame", function () { return blkLoads[blkLoads.length - 1] === "?via=script5" || blkLoads.join(); });
   T("input.target-frame", function () { return (tfLoads.join() === "?via=none,?via=form,?via=link,?via=script,?via=made,?via=script3" && location.search === "") || tfLoads.join() + " " + location.search; });
 }
@@ -133,8 +148,7 @@ document.getElementById("hid").addEventListener("load", function () {
 });
 document.getElementById("tfr").addEventListener("load", function () {
   var q = ""; try { q = document.getElementById("tfr").contentWindow.location.search; } catch (e) { q = "?unreadable"; }
-  // (once in a few runs a frame's load is heard twice for one page: counted once here)
-  if (tfLoads[tfLoads.length - 1] !== q) tfLoads.push(q);
+  tfLoads.push(q);
   if (q === "?via=link") setTimeout(function () { document.getElementById("tform2").submit(); }, 100);
   // (and an iframe made by script, named, then a form naming it submitted by script)
   if (q === "?via=script") {
@@ -143,7 +157,7 @@ document.getElementById("tfr").addEventListener("load", function () {
     f.style.cssText = "position: absolute; left: 620px; top: 260px; width: 60px; height: 20px; border: 0";
     f.addEventListener("load", function () {
       var q3 = ""; try { q3 = f.contentWindow.location.search; } catch (e) { q3 = "?unreadable"; }
-      if (tfLoads[tfLoads.length - 1] !== q3) tfLoads.push(q3);
+      tfLoads.push(q3);
       if (q3 === "?via=made") document.getElementById("tform3").submit();
       if (q3 === "?via=script3") { document.getElementById("tform4").submit(); document.getElementById("tform5").submit(); }
     });

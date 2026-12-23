@@ -98,6 +98,10 @@ void html_input_mouse(struct html_content *html, browser_mouse_state mouse,
 bool html_input_click(struct html_content *html, browser_mouse_state mouse,
 		int x, int y, struct dom_node *node);
 
+/** A radio button is about to be checked by a click: the one its group has checked now is kept, to be put back
+ * if the click's default is prevented. */
+void html_input_radio_before(struct form_control *control);
+
 /** A check box or radio button was ticked by a click (before the click event). */
 void html_input_toggled(struct form_control *control);
 
@@ -136,6 +140,10 @@ void html_input_focus_moved(struct html_content *html, struct dom_node *from, st
 eturn whether the form is to be submitted
  */
 bool html_input_submit(struct html_content *html, struct form *form, struct form_control *submitter);
+
+/** The user resets a form (a reset button clicked): its reset event, then, unless a script prevented it, each
+ * control whose form owner it is put back as it was (html_state_form_reset). */
+void html_input_reset(struct html_content *html, struct form *form);
 
 /** Whether Shift is held, as the front end last said. */
 bool html_input_shift(void);

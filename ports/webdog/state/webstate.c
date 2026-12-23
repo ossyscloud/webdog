@@ -38,6 +38,8 @@
 #include "css/select.h"
 #include "utils/log.h"
 #include "utils/nsurl.h"
+#include "utils/messages.h"
+#include "utils/talloc.h"
 #include "netsurf/content.h"
 #include "netsurf/keypress.h"
 #include "netsurf/mouse.h"
@@ -1265,6 +1267,21 @@ css_error html_state_node_has(void *pw, void *node, lwc_string *name,
 		*match = (tag == DOM_HTML_ELEMENT_TYPE_DETAILS ||
 				tag == DOM_HTML_ELEMENT_TYPE_DIALOG) &&
 				has_attr(n, "open");
+	} else if (IS("default")) {
+		/* (a check box or radio button with the checked attribute, an
+		 * option with the selected attribute: what a reset gives;
+		 * not a form's default button) */
+		char t[24];
+		dom_html_element_type tag = tag_of(n);
+		if (tag == DOM_HTML_ELEMENT_TYPE_INPUT) {
+			input_type(n, t, sizeof t);
+			*match = (strcmp(t, "checkbox") == 0 ||
+					strcmp(t, "radio") == 0) &&
+					has_attr(n, "checked");
+		} else {
+			*match = tag == DOM_HTML_ELEMENT_TYPE_OPTION &&
+					has_attr(n, "selected");
+		}
 	} else if (IS("placeholder-shown")) {
 		*match = is_text_field(n) && has_attr(n, "placeholder") &&
 				value_empty(n);
@@ -1728,6 +1745,318 @@ void html_state_value_set(html_content *c, dom_node *n)
 		return;
 	form_gadget_sync_with_dom(box->gadget);
 	html__redraw_a_box(c, box);
+}
+
+/* ---- checkedness, and a form's reset ------------------------------------------- */
+
+/* An input's checkedness told where it shows: its gadget (ticked or not, drawn
+ * again) and :checked (and :valid, :invalid, a radio button's group's). */
+static void checked_told(html_content *c, dom_node *n)
+{
+	struct box *b = box_for_node(n);
+	bool on = false;
+	if (dom_html_input_element_get_checked((dom_html_input_element *) n,
+			&on) != DOM_NO_ERR)
+		return;
+	if (b != NULL && b->node == n && b->gadget != NULL &&
+			(b->gadget->type == GADGET_CHECKBOX ||
+			 b->gadget->type == GADGET_RADIO) &&
+			b->gadget->selected != on) {
+		b->gadget->selected = on;
+		html__redraw_a_box(c, b);
+	}
+	html_state_changed(c, n, CSS_STATE_CHECKED | CSS_STATE_VALID);
+}
+
+struct checked_walk {
+	html_content *c;
+	dom_node *skip;
+	unsigned n;
+};
+
+static void checked_member(dom_html_input_element *m, void *pw)
+{
+	struct checked_walk *w = pw;
+	w->n++;
+	if ((dom_node *) m != w->skip)
+		checked_told(w->c, (dom_node *) m);
+}
+
+/* exported interface documented in html/webstate.h */
+void html_state_checked(html_content *c, dom_node *n, bool self)
+{
+	struct checked_walk w = { c, self ? NULL : n, 0 };
+	char t[24];
+	if (c == NULL || n == NULL || tag_of(n) != DOM_HTML_ELEMENT_TYPE_INPUT)
+		return;
+	input_type(n, t, sizeof t);
+	if (strcmp(t, "radio") == 0)
+		dom_html_input_element_radio_group((dom_html_input_element *) n,
+				checked_member, &w);
+	/* (a check box, or a radio button with no group) */
+	if (w.n == 0 && self)
+		checked_told(c, n);
+}
+
+/* The select an option is in (its parent, or its optgroup's), or n if it is
+ * a select; else NULL. Not a reference. */
+static dom_node *select_of(dom_node *n)
+{
+	dom_node *p = n;
+	if (tag_of(n) == DOM_HTML_ELEMENT_TYPE_SELECT)
+		return n;
+	if (tag_of(n) != DOM_HTML_ELEMENT_TYPE_OPTION)
+		return NULL;
+	for (int up = 0; up < 2; up++) {
+		dom_node *q = NULL;
+		if (dom_node_get_parent_node(p, &q) != DOM_NO_ERR || q == NULL)
+			return NULL;
+		dom_node_unref(q); /* (held by the tree) */
+		p = q;
+		if (tag_of(p) == DOM_HTML_ELEMENT_TYPE_SELECT)
+			return p;
+		if (tag_of(p) != DOM_HTML_ELEMENT_TYPE_OPTGROUP)
+			return NULL;
+	}
+	return NULL;
+}
+
+/* Calls back for each option of a select, in tree order (its children, and
+ * its optgroups' children). */
+static void each_option(dom_node *sel, void (*cb)(dom_node *o, void *pw),
+		void *pw)
+{
+	dom_node *e = NULL, *next;
+	if (dom_node_get_first_child(sel, &e) != DOM_NO_ERR)
+		e = NULL;
+	while (e != NULL) {
+		dom_html_element_type tag = tag_of(e);
+		if (tag == DOM_HTML_ELEMENT_TYPE_OPTION) {
+			cb(e, pw);
+		} else if (tag == DOM_HTML_ELEMENT_TYPE_OPTGROUP) {
+			dom_node *k = NULL, *kn;
+			if (dom_node_get_first_child(e, &k) != DOM_NO_ERR)
+				k = NULL;
+			while (k != NULL) {
+				if (tag_of(k) == DOM_HTML_ELEMENT_TYPE_OPTION)
+					cb(k, pw);
+				if (dom_node_get_next_sibling(k, &kn) !=
+						DOM_NO_ERR)
+					kn = NULL;
+				dom_node_unref(k);
+				k = kn;
+			}
+		}
+		if (dom_node_get_next_sibling(e, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(e);
+		e = next;
+	}
+}
+
+static void option_told(dom_node *o, void *pw)
+{
+	html_state_changed(pw, o, CSS_STATE_CHECKED);
+}
+
+static void option_reset(dom_node *o, void *pw)
+{
+	(void) pw;
+	dom_html_option_element_reset((dom_html_option_element *) o);
+}
+
+/* exported interface documented in html/webstate.h */
+void html_state_options_changed(html_content *c, dom_node *n)
+{
+	dom_node *sel = n != NULL ? select_of(n) : NULL;
+	struct box *b;
+	struct form_control *g;
+	struct form_option *o, *first = NULL;
+	unsigned count = 0;
+	if (c == NULL || sel == NULL)
+		return;
+	dom_node_ref(sel);
+	b = box_for_node(sel);
+	g = (b != NULL && b->node == sel && b->gadget != NULL &&
+			b->gadget->type == GADGET_SELECT) ? b->gadget : NULL;
+	if (g != NULL) {
+		/* (its gadget: what is selected, what it shows) */
+		g->data.select.current = NULL;
+		for (o = g->data.select.items; o != NULL; o = o->next) {
+			bool on = false;
+			if (o->node == NULL || dom_html_option_element_get_selected(
+					(dom_html_option_element *) o->node,
+					&on) != DOM_NO_ERR)
+				on = false;
+			o->selected = on;
+			if (on) {
+				count++;
+				g->data.select.current = o;
+			}
+			if (first == NULL)
+				first = o;
+		}
+		/* (a select showing one option shows the first when none is
+		 * selected, and has it selected, as the box tree made it) */
+		if (count == 0 && !g->data.select.multiple && first != NULL &&
+				first->node != NULL) {
+			dom_html_option_element_set_selectedness(
+					(dom_html_option_element *) first->node,
+					true);
+			first->selected = true;
+			g->data.select.current = first;
+			count = 1;
+		}
+		g->data.select.num_selected = count;
+		if (b->children != NULL && b->children->children != NULL) {
+			struct box *text = b->children->children;
+			const char *t = count == 0 ? messages_get("Form_None") :
+					count == 1 ? g->data.select.current->text :
+					messages_get("Form_Many");
+			char *now = talloc_strdup(c->bctx, t != NULL ? t : "");
+			if (now != NULL) {
+				talloc_free(text->text);
+				text->text = now;
+				text->length = strlen(now);
+			}
+			text->width = b->width;
+		}
+		html__redraw_a_box(c, b);
+	}
+	/* (:checked of each option, :valid and :invalid of the select) */
+	each_option(sel, option_told, c);
+	html_state_changed(c, sel, CSS_STATE_VALID);
+	dom_node_unref(sel);
+}
+
+/* exported interface documented in html/webstate.h */
+void html_state_select_reset(html_content *c, dom_node *sel)
+{
+	/* (each option in tree order: in a select showing one, the last
+	 * selected wins) */
+	each_option(sel, option_reset, NULL);
+	html_state_options_changed(c, sel);
+}
+
+/* Whether a form control's form owner is f: the form its form attribute
+ * names, if it has one, else the nearest form it is in. */
+static bool form_owner_is(html_content *c, dom_node *e, dom_node *f)
+{
+	char id[256];
+	if (attr(e, "form", id, sizeof id)) {
+		dom_string *s = NULL;
+		dom_element *named = NULL;
+		if (id[0] == 0 || c->document == NULL ||
+				dom_string_create((const uint8_t *) id,
+				strlen(id), &s) != DOM_NO_ERR)
+			return false;
+		if (dom_document_get_element_by_id((dom_document *) c->document,
+				s, &named) != DOM_NO_ERR)
+			named = NULL;
+		dom_string_unref(s);
+		if (named == NULL)
+			return false;
+		dom_node_unref(named); /* (held by the tree) */
+		return (dom_node *) named == f &&
+				tag_of(f) == DOM_HTML_ELEMENT_TYPE_FORM;
+	}
+	for (dom_node *p = e; p != NULL; ) {
+		dom_node *up = NULL;
+		if (p != e && tag_of(p) == DOM_HTML_ELEMENT_TYPE_FORM)
+			return p == f;
+		if (dom_node_get_parent_node(p, &up) != DOM_NO_ERR)
+			up = NULL;
+		if (up != NULL)
+			dom_node_unref(up); /* (held by the tree) */
+		p = up;
+	}
+	return false;
+}
+
+/* One control put back as it was (its dirty flags cleared, its value and
+ * checkedness, its options' selectedness from their attributes). */
+static void reset_control(html_content *c, dom_node *e)
+{
+	switch (tag_of(e)) {
+	case DOM_HTML_ELEMENT_TYPE_INPUT:
+		if (dom_html_input_element_reset((dom_html_input_element *) e) !=
+				DOM_NO_ERR)
+			return;
+		html_state_checked(c, e, true);
+		break;
+	case DOM_HTML_ELEMENT_TYPE_TEXTAREA: {
+		dom_string *d = NULL;
+		if (dom_html_text_area_element_get_default_value(
+				(dom_html_text_area_element *) e, &d) !=
+				DOM_NO_ERR)
+			return;
+		dom_html_text_area_element_set_value(
+				(dom_html_text_area_element *) e, d);
+		if (d != NULL)
+			dom_string_unref(d);
+		break;
+	}
+	case DOM_HTML_ELEMENT_TYPE_SELECT:
+		html_state_select_reset(c, e);
+		return;
+	default:
+		return;
+	}
+	html_state_value_edited(c, e, false);
+	html_state_value_set(c, e);
+	html_state_changed(c, e, CSS_STATE_VALID | CSS_STATE_PLACEHOLDER);
+}
+
+/* exported interface documented in html/webstate.h */
+void html_state_form_reset(html_content *c, dom_node *form)
+{
+	dom_element *root = NULL;
+	dom_node *n;
+	if (c == NULL || form == NULL || c->document == NULL ||
+			dom_document_get_document_element(
+			(dom_document *) c->document, &root) != DOM_NO_ERR ||
+			root == NULL)
+		return;
+	dom_node_ref(form);
+	/* (each control in document order whose form owner is the form) */
+	n = (dom_node *) root;
+	while (n != NULL) {
+		dom_node *next = NULL;
+		dom_node_type type;
+		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
+				type == DOM_ELEMENT_NODE) {
+			dom_html_element_type tag = tag_of(n);
+			if ((tag == DOM_HTML_ELEMENT_TYPE_INPUT ||
+					tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA ||
+					tag == DOM_HTML_ELEMENT_TYPE_SELECT) &&
+					form_owner_is(c, n, form))
+				reset_control(c, n);
+			if (dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
+					next != NULL) {
+				dom_node_unref(n);
+				n = next;
+				continue;
+			}
+		}
+		while (n != NULL) {
+			dom_node *up = NULL;
+			if (n == (dom_node *) root) {
+				dom_node_unref(n);
+				n = NULL;
+				break;
+			}
+			if (dom_node_get_next_sibling(n, &next) == DOM_NO_ERR &&
+					next != NULL) {
+				dom_node_unref(n);
+				n = next;
+				break;
+			}
+			dom_node_get_parent_node(n, &up);
+			dom_node_unref(n);
+			n = up;
+		}
+	}
+	dom_node_unref(form);
 }
 
 void html_state_set_custom_error(html_content *c, dom_node *n, bool on)

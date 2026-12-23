@@ -49,6 +49,7 @@
 #include "html/shadow.h"
 #include "html/relayout.h"
 #include "html/svgstyle.h"
+#include "html/keep.h"
 
 #define SVG_NS "http://www.w3.org/2000/svg"
 #define SVG_NS_LEN 26
@@ -554,6 +555,125 @@ static void write_node(struct svgw *w, dom_node *n,
 		css_select_results_destroy(res);
 }
 
+/* ---- pictures kept ------------------------------------------------------ */
+
+/* What an svg element's picture was last made from (on the element, as user
+ * data): a digest of its subtree (names, attributes, text), the styles of
+ * its box (shared), and the number html/keep.c had given when it was made, or
+ * last found the same; and the picture's address. */
+struct svg_kept {
+	uint64_t digest;
+	unsigned seq;
+	css_select_results *styles;
+	nsurl *url;
+};
+
+static void kept_free(struct svg_kept *k)
+{
+	if (k == NULL)
+		return;
+	if (k->styles != NULL)
+		css_select_results_destroy(k->styles);
+	if (k->url != NULL)
+		nsurl_unref(k->url);
+	free(k);
+}
+
+static void kept_handler(dom_node_operation op, dom_string *key, void *data,
+		struct dom_node *src, struct dom_node *dst)
+{
+	(void) key;
+	(void) src;
+	(void) dst;
+	/* (a clone has none of its own) */
+	if (op == DOM_NODE_DELETED)
+		kept_free(data);
+}
+
+static dom_string *kept_key(void)
+{
+	static dom_string *key;
+	if (key == NULL && dom_string_create_interned(
+			(const uint8_t *) "__ns_key_svg_kept", 17, &key) !=
+			DOM_NO_ERR)
+		key = NULL;
+	return key;
+}
+
+static uint64_t fnv(uint64_t h, const void *p, size_t n)
+{
+	const uint8_t *b = p;
+	for (size_t i = 0; i < n; i++)
+		h = (h ^ b[i]) * 1099511628211ull;
+	return h;
+}
+
+static uint64_t fnv_string(uint64_t h, dom_string *s)
+{
+	size_t n = s != NULL ? dom_string_byte_length(s) : 0;
+	h = fnv(h, &n, sizeof n);
+	return s != NULL ? fnv(h, dom_string_data(s), n) : h;
+}
+
+/* The digest of what is under an svg element and it: what write_node reads
+ * of them (every element's name and attributes, every text). */
+static uint64_t subtree_digest(dom_node *n, uint64_t h, int depth)
+{
+	dom_node_type type;
+	dom_node *ch, *next;
+	dom_string *s = NULL;
+	dom_namednodemap *attrs = NULL;
+	uint32_t na = 0;
+
+	if (depth > SVG_DEPTH || dom_node_get_node_type(n, &type) != DOM_NO_ERR)
+		return h;
+	h = fnv(h, &type, sizeof type);
+	if (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE) {
+		if (dom_node_get_node_value(n, &s) == DOM_NO_ERR) {
+			h = fnv_string(h, s);
+			if (s != NULL)
+				dom_string_unref(s);
+		}
+		return h;
+	}
+	if (type != DOM_ELEMENT_NODE)
+		return h;
+	if (dom_node_get_local_name(n, &s) == DOM_NO_ERR) {
+		h = fnv_string(h, s);
+		if (s != NULL)
+			dom_string_unref(s);
+	}
+	if (dom_node_get_attributes(n, &attrs) == DOM_NO_ERR && attrs != NULL)
+		dom_namednodemap_get_length(attrs, &na);
+	h = fnv(h, &na, sizeof na);
+	for (uint32_t i = 0; i < na; i++) {
+		dom_node *a = NULL;
+		dom_string *an = NULL, *av = NULL;
+		if (dom_namednodemap_item(attrs, i, &a) != DOM_NO_ERR || a == NULL)
+			continue;
+		if (dom_node_get_node_name(a, &an) == DOM_NO_ERR)
+			h = fnv_string(h, an);
+		if (dom_node_get_node_value(a, &av) == DOM_NO_ERR)
+			h = fnv_string(h, av);
+		if (an != NULL) dom_string_unref(an);
+		if (av != NULL) dom_string_unref(av);
+		dom_node_unref(a);
+	}
+	if (attrs != NULL)
+		dom_namednodemap_unref(attrs);
+	if (dom_node_get_first_child(n, &ch) == DOM_NO_ERR) {
+		while (ch != NULL) {
+			h = subtree_digest(ch, h, depth + 1);
+			if (dom_node_get_next_sibling(ch, &next) != DOM_NO_ERR)
+				next = NULL;
+			dom_node_unref(ch);
+			ch = next;
+		}
+	}
+	/* (where the element's children end) */
+	return fnv(h, "/", 1);
+}
+
 static nsurl *svg_url(struct html_content *c, dom_node *svg,
 		const css_computed_style *style, nsurl *was)
 {
@@ -596,11 +716,70 @@ static nsurl *svg_url(struct html_content *c, dom_node *svg,
 }
 
 /* exported interface documented in html/svgstyle.h */
-nsurl *html_svg_url(struct html_content *c, dom_node *svg,
-		const css_computed_style *style, nsurl *was)
+nsurl *html_svg_url(struct html_content *c, dom_node *svg, struct box *box,
+		nsurl *was)
 {
+	struct svg_kept *k = NULL;
+	dom_string *key = kept_key();
+	uint64_t digest = 0;
 	nsurl *url;
-	RELAYOUT_TIMED(RELAYOUT_SVG, url = svg_url(c, svg, style, was));
+	void *old = NULL;
+
+	if (box == NULL || box->style == NULL)
+		return NULL;
+	/* (what it is made from now, and what it was made from last) */
+	if (key != NULL)
+		RELAYOUT_TIMED(RELAYOUT_SVG,
+				digest = subtree_digest(svg, 14695981039346656037ull, 0));
+	if (key != NULL && dom_node_get_user_data(svg, key, (void **) &k) !=
+			DOM_NO_ERR)
+		k = NULL;
+	/* Built again, with nothing it is made from changed: the same
+	 * subtree, its box's styles the same and what is under it keeping
+	 * theirs (html/keep.c: nothing at it or above it, nor any state or
+	 * attribute inside it, changed since), and the units and style sheets
+	 * the same: the picture it had, not written again. */
+	if (k != NULL && was != NULL && k->url != NULL &&
+			nsurl_compare(k->url, was, NSURL_COMPLETE) &&
+			k->digest == digest && k->styles != NULL &&
+			k->styles->styles[CSS_PSEUDO_ELEMENT_NONE] == box->style &&
+			html_keep_on(c) && box->keep_kids == KEEP_KIDS_ALL &&
+			html_keep_unchanged(c, svg, k->seq)) {
+		k->seq = html_keep_now(c);
+		html_svg_seen = true;
+		html_relayout_spent(RELAYOUT_SVG_KEPT, 0);
+		html_keep_svg_kept(c);
+		/* (WEBDOG_STYLE=check: written all the same, to compare) */
+		if (html_keep_checking()) {
+			nsurl *fresh;
+			RELAYOUT_TIMED(RELAYOUT_SVG, fresh = svg_url(c, svg,
+					box->style, was));
+			if (fresh != was)
+				html_keep_compare_svg(c, svg);
+			if (fresh != NULL)
+				nsurl_unref(fresh);
+		}
+		return nsurl_ref(was);
+	}
+	RELAYOUT_TIMED(RELAYOUT_SVG, url = svg_url(c, svg, box->style, was));
+	/* (what it was made from, kept for when it is built again) */
+	if (key != NULL && url != NULL) {
+		struct svg_kept *now = calloc(1, sizeof *now);
+		if (now != NULL) {
+			now->digest = digest;
+			now->seq = html_keep_now(c);
+			now->styles = box->styles != NULL ?
+					css_select_results_share(box->styles) :
+					NULL;
+			now->url = nsurl_ref(url);
+			if (dom_node_set_user_data(svg, key, now, kept_handler,
+					&old) != DOM_NO_ERR) {
+				kept_free(now);
+				old = NULL;
+			}
+			kept_free(old);
+		}
+	}
 	return url;
 }
 
@@ -612,7 +791,7 @@ void html_svg_restyle(struct html_content *c, struct box *box)
 			css_computed_display(box->style, false) == CSS_DISPLAY_NONE ||
 			nsoption_bool(foreground_images) == false)
 		return;
-	url = html_svg_url(c, box->node, box->style, box->object != NULL ?
+	url = html_svg_url(c, box->node, box, box->object != NULL ?
 			hlcache_handle_get_url(box->object) : NULL);
 	if (url == NULL)
 		return;

@@ -43,6 +43,7 @@
 #include "html/private.h"
 #include "html/box.h"
 #include "html/box_construct.h"
+#include "html/box_special.h"
 #include "html/box_normalise.h"
 #include "html/box_manipulate.h"
 #include "html/object.h"
@@ -58,6 +59,7 @@
 #include "html/html_layer.h"
 #include "html/webfont.h"
 #include "html/svgstyle.h"
+#include "html/webstate.h"
 #include "css/utils.h"
 #include "utils/nsoption.h"
 
@@ -149,6 +151,8 @@ struct html_restyle {
 };
 
 static bool in_document(dom_node *n);
+static void checked_attr(html_content *c, dom_node *node,
+		struct dom_event *evt);
 static bool note_add(html_content *c, struct html_restyle *r, dom_node *node,
 		bool own, bool siblings, bool state, bool inplace);
 
@@ -223,6 +227,23 @@ static void deps_name(void *pw, css_sibling_dep_kind kind, lwc_string *name)
 				lwc_string_unref(la);
 				return;
 			}
+		}
+		/* (:default by the checked and selected attributes) */
+		if (len == 7 && strncasecmp(s, "default", 7) == 0) {
+			lwc_string *ch = NULL, *se = NULL;
+			if (lwc_intern_string("checked", 7, &ch) == lwc_error_ok &&
+					lwc_intern_string("selected", 8, &se) ==
+					lwc_error_ok) {
+				deps_name(pw, has ? CSS_SIBLING_DEP_HAS_ATTRIBUTE :
+						CSS_SIBLING_DEP_ATTRIBUTE, ch);
+				deps_name(pw, has ? CSS_SIBLING_DEP_HAS_ATTRIBUTE :
+						CSS_SIBLING_DEP_ATTRIBUTE, se);
+				lwc_string_unref(ch);
+				lwc_string_unref(se);
+				return;
+			}
+			if (ch != NULL)
+				lwc_string_unref(ch);
 		}
 		if ((len == 4 && strncasecmp(s, "link", 4) == 0) ||
 				(len == 7 && strncasecmp(s, "visited", 7) == 0)) {
@@ -819,6 +840,12 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 		if (svg != NULL)
 			dom_node_unref(svg);
 	}
+	/* (OSSys: the checked attribute of a radio button, or the selected
+	 * attribute of an option, which its checkedness or selectedness
+	 * follows while no script or user set it: the others of its group or
+	 * select may have changed with it) */
+	if (evt != NULL)
+		checked_attr(c, node, evt);
 	if (evt != NULL) {
 		own = true;
 		siblings = attr_matters(r, evt, false);
@@ -830,6 +857,31 @@ bool html_restyle_note(html_content *c, dom_node *node, struct dom_event *evt)
 		siblings = (r->deps_flags & CSS_SIBLING_DEP_EMPTY) != 0;
 	}
 	return note_add(c, r, node, own, siblings, false, inplace);
+}
+
+/* (OSSys) After a change of an input's checked or an option's selected
+ * attribute: the input's radio button group, or the option's select, told
+ * of what its checkedness or selectedness now is. */
+static void checked_attr(html_content *c, dom_node *node,
+		struct dom_event *evt)
+{
+	dom_string *name = NULL;
+	dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	if (dom_html_element_get_tag_type(node, &tag) != DOM_NO_ERR ||
+			(tag != DOM_HTML_ELEMENT_TYPE_INPUT &&
+			 tag != DOM_HTML_ELEMENT_TYPE_OPTION))
+		return;
+	if (dom_mutation_event_get_attr_name((dom_mutation_event *) evt,
+			&name) != DOM_NO_ERR || name == NULL)
+		return;
+	if (tag == DOM_HTML_ELEMENT_TYPE_INPUT &&
+			dom_string_byte_length(name) == 7 &&
+			strncasecmp(dom_string_data(name), "checked", 7) == 0)
+		html_state_checked(c, node, true);
+	else if (tag == DOM_HTML_ELEMENT_TYPE_OPTION &&
+			dom_string_caseless_isequal(name, corestring_dom_selected))
+		html_state_options_changed(c, node);
+	dom_string_unref(name);
 }
 
 /* Adds a change at an element to what is noted. */
@@ -2994,10 +3046,16 @@ bool html_restyle_parts(html_content *c)
 			 * under it. */
 			dom_node *p;
 			if (!own) {
+				/* (OSSys: an iframe there has a window all
+				 * the same: html/box_special.c) */
+				html_iframes_hidden_change(c, n, false);
 				dom_node_unref(n);
 				continue;
 			}
 			p = parent_element(n);
+			if (p != NULL && box_for_node(p) == NULL &&
+					box_contents_for_node(p) == NULL)
+				html_iframes_hidden_change(c, n, false);
 			dom_node_unref(n);
 			if (p == NULL)
 				{ html_relayout_why("hidden at root"); goto whole; }

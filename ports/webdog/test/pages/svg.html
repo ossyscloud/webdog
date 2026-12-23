@@ -69,6 +69,9 @@ elements, presentation attributes below any rule; and changes after load drawn. 
 .dark .it path { fill: #e06010; }
 .ik path { fill: var(--k); }
 .y { fill: #3090d0; }
+.kv { fill: var(--q); }
+.ka { fill: #ff00f6; }
+.kb { fill: #b06040; }
 </style>
 <div id="css-svg" style="position: absolute; left: 600px; top: 0">
 <svg class="ia" width="20" height="20"><path d="M0 0h20v20H0z"/></svg>
@@ -89,6 +92,7 @@ elements, presentation attributes below any rule; and changes after load drawn. 
 <svg width="20" height="20"><g><path id="dq" class="x" fill="#ff00fb" d="M0 0h20v20H0z"/></g></svg>
 <svg id="da" width="20" height="20"><g id="dag"></g></svg>
 <div id="late"><svg width="20" height="20"><path id="pl" fill="#ff00fa" d="M0 0h20v20H0z"/></svg></div>
+<div id="kp" style="color: #ff00f9; --q: #ff00f8"><svg width="20" height="20"><path id="kq1" fill="currentColor" d="M0 0h20v20H0z"/></svg><svg width="20" height="20"><path id="kq2" class="kv" d="M0 0h20v20H0z"/></svg><svg width="20" height="20"><path id="kq3" fill="#ff00f7" d="M0 0h20v20H0z"/></svg><svg width="20" height="20"><path id="kq4" class="ka" d="M0 0h20v20H0z"/></svg><svg width="20" height="20"><path id="kq5" fill="#40a0a0" d="M0 0h20v20H0z"/></svg></div>
 </div>
 <script>
 (function () {
@@ -122,6 +126,22 @@ elements, presentation attributes below any rule; and changes after load drawn. 
       document.head.appendChild(st);
       setTimeout(function () {
         T("svg.css-theme", function () { return (cs("pt").fill === "rgb(224, 96, 16)" && cs("pl").fill === "rgb(192, 192, 64)" && cs("pk").fill === "rgb(32, 160, 80)") || [cs("pt").fill, cs("pl").fill, cs("pk").fill].join(); });
+        // (#kp's part built again for its own display, nothing its pictures are made from changed: each picture kept,
+        // not written again; then built again with its colour, a custom property, an attribute and a class changed:
+        // those four made again, which the runner sees)
+        var k0 = counts()[4], kp = document.getElementById("kp");
+        kp.style.display = "flex";
+        setTimeout(function () {
+          var k1 = counts()[4];
+          kp.style.display = "block";
+          kp.style.color = "#c06090"; kp.style.setProperty("--q", "#6090c0");
+          document.getElementById("kq3").setAttribute("fill", "#90c060");
+          document.getElementById("kq4").setAttribute("class", "kb");
+          setTimeout(function () {
+            var f = ["kq1", "kq2", "kq3", "kq4", "kq5"].map(function (id) { return cs(id).fill; }).join("|");
+            T("svg.kept", function () { return (k1 >= k0 + 5 && f === "rgb(192, 96, 144)|rgb(96, 144, 192)|rgb(144, 192, 96)|rgb(176, 96, 64)|rgb(64, 160, 160)") || k0 + " -> " + k1 + " " + f; });
+          }, 300);
+        }, 300);
       }, 300);
     }, 300);
   }, 100); });

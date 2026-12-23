@@ -168,6 +168,24 @@ void html_keep_selected_in_place(struct html_content *c);
 void html_keep_counts(struct html_content *c, unsigned *kept,
 		unsigned *selected);
 
+/** The number last given to a change (or a selection). */
+unsigned html_keep_now(struct html_content *c);
+
+/** Whether nothing noted at n or anything under it is newer than seq, and
+ * nothing selected at seq has been forgotten since (for what is made from
+ * styles outside the box tree: an inline SVG's picture, html/svgstyle.c). */
+bool html_keep_unchanged(struct html_content *c, struct dom_node *n,
+		unsigned seq);
+
+/** An inline SVG's picture was kept; how many were since the page began
+ * (for the tests). */
+void html_keep_svg_kept(struct html_content *c);
+unsigned html_keep_svg_count(struct html_content *c);
+
+/** With WEBDOG_STYLE=check: an inline SVG's picture kept differs from the
+ * one written anew (logged). */
+void html_keep_compare_svg(struct html_content *c, struct dom_node *svg);
+
 /** The document is going. */
 void html_keep_destroy(struct html_content *c);
 

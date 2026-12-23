@@ -54,10 +54,13 @@ struct html_keep {
 	unsigned count;		/**< the last number given */
 	unsigned floor;		/**< styles selected before it are not kept */
 	unsigned whole_from;	/**< the number a whole building began at */
+	unsigned dropped;	/**< notes no newer than this were let go of
+				 * (marks_drop_to) */
 	bool on;		/**< what is being built may keep styles */
 	unsigned kept, selected;	/**< elements whose styles were kept,
 					 * and selected, since the page began
 					 * (for the tests) */
+	unsigned svg_kept;	/**< inline SVGs' pictures kept (the same) */
 	bool hold;		/**< html_dom_changed forgets nothing */
 	/** what the styles were last selected against */
 	css_select_ctx *ctx;
@@ -208,6 +211,8 @@ static void marks_drop_to(struct html_keep *k, unsigned seq)
 {
 	struct keep_mark *old = k->marks;
 	unsigned oldsize = k->size, kept = 0;
+	if (seq > k->dropped)
+		k->dropped = seq;
 	if (k->used == 0)
 		return;
 	for (unsigned i = 0; i < oldsize; i++)
@@ -575,6 +580,62 @@ css_select_results *html_keep_style(html_content *c, dom_node *n,
 	return r;
 }
 
+/* exported interface documented in html/keep.h */
+unsigned html_keep_now(html_content *c)
+{
+	return c->keep != NULL ? c->keep->count : 0;
+}
+
+/* exported interface documented in html/keep.h */
+bool html_keep_unchanged(html_content *c, dom_node *n, unsigned seq)
+{
+	const struct html_keep *k = c->keep;
+	dom_node *at, *next;
+	if (k == NULL || (debug & KEEP_NOKEEP) || shadow_trees_exist ||
+			seq < k->floor || seq < k->dropped)
+		return false;
+	if (k->used == 0)
+		return true;
+	/* (n and every element under it) */
+	at = dom_node_ref(n);
+	while (at != NULL) {
+		const struct keep_mark *m = mark_find(k, at);
+		dom_node_type type = DOM_TEXT_NODE;
+		if (m != NULL && (m->own > seq || m->sub > seq)) {
+			dom_node_unref(at);
+			return false;
+		}
+		next = NULL;
+		if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
+				type == DOM_ELEMENT_NODE &&
+				dom_node_get_first_child(at, &next) == DOM_NO_ERR &&
+				next != NULL) {
+			dom_node_unref(at);
+			at = next;
+			continue;
+		}
+		while (at != NULL) {
+			if (at == n) {
+				dom_node_unref(at);
+				at = NULL;
+				break;
+			}
+			next = NULL;
+			if (dom_node_get_next_sibling(at, &next) == DOM_NO_ERR &&
+					next != NULL) {
+				dom_node_unref(at);
+				at = next;
+				break;
+			}
+			if (dom_node_get_parent_node(at, &next) != DOM_NO_ERR)
+				next = NULL;
+			dom_node_unref(at);
+			at = next;
+		}
+	}
+	return true;
+}
+
 /* Whether two styles make an element the same query container, or none. */
 static bool container_same(const css_computed_style *a,
 		const css_computed_style *b)
@@ -711,6 +772,29 @@ void html_keep_compare(html_content *c, dom_node *n,
 		html_relayout_spent(RELAYOUT_KEEP_DIFFER, 0);
 		return;
 	}
+}
+
+/* exported interface documented in html/keep.h */
+void html_keep_svg_kept(html_content *c)
+{
+	if (c->keep != NULL)
+		c->keep->svg_kept++;
+}
+
+/* exported interface documented in html/keep.h */
+unsigned html_keep_svg_count(html_content *c)
+{
+	return c->keep != NULL ? c->keep->svg_kept : 0;
+}
+
+/* exported interface documented in html/keep.h */
+void html_keep_compare_svg(html_content *c, dom_node *svg)
+{
+	(void) c;
+	fprintf(stderr, "KEEP check differs: svg picture");
+	say_node(svg);
+	fprintf(stderr, "\n");
+	html_relayout_spent(RELAYOUT_KEEP_DIFFER, 0);
 }
 
 /* exported interface documented in html/keep.h */
