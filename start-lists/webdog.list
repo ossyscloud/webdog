@@ -1,0 +1,16 @@
+# webdog: what /apps/Internet/!WebDog/!RunImage fetches from the image as it starts (scripts/start-lists.ts)
+apps/Internet/!WebDog/!RunImage
+usr/share/
+apps/Internet/!WebDog/Resources/Choices
+apps/Internet/!WebDog/Resources/Messages
+usr/share/fonts/dejavu/DejaVuSans.ttf
+usr/share/fonts/dejavu/DejaVuSans-Bold.ttf
+apps/Internet/!WebDog/Fonts/DejaVuSans-Oblique.ttf
+apps/Internet/!WebDog/Fonts/DejaVuSans-BoldOblique.ttf
+apps/Internet/!WebDog/Fonts/DejaVuSerif.ttf
+apps/Internet/!WebDog/Fonts/DejaVuSerif-Bold.ttf
+usr/share/fonts/dejavu/DejaVuSansMono.ttf
+usr/share/fonts/dejavu/DejaVuSansMono-Bold.ttf
+apps/Internet/!WebDog/Resources/home.html
+apps/Internet/!WebDog/Resources/default.css
+apps/Internet/!WebDog/Resources/favicon.png

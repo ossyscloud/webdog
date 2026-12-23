@@ -1,0 +1,6 @@
+{
+  "//": "Start lists of this component's programs (the base's packages/image/src/start-lists.ts): recorded by the base's scripts/start-lists.ts into start-lists/<name>.list.",
+  "lists": {
+    "webdog": { "program": "apps/Internet/!WebDog/!RunImage", "argv": ["/apps/Internet/!WebDog/!RunImage"], "until": "window", "wimp": true, "env": { "APP": "/apps/Internet/!WebDog", "WEBDOG_LOG": "/tmp/WebDog.log", "WEBDOG_DOWNLOADS": "/home" } }
+  }
+}
