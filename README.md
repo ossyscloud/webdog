@@ -43,6 +43,41 @@ run by hand with node, as each says. `component.json`'s `tests` lists them all.
 
 Here: `tests/webdog.spec.ts` (WebDog on the desktop) and `tests/checkpoint.test.ts` (WebDog frozen and thawed); `ports/webdog/test/run.ts` (the port's own suite) and `ports/elinks/test/run.ts`.
 
+## Corresponding source
+
+What an OSSys image carries from this component is built from three things, which
+together are its complete corresponding source, with the scripts that control its
+compilation and installation:
+
+- each program's upstream release, which its recipe (`ports/<name>/build.sh`) names by
+  URL and SHA-256 and refuses in any other form (the image's
+  `/usr/share/doc/<name>/SOURCE`, or an application's `doc/SOURCE`, repeats both);
+- this repository at the commit the base's `components.json` pins: the recipes, the
+  patches, the files compiled with the programs, and the edits the recipes make in place;
+- the base repository at the commit the image was built from: its `toolchains/` (`lib.sh`,
+  `ossys-cc`, the C library's port, the scripts that pin the compilers) and the files of
+  its own that recipes compile in (`packages/c` among them).
+
+Whoever distributes binaries built from this component (an image, or a site that serves
+one: a browser fetching the image's files receives copies of them) must give those who
+receive them that source, under the same licence. The way that suits every licence here
+is to offer it from the same place as the binaries: copies of this repository and of the
+base at their commits, and a copy of each release the recipes name, since those addresses
+are third parties' and may change. For programs under version 3 of the GPL, LGPL or AGPL
+sent over a network, that equivalent access from the same place (or from another server
+the distributor makes sure stays available) is what the licence asks (GPL-3.0 section
+6(d)). For programs under version 2 of the GPL or 2.1 of the LGPL, and under version 3
+only with copies on a physical medium (GPL-3.0 section 6(b)), a written offer will do
+instead (GPL-2.0 section 3(b), LGPL-2.1 section 6(c)), worded for instance:
+
+    For at least three years from the date you received this copy, <distributor> will
+    give anyone who asks, for no more than the cost of making and sending it, a complete
+    machine-readable copy of the corresponding source of the programs in this OSSys
+    image that are under the GNU GPL, LGPL or AGPL, on a medium customarily used for
+    software interchange. Write to <address>. Each program's SOURCE note in
+    /usr/share/doc (or its application's doc/) names its release, the changes made to
+    it and the recipe it was built with.
+
 ## Where it lives
 
 Its repository is named in the base's `components.json`

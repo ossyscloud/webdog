@@ -25,6 +25,10 @@ this component's.
 The programs' own sources are not kept here: each recipe fetches its release
 by URL and checks it by SHA-256. The image carries each program's licence and
 a SOURCE note in /usr/share/doc/<name> (or an application's doc/).
+Those releases, with this repository's files at the commit the base pins
+and the base's build scripts, are the corresponding source of the binaries
+built from them; README.md, "Corresponding source", says how it is to be
+offered with them.
 
 
 Files under a program's licence, by recipe
