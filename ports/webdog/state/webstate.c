@@ -44,6 +44,7 @@
 #include "netsurf/keypress.h"
 #include "netsurf/mouse.h"
 #include "netsurf/window.h"
+#include "netsurf/misc.h"
 #include "netsurf/browser_window.h"
 #include "desktop/gui_internal.h"
 #include "desktop/browser_private.h"
@@ -58,6 +59,7 @@
 #include "html/interaction.h"
 #include "html/restyle.h"
 #include "html/shadow.h"
+#include "javascript/duktape/ossys_scripts.h"
 #include "html/webinput.h"
 #include "html/webstate.h"
 #include "html/html_layer.h"
@@ -603,14 +605,66 @@ bool html_state_is_checked(dom_node *n)
 	}
 }
 
+/* Whether a form control is in a disabled fieldset (not in that fieldset's
+ * first legend), which disables it as its own attribute does. */
+static bool in_disabled_fieldset(dom_node *n)
+{
+	dom_node *child = n, *p;
+	for (p = flat_parent(n); p != NULL; child = p, p = flat_parent(p)) {
+		dom_node *c = NULL, *next;
+		bool first_legend = false;
+		if (!is_element(p) ||
+				tag_of(p) != DOM_HTML_ELEMENT_TYPE_FIELDSET ||
+				!has_attr(p, "disabled"))
+			continue;
+		/* (the fieldset's first legend child: is child it?) */
+		if (dom_node_get_first_child(p, &c) != DOM_NO_ERR)
+			c = NULL;
+		while (c != NULL) {
+			if (is_element(c) &&
+					tag_of(c) == DOM_HTML_ELEMENT_TYPE_LEGEND) {
+				first_legend = c == child;
+				dom_node_unref(c);
+				break;
+			}
+			next = NULL;
+			if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR)
+				next = NULL;
+			dom_node_unref(c);
+			c = next;
+		}
+		if (!first_legend)
+			return true;
+	}
+	return false;
+}
+
+static bool control_disabled(dom_node *n, dom_html_element_type tag)
+{
+	if (has_attr(n, "disabled"))
+		return true;
+	switch (tag) {
+	case DOM_HTML_ELEMENT_TYPE_BUTTON:
+	case DOM_HTML_ELEMENT_TYPE_INPUT:
+	case DOM_HTML_ELEMENT_TYPE_SELECT:
+	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
+	case DOM_HTML_ELEMENT_TYPE_FIELDSET:
+		return in_disabled_fieldset(n);
+	default:
+		return false;
+	}
+}
+
 bool html_state_is_disabled(dom_node *n)
 {
-	return is_form_element(tag_of(n)) && has_attr(n, "disabled");
+	dom_html_element_type tag = tag_of(n);
+	return is_form_element(tag) && control_disabled(n, tag);
 }
 
 bool html_state_is_enabled(dom_node *n)
 {
-	return is_form_element(tag_of(n)) && !has_attr(n, "disabled");
+	dom_html_element_type tag = tag_of(n);
+	return is_form_element(tag) && !control_disabled(n, tag);
 }
 
 /* Whether a text field's value is empty. */
@@ -704,29 +758,23 @@ static dom_node *form_or_root(dom_node *n)
 	return last;
 }
 
-/* Whether a required radio button's group has one checked: those of its
- * name in its form (or, outside a form, in the document). */
+/* Whether a required radio button's group has one checked: libdom's group
+ * (the same name, tree and form owner). */
+static void group_any(dom_html_input_element *m, void *pw)
+{
+	if (html_state_is_checked((dom_node *) m))
+		*(bool *) pw = true;
+}
+
 static bool radio_group_checked(dom_node *n)
 {
-	char name[128], t[24], other[128];
-	dom_node *root;
+	bool any = false;
+	char name[8];
 	if (!attr(n, "name", name, sizeof name) || name[0] == 0)
 		return html_state_is_checked(n);
-	root = form_or_root(n);
-	for (dom_node *e = root; e != NULL; e = next_element(e, root)) {
-		if (tag_of(e) != DOM_HTML_ELEMENT_TYPE_INPUT)
-			continue;
-		input_type(e, t, sizeof t);
-		if (strcmp(t, "radio") != 0 ||
-				!attr(e, "name", other, sizeof other) ||
-				strcmp(other, name) != 0)
-			continue;
-		if (e != n && form_or_root(e) != root)
-			continue;
-		if (html_state_is_checked(e))
-			return true;
-	}
-	return false;
+	dom_html_input_element_radio_group((dom_html_input_element *) n,
+			group_any, &any);
+	return any;
 }
 
 /* Whether a select's chosen option is nothing, or its placeholder (the
@@ -1768,34 +1816,32 @@ static void checked_told(html_content *c, dom_node *n)
 	html_state_changed(c, n, CSS_STATE_CHECKED | CSS_STATE_VALID);
 }
 
-struct checked_walk {
+struct group_told {
 	html_content *c;
-	dom_node *skip;
-	unsigned n;
+	dom_node *n;
 };
 
-static void checked_member(dom_html_input_element *m, void *pw)
+static void group_valid(dom_html_input_element *m, void *pw)
 {
-	struct checked_walk *w = pw;
-	w->n++;
-	if ((dom_node *) m != w->skip)
-		checked_told(w->c, (dom_node *) m);
+	struct group_told *gt = pw;
+	if ((dom_node *) m != gt->n)
+		html_state_changed(gt->c, (dom_node *) m, CSS_STATE_VALID);
 }
 
 /* exported interface documented in html/webstate.h */
 void html_state_checked(html_content *c, dom_node *n, bool self)
 {
-	struct checked_walk w = { c, self ? NULL : n, 0 };
-	char t[24];
-	if (c == NULL || n == NULL || tag_of(n) != DOM_HTML_ELEMENT_TYPE_INPUT)
+	/* (the others of a radio button's group that checking it unchecked
+	 * were told by libdom as each changed: html_state_dom_changed) */
+	struct group_told gt = { c, n };
+	if (c == NULL || n == NULL || !self ||
+			tag_of(n) != DOM_HTML_ELEMENT_TYPE_INPUT)
 		return;
-	input_type(n, t, sizeof t);
-	if (strcmp(t, "radio") == 0)
-		dom_html_input_element_radio_group((dom_html_input_element *) n,
-				checked_member, &w);
-	/* (a check box, or a radio button with no group) */
-	if (w.n == 0 && self)
-		checked_told(c, n);
+	checked_told(c, n);
+	/* (a required radio button's validity is its group's: each told,
+	 * a group's members found by libdom's index, not by a walk) */
+	dom_html_input_element_radio_group((dom_html_input_element *) n,
+			group_valid, &gt);
 }
 
 /* The select an option is in (its parent, or its optgroup's), or n if it is
@@ -1854,33 +1900,57 @@ static void each_option(dom_node *sel, void (*cb)(dom_node *o, void *pw),
 	}
 }
 
-static void option_told(dom_node *o, void *pw)
-{
-	html_state_changed(pw, o, CSS_STATE_CHECKED);
-}
-
 static void option_reset(dom_node *o, void *pw)
 {
 	(void) pw;
 	dom_html_option_element_reset((dom_html_option_element *) o);
 }
 
-/* exported interface documented in html/webstate.h */
-void html_state_options_changed(html_content *c, dom_node *n)
+/* A select a script left with no option selected (selectedIndex -1, or a
+ * value no option has) is marked, so that its box, built again, shows none
+ * rather than selecting the first (box_special.c); an option selected
+ * takes the mark away. */
+static dom_string *none_key(void)
 {
-	dom_node *sel = n != NULL ? select_of(n) : NULL;
-	struct box *b;
-	struct form_control *g;
-	struct form_option *o, *first = NULL;
-	unsigned count = 0;
-	if (c == NULL || sel == NULL)
+	static dom_string *key = NULL;
+	if (key == NULL && dom_string_create_interned(
+			(const uint8_t *) "__ossys_none_chosen", 19, &key) !=
+			DOM_NO_ERR)
+		key = NULL;
+	return key;
+}
+
+static void none_chosen(dom_node *sel, bool on)
+{
+	void *was = NULL;
+	if (none_key() == NULL)
 		return;
-	dom_node_ref(sel);
-	b = box_for_node(sel);
+	if (!on && (dom_node_get_user_data(sel, none_key(), &was) !=
+			DOM_NO_ERR || was == NULL))
+		return;
+	dom_node_set_user_data(sel, none_key(), on ? (void *) 1 : NULL, NULL,
+			&was);
+}
+
+/* exported interface documented in html/webstate.h */
+bool html_state_select_none_chosen(dom_node *sel)
+{
+	void *v = NULL;
+	return none_key() != NULL && dom_node_get_user_data(sel, none_key(),
+			&v) == DOM_NO_ERR && v != NULL;
+}
+
+/* A select's gadget made to show its options as they are (what is selected,
+ * what it shows), and its :valid and :invalid told. */
+static void options_sync(html_content *c, dom_node *sel)
+{
+	struct box *b = box_for_node(sel);
+	struct form_control *g;
+	struct form_option *o;
+	unsigned count = 0;
 	g = (b != NULL && b->node == sel && b->gadget != NULL &&
 			b->gadget->type == GADGET_SELECT) ? b->gadget : NULL;
 	if (g != NULL) {
-		/* (its gadget: what is selected, what it shows) */
 		g->data.select.current = NULL;
 		for (o = g->data.select.items; o != NULL; o = o->next) {
 			bool on = false;
@@ -1893,27 +1963,18 @@ void html_state_options_changed(html_content *c, dom_node *n)
 				count++;
 				g->data.select.current = o;
 			}
-			if (first == NULL)
-				first = o;
-		}
-		/* (a select showing one option shows the first when none is
-		 * selected, and has it selected, as the box tree made it) */
-		if (count == 0 && !g->data.select.multiple && first != NULL &&
-				first->node != NULL) {
-			dom_html_option_element_set_selectedness(
-					(dom_html_option_element *) first->node,
-					true);
-			first->selected = true;
-			g->data.select.current = first;
-			count = 1;
 		}
 		g->data.select.num_selected = count;
 		if (b->children != NULL && b->children->children != NULL) {
 			struct box *text = b->children->children;
-			const char *t = count == 0 ? messages_get("Form_None") :
+			const char *t = count == 0 ? "" :
 					count == 1 ? g->data.select.current->text :
 					messages_get("Form_Many");
-			char *now = talloc_strdup(c->bctx, t != NULL ? t : "");
+			/* (on the text box's own context, the tree it is in,
+			 * which is not c->bctx while another tree is built) */
+			void *ctx = talloc_parent(text);
+			char *now = talloc_strdup(ctx != NULL ? ctx : (void *) text,
+					t != NULL ? t : "");
 			if (now != NULL) {
 				talloc_free(text->text);
 				text->text = now;
@@ -1923,54 +1984,182 @@ void html_state_options_changed(html_content *c, dom_node *n)
 		}
 		html__redraw_a_box(c, b);
 	}
-	/* (:checked of each option, :valid and :invalid of the select) */
-	each_option(sel, option_told, c);
 	html_state_changed(c, sel, CSS_STATE_VALID);
-	dom_node_unref(sel);
+}
+
+/* The selects whose gadgets are to follow their options, on the next turn:
+ * a script that sets many options' selectedness has each select's gadget
+ * made again once, not once an option (referenced). */
+struct options_later {
+	html_content *c;
+	dom_node *sel;
+	struct options_later *next;
+};
+static struct options_later *options_pending;
+
+static void options_flush(void *pw)
+{
+	struct options_later *l = options_pending;
+	(void) pw;
+	options_pending = NULL;
+	while (l != NULL) {
+		struct options_later *next = l->next;
+		options_sync(l->c, l->sel);
+		dom_node_unref(l->sel);
+		free(l);
+		l = next;
+	}
+}
+
+static void options_later(html_content *c, dom_node *sel)
+{
+	struct options_later *l;
+	for (l = options_pending; l != NULL; l = l->next)
+		if (l->c == c && l->sel == sel)
+			return;
+	l = malloc(sizeof *l);
+	if (l == NULL) {
+		options_sync(c, sel);
+		return;
+	}
+	if (options_pending == NULL)
+		guit->misc->schedule(0, options_flush, NULL);
+	l->c = c;
+	l->sel = dom_node_ref(sel);
+	l->next = options_pending;
+	options_pending = l;
+}
+
+/* A document's selects no longer waited on (it is going). */
+static void options_forget(html_content *c)
+{
+	struct options_later **p = &options_pending;
+	while (*p != NULL) {
+		struct options_later *l = *p;
+		if (l->c != c) {
+			p = &l->next;
+			continue;
+		}
+		*p = l->next;
+		dom_node_unref(l->sel);
+		free(l);
+	}
+	if (options_pending == NULL)
+		guit->misc->schedule(-1, options_flush, NULL);
+}
+
+/* exported interface documented in html/webstate.h */
+void html_state_options_changed(html_content *c, dom_node *n)
+{
+	dom_node *sel = n != NULL ? select_of(n) : NULL;
+	if (c != NULL && sel != NULL)
+		options_later(c, sel);
+}
+
+static void option_any(dom_node *o, void *pw)
+{
+	if (html_state_is_checked(o))
+		*(bool *) pw = true;
+}
+
+/* exported interface documented in html/webstate.h */
+void html_state_select_set(html_content *c, dom_node *n)
+{
+	dom_node *sel = n != NULL ? select_of(n) : NULL;
+	if (c == NULL || sel == NULL)
+		return;
+	if (tag_of(n) == DOM_HTML_ELEMENT_TYPE_OPTION) {
+		/* (an option unselected asks its select for a reset: one
+		 * showing one option selects its first again) */
+		if (!html_state_is_checked(n))
+			dom_html_select_element_reset_selectedness(
+					(dom_html_select_element *) sel);
+	} else {
+		/* (selectedIndex or value: no reset, and none selected is
+		 * kept) */
+		bool any = false;
+		each_option(sel, option_any, &any);
+		if (!any)
+			none_chosen(sel, true);
+	}
+	options_later(c, sel);
 }
 
 /* exported interface documented in html/webstate.h */
 void html_state_select_reset(html_content *c, dom_node *sel)
 {
 	/* (each option in tree order: in a select showing one, the last
-	 * selected wins) */
+	 * selected wins; with none, the first) */
 	each_option(sel, option_reset, NULL);
-	html_state_options_changed(c, sel);
+	dom_html_select_element_reset_selectedness(
+			(dom_html_select_element *) sel);
+	none_chosen(sel, false);
+	options_later(c, sel);
 }
 
-/* Whether a form control's form owner is f: the form its form attribute
- * names, if it has one, else the nearest form it is in. */
-static bool form_owner_is(html_content *c, dom_node *e, dom_node *f)
+/* exported interface documented in html/webstate.h */
+void html_state_dom_changed(void *pw, dom_node *n)
 {
-	char id[256];
-	if (attr(e, "form", id, sizeof id)) {
-		dom_string *s = NULL;
-		dom_element *named = NULL;
-		if (id[0] == 0 || c->document == NULL ||
-				dom_string_create((const uint8_t *) id,
-				strlen(id), &s) != DOM_NO_ERR)
-			return false;
-		if (dom_document_get_element_by_id((dom_document *) c->document,
-				s, &named) != DOM_NO_ERR)
-			named = NULL;
-		dom_string_unref(s);
-		if (named == NULL)
-			return false;
-		dom_node_unref(named); /* (held by the tree) */
-		return (dom_node *) named == f &&
-				tag_of(f) == DOM_HTML_ELEMENT_TYPE_FORM;
+	html_content *c = pw;
+	dom_node *sel;
+	switch (tag_of(n)) {
+	case DOM_HTML_ELEMENT_TYPE_INPUT:
+		checked_told(c, n);
+		break;
+	case DOM_HTML_ELEMENT_TYPE_OPTION:
+		html_state_changed(c, n, CSS_STATE_CHECKED);
+		sel = select_of(n);
+		if (sel != NULL) {
+			if (html_state_is_checked(n))
+				none_chosen(sel, false);
+			options_later(c, sel);
+		}
+		break;
+	default:
+		break;
 	}
-	for (dom_node *p = e; p != NULL; ) {
-		dom_node *up = NULL;
-		if (p != e && tag_of(p) == DOM_HTML_ELEMENT_TYPE_FORM)
-			return p == f;
-		if (dom_node_get_parent_node(p, &up) != DOM_NO_ERR)
-			up = NULL;
-		if (up != NULL)
-			dom_node_unref(up); /* (held by the tree) */
-		p = up;
+}
+
+/* What a form's reset needs of the form, found once: its id, and whether it
+ * is the first element with it (which a form attribute names). */
+struct reset_form {
+	dom_node *f;
+	dom_string *id;
+	bool first;
+};
+
+static dom_string *form_name_key(void)
+{
+	static dom_string *k = NULL;
+	if (k == NULL && dom_string_create_interned((const uint8_t *) "form",
+			4, &k) != DOM_NO_ERR)
+		k = NULL;
+	return k;
+}
+
+/* Whether a form control's form owner is the form: the form its form
+ * attribute names, if it has one (compared with the form's id), else the
+ * nearest form it is in, else the parser's (libdom's form owner). */
+static bool form_owner_is(struct reset_form *rf, dom_node *e)
+{
+	dom_string *v = NULL;
+	dom_html_form_element *o = NULL;
+	bool is;
+	if (form_name_key() != NULL && dom_element_get_attribute(e,
+			form_name_key(), &v) == DOM_NO_ERR && v != NULL) {
+		is = rf->first && rf->id != NULL &&
+				dom_string_byte_length(v) > 0 &&
+				dom_string_isequal(v, rf->id);
+		dom_string_unref(v);
+		return is;
 	}
-	return false;
+	if (dom_html_element_form_owner((dom_html_element *) e, &o) !=
+			DOM_NO_ERR)
+		return false;
+	is = (dom_node *) o == rf->f;
+	if (o != NULL)
+		dom_node_unref(o);
+	return is;
 }
 
 /* One control put back as it was (its dirty flags cleared, its value and
@@ -2017,8 +2206,21 @@ void html_state_form_reset(html_content *c, dom_node *form)
 			(dom_document *) c->document, &root) != DOM_NO_ERR ||
 			root == NULL)
 		return;
+	struct reset_form rf = { form, NULL, false };
 	dom_node_ref(form);
-	/* (each control in document order whose form owner is the form) */
+	if (dom_element_get_attribute(form, corestring_dom_id, &rf.id) !=
+			DOM_NO_ERR)
+		rf.id = NULL;
+	if (rf.id != NULL && dom_string_byte_length(rf.id) > 0) {
+		dom_element *named = NULL;
+		if (dom_document_get_element_by_id((dom_document *) c->document,
+				rf.id, &named) == DOM_NO_ERR && named != NULL) {
+			rf.first = (dom_node *) named == form;
+			dom_node_unref(named);
+		}
+	}
+	/* (each control in document order whose form owner is the form: one
+	 * walk of the document) */
 	n = (dom_node *) root;
 	while (n != NULL) {
 		dom_node *next = NULL;
@@ -2029,7 +2231,7 @@ void html_state_form_reset(html_content *c, dom_node *form)
 			if ((tag == DOM_HTML_ELEMENT_TYPE_INPUT ||
 					tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA ||
 					tag == DOM_HTML_ELEMENT_TYPE_SELECT) &&
-					form_owner_is(c, n, form))
+					form_owner_is(&rf, n))
 				reset_control(c, n);
 			if (dom_node_get_first_child(n, &next) == DOM_NO_ERR &&
 					next != NULL) {
@@ -2056,6 +2258,8 @@ void html_state_form_reset(html_content *c, dom_node *form)
 			n = up;
 		}
 	}
+	if (rf.id != NULL)
+		dom_string_unref(rf.id);
 	dom_node_unref(form);
 }
 
@@ -2139,9 +2343,159 @@ void html_state_pointer(html_content *c, dom_node *at, bool press,
 		chain_move(d, &d->active, NULL, CSS_STATE_ACTIVE);
 }
 
+/* ---- labels ----------------------------------------------------------------------- */
+
+/* Whether an element is one a label can name (HTML's labelable elements). */
+static bool labelable(dom_node *n)
+{
+	char t[24];
+	switch (tag_of(n)) {
+	case DOM_HTML_ELEMENT_TYPE_BUTTON:
+	case DOM_HTML_ELEMENT_TYPE_SELECT:
+	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
+	case DOM_HTML_ELEMENT_TYPE_METER:
+	case DOM_HTML_ELEMENT_TYPE_OUTPUT:
+	case DOM_HTML_ELEMENT_TYPE_PROGRESS:
+		return true;
+	case DOM_HTML_ELEMENT_TYPE_INPUT:
+		input_type(n, t, sizeof t);
+		return strcmp(t, "hidden") != 0;
+	default:
+		return false;
+	}
+}
+
+/* Whether what a click was on is interactive (a label in it does not take
+ * the click for its control). */
+static bool interactive(dom_node *n)
+{
+	switch (tag_of(n)) {
+	case DOM_HTML_ELEMENT_TYPE_A:
+	case DOM_HTML_ELEMENT_TYPE_BUTTON:
+	case DOM_HTML_ELEMENT_TYPE_INPUT:
+	case DOM_HTML_ELEMENT_TYPE_SELECT:
+	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
+	case DOM_HTML_ELEMENT_TYPE_IFRAME:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* A label's labelled control (referenced), or NULL: the element its for
+ * attribute names, if labelable, else its first labelable descendant. */
+static dom_node *label_control(dom_node *label)
+{
+	dom_string *f = NULL, *fn = NULL;
+	dom_node *ctl = NULL;
+	if (dom_string_create_interned((const uint8_t *) "for", 3, &fn) !=
+			DOM_NO_ERR)
+		return NULL;
+	if (dom_element_get_attribute(label, fn, &f) == DOM_NO_ERR &&
+			f != NULL) {
+		dom_document *doc = NULL;
+		dom_element *e = NULL;
+		if (dom_node_get_owner_document(label, &doc) == DOM_NO_ERR &&
+				doc != NULL) {
+			if (dom_string_byte_length(f) > 0 &&
+					dom_document_get_element_by_id(doc, f,
+					&e) == DOM_NO_ERR && e != NULL) {
+				if (labelable((dom_node *) e))
+					ctl = (dom_node *) e;
+				else
+					dom_node_unref(e);
+			}
+			dom_node_unref(doc);
+		}
+		dom_string_unref(f);
+	} else {
+		/* (its descendants in tree order) */
+		dom_node *n = NULL, *next;
+		if (dom_node_get_first_child(label, &n) != DOM_NO_ERR)
+			n = NULL;
+		while (n != NULL && ctl == NULL) {
+			if (is_element(n) && labelable(n)) {
+				ctl = n;
+				break;
+			}
+			next = NULL;
+			if (is_element(n) && dom_node_get_first_child(n,
+					&next) == DOM_NO_ERR && next != NULL) {
+				dom_node_unref(n);
+				n = next;
+				continue;
+			}
+			while (n != NULL) {
+				if (dom_node_get_next_sibling(n, &next) ==
+						DOM_NO_ERR && next != NULL) {
+					dom_node_unref(n);
+					n = next;
+					break;
+				}
+				if (dom_node_get_parent_node(n, &next) !=
+						DOM_NO_ERR)
+					next = NULL;
+				dom_node_unref(n);
+				n = next == label ? NULL : next;
+				if (next == label)
+					dom_node_unref(next);
+			}
+		}
+	}
+	dom_string_unref(fn);
+	return ctl;
+}
+
+/* A click on a label (not on something interactive in it, and not
+ * prevented) activates its control: a text field or select is focused, a
+ * check box, radio button or button clicked (its click(), so its click
+ * event, then input and change), once. */
+static void label_clicked(html_content *c, dom_node *label)
+{
+	dom_node *ctl = label_control(label);
+	if (ctl == NULL)
+		return;
+	if (has_attr(ctl, "disabled")) {
+		/* (nothing) */
+	} else if (is_text_field(ctl) ||
+			tag_of(ctl) == DOM_HTML_ELEMENT_TYPE_SELECT) {
+		html_state_focus(c, ctl, false);
+	} else if (!ossys_native_activate(c, ctl) &&
+			tag_of(ctl) == DOM_HTML_ELEMENT_TYPE_INPUT) {
+		/* (no scripts: the check box or radio button set, without
+		 * events, as a click on it would) */
+		char t[24];
+		bool on = false;
+		input_type(ctl, t, sizeof t);
+		if (dom_html_input_element_get_checked(
+				(dom_html_input_element *) ctl, &on) ==
+				DOM_NO_ERR && (strcmp(t, "checkbox") == 0 ||
+				(strcmp(t, "radio") == 0 && !on))) {
+			dom_html_input_element_set_checked(
+					(dom_html_input_element *) ctl, !on);
+			html_state_checked(c, ctl, true);
+		}
+	}
+	dom_node_unref(ctl);
+}
+
 void html_state_clicked(html_content *c, dom_node *at)
 {
 	dom_node *button = NULL, *target = NULL;
+	/* (a label's control, unless the click was on something interactive
+	 * in the label, the control among them) */
+	for (dom_node *n = at; n != NULL; n = flat_parent(n)) {
+		if (!is_element(n))
+			continue;
+		if (tag_of(n) == DOM_HTML_ELEMENT_TYPE_LABEL) {
+			dom_node_ref(n);
+			label_clicked(c, n);
+			dom_node_unref(n);
+			break;
+		}
+		if (interactive(n))
+			break;
+	}
 	for (dom_node *n = at; n != NULL; n = flat_parent(n)) {
 		dom_node *det = details_of_summary(n);
 		dom_html_element_type tag = tag_of(n);
@@ -2486,6 +2840,7 @@ void html_state_destroy(html_content *c)
 		index_clear(&d->idx[0]);
 		index_clear(&d->idx[1]);
 		free(d);
+		options_forget(c);
 		return;
 	}
 }

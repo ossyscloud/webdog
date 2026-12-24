@@ -1,0 +1,524 @@
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -61,6 +61,8 @@
+ #include "html/svgstyle.h"
+ #include "html/relayout.h"
+ #include "html/restyle.h"
++#include "html/webstate.h"
++#include "content/llcache.h"
+ 
+ 
+ static const content_type image_types = CONTENT_IMAGE;
+@@ -662,10 +664,11 @@
+ 	if (value == NULL)
+ 		goto no_memory;
+ 
+-	if (dom_element_has_attribute(n, corestring_dom_selected, &selected) != DOM_NO_ERR) {
+-		/* Assume not selected if we can't read the attribute presence */
++	/* (OSSys: its selectedness, which a script or the user may have set
++	 * apart from the attribute) */
++	if (dom_html_option_element_get_selected(
++			(dom_html_option_element *) n, &selected) != DOM_NO_ERR)
+ 		selected = false;
+-	}
+ 
+ 	/* replace spaces/TABs with hard spaces to prevent line wrapping */
+ 	text_nowrap = cnv_space2nbsp(text);
+@@ -1171,8 +1174,11 @@
+ 			return 0;
+ 	}
+ 
+-	/* don't include ourself */
+-	if (url != NULL && nsurl_compare(content->base_url, url,
++	/* don't include ourself (OSSys: the document's own address, not its
++	 * base, which <base> may make another; the fragment does not count,
++	 * and ancestors are refused too: browser_window_iframe_navigate) */
++	if (url != NULL && content->base.llcache != NULL && nsurl_compare(
++			llcache_handle_get_url(content->base.llcache), url,
+ 			NSURL_COMPLETE)) {
+ 		nsurl_unref(url);
+ 		return 0;
+@@ -1267,10 +1273,8 @@
+ 			box_is_root(n)) == CSS_DISPLAY_NONE)
+ 		return true;
+ 
+-	if (box->style &&
+-	    css_computed_visibility(box->style) == CSS_VISIBILITY_HIDDEN)
+-		return true;
+-
++	/* (OSSys: one with visibility: hidden has its box, and its window
++	 * its size, though neither is drawn nor reached by the pointer) */
+ 	made = iframe_descriptor(n, content, box);
+ 	if (made < 0)
+ 		return false;
+@@ -1289,26 +1293,79 @@
+ }
+ 
+ 
+-/* (OSSys) Whether a node is inside a template element (its contents are
+- * not the document's). */
+-static bool iframe_in_template(dom_node *n)
+-{
+-	dom_node *p = dom_node_ref(n), *up;
+-	bool in = false;
+-	while (p != NULL && !in) {
++/* (OSSys) Whether a document has had an iframe element: one that has not is
++ * not searched for them (libdom keeps the mark). */
++static bool iframes_possible(html_content *content)
++{
++	return content->document != NULL && dom_html_document_had_iframes(
++			(dom_html_document *) content->document);
++}
++
++/* (OSSys) The next node in tree order after at, within n (NULL past it); a
++ * template's contents, and with skip at's own children, are passed over.
++ * at is unreferenced, the node given back referenced. */
++static dom_node *iframes_next(dom_node *n, dom_node *at, bool skip)
++{
++	dom_node *next = NULL;
++	if (!skip && dom_node_get_first_child(at, &next) == DOM_NO_ERR &&
++			next != NULL) {
++		dom_node_unref(at);
++		return next;
++	}
++	while (at != NULL) {
++		if (at == n) {
++			dom_node_unref(at);
++			return NULL;
++		}
++		next = NULL;
++		if (dom_node_get_next_sibling(at, &next) == DOM_NO_ERR &&
++				next != NULL) {
++			dom_node_unref(at);
++			return next;
++		}
++		if (dom_node_get_parent_node(at, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(at);
++		at = next;
++	}
++	return NULL;
++}
++
++/* (OSSys) Calls back for each iframe element at or under n, in tree order,
++ * those in templates passed over, until it says to stop. */
++static void iframes_under(dom_node *n, bool (*cb)(dom_node *f, void *pw),
++		void *pw)
++{
++	dom_node *at = dom_node_ref(n);
++	while (at != NULL) {
++		dom_node_type type = DOM_TEXT_NODE;
+ 		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+-		up = NULL;
+-		if (dom_node_get_parent_node(p, &up) != DOM_NO_ERR)
+-			up = NULL;
+-		dom_node_unref(p);
+-		p = up;
+-		if (p != NULL && dom_html_element_get_tag_type(p, &tag) ==
+-				DOM_NO_ERR && tag == DOM_HTML_ELEMENT_TYPE_TEMPLATE)
+-			in = true;
+-	}
+-	if (p != NULL)
+-		dom_node_unref(p);
+-	return in;
++		bool skip = true;
++		if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE) {
++			skip = false;
++			if (dom_html_element_get_tag_type(at, &tag) !=
++					DOM_NO_ERR)
++				tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++			if (tag == DOM_HTML_ELEMENT_TYPE_IFRAME) {
++				if (!cb(at, pw)) {
++					dom_node_unref(at);
++					return;
++				}
++				skip = true;
++			} else if (tag == DOM_HTML_ELEMENT_TYPE_TEMPLATE) {
++				skip = true;
++			}
++		}
++		at = iframes_next(n, at, skip);
++	}
++}
++
++static bool iframe_found(dom_node *f, void *pw)
++{
++	(void) f;
++	*(bool *) pw = true;
++	return false;
+ }
+ 
+ /* exported function documented in html/box_special.h */
+@@ -1316,67 +1373,45 @@
+ 		bool removed)
+ {
+ 	struct content_html_iframe *cur;
+-	bool boxless = false;
+-	dom_node *at, *next;
++	bool boxless = false, found = false;
++	/* (a page that never had an iframe has nothing to look for) */
++	if (!iframes_possible(content))
++		return;
+ 	for (cur = content->iframe; cur != NULL && !boxless; cur = cur->next)
+ 		boxless = cur->box == NULL;
+ 	/* (with none not shown, only an iframe put in matters) */
+ 	if (removed && !boxless)
+ 		return;
+-	if (boxless && !removed) {
++	/* (the element and what is under it, for an iframe: what changed
++	 * elsewhere in a hidden element does not touch them) */
++	iframes_under(n, iframe_found, &found);
++	if (found)
+ 		html_iframes_changed(content);
+-		return;
+-	}
+-	/* (the element and what is under it, for an iframe) */
+-	at = dom_node_ref(n);
+-	while (at != NULL) {
+-		dom_node_type type = DOM_TEXT_NODE;
+-		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+-		if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
+-				type == DOM_ELEMENT_NODE &&
+-				dom_html_element_get_tag_type(at, &tag) ==
+-				DOM_NO_ERR && tag == DOM_HTML_ELEMENT_TYPE_IFRAME) {
+-			dom_node_unref(at);
+-			html_iframes_changed(content);
+-			return;
+-		}
+-		next = NULL;
+-		if (type == DOM_ELEMENT_NODE &&
+-				dom_node_get_first_child(at, &next) == DOM_NO_ERR &&
+-				next != NULL) {
+-			dom_node_unref(at);
+-			at = next;
+-			continue;
+-		}
+-		while (at != NULL) {
+-			if (at == n) {
+-				dom_node_unref(at);
+-				at = NULL;
+-				break;
+-			}
+-			next = NULL;
+-			if (dom_node_get_next_sibling(at, &next) == DOM_NO_ERR &&
+-					next != NULL) {
+-				dom_node_unref(at);
+-				at = next;
+-				break;
+-			}
+-			if (dom_node_get_parent_node(at, &next) != DOM_NO_ERR)
+-				next = NULL;
+-			dom_node_unref(at);
+-			at = next;
+-		}
+-	}
++}
++
++struct unshown {
++	html_content *content;
++	nserror ret;
++};
++
++static bool iframe_unshown(dom_node *n, void *pw)
++{
++	struct unshown *u = pw;
++	struct content_html_iframe *cur;
++	for (cur = u->content->iframe; cur != NULL; cur = cur->next)
++		if (cur->node == n)
++			return true;
++	if (iframe_descriptor(n, u->content, NULL) < 0)
++		u->ret = NSERROR_NOMEM;
++	return true;
+ }
+ 
+ /* exported function documented in html/box_special.h */
+ nserror html_iframes_unshown(html_content *content)
+ {
+ 	struct content_html_iframe **at = &content->iframe, *cur;
+-	dom_nodelist *list = NULL;
+-	dom_string *tag = NULL;
+-	uint32_t length = 0, i;
+-	nserror ret = NSERROR_OK;
++	struct unshown u = { content, NSERROR_OK };
++	dom_element *root = NULL;
+ 
+ 	if (content->document == NULL || content->bctx == NULL)
+ 		return NSERROR_OK;
+@@ -1389,30 +1424,16 @@
+ 			at = &cur->next;
+ 		}
+ 	}
+-	if (dom_string_create_interned((const uint8_t *) "iframe", 6, &tag) !=
+-			DOM_NO_ERR)
+-		return NSERROR_NOMEM;
+-	if (dom_document_get_elements_by_tag_name(content->document, tag,
+-			&list) != DOM_NO_ERR || list == NULL ||
+-			dom_nodelist_get_length(list, &length) != DOM_NO_ERR)
+-		length = 0;
+-	for (i = 0; i < length; i++) {
+-		dom_node *n = NULL;
+-		bool has = false;
+-		if (dom_nodelist_item(list, i, &n) != DOM_NO_ERR || n == NULL)
+-			continue;
+-		for (cur = content->iframe; cur != NULL && !has;
+-				cur = cur->next)
+-			has = cur->node == n;
+-		if (!has && !iframe_in_template(n) &&
+-				iframe_descriptor(n, content, NULL) < 0)
+-			ret = NSERROR_NOMEM;
+-		dom_node_unref(n);
+-	}
+-	if (list != NULL)
+-		dom_nodelist_unref(list);
+-	dom_string_unref(tag);
+-	return ret;
++	/* (a page that never had an iframe is not searched; one that has is
++	 * walked once) */
++	if (!iframes_possible(content))
++		return NSERROR_OK;
++	if (dom_document_get_document_element(content->document, &root) !=
++			DOM_NO_ERR || root == NULL)
++		return NSERROR_OK;
++	iframes_under((dom_node *) root, iframe_unshown, &u);
++	dom_node_unref(root);
++	return u.ret;
+ }
+ 
+ 
+@@ -2065,16 +2086,27 @@
+ 	box_add_child(inline_container, inline_box);
+ 	box_add_child(box, inline_container);
+ 
++	/* (OSSys: a select showing one option with none selected selects its
++	 * first not disabled, as libdom's reset of its selectedness does,
++	 * unless a script left it with none: html/webstate.c) */
+ 	if (gadget->data.select.multiple == false &&
+-			gadget->data.select.num_selected == 0) {
+-		gadget->data.select.current = gadget->data.select.items;
+-		gadget->data.select.current->initial_selected =
+-			gadget->data.select.current->selected = true;
+-		gadget->data.select.num_selected = 1;
+-		/* (OSSys: as a select does, its selectedness without its
+-		 * dirtiness, which is a script's or the user's) */
+-		dom_html_option_element_set_selectedness(
+-				gadget->data.select.current->node, true);
++			gadget->data.select.num_selected == 0 &&
++			!html_state_select_none_chosen(n)) {
++		struct form_option *o;
++		dom_html_select_element_reset_selectedness(
++				(dom_html_select_element *) n);
++		for (o = gadget->data.select.items; o != NULL; o = o->next) {
++			bool on = false;
++			if (o->node == NULL ||
++					dom_html_option_element_get_selected(
++					(dom_html_option_element *) o->node,
++					&on) != DOM_NO_ERR || !on)
++				continue;
++			o->initial_selected = o->selected = true;
++			gadget->data.select.current = o;
++			gadget->data.select.num_selected = 1;
++			break;
++		}
+ 	}
+ 
+ 	if (gadget->data.select.num_selected == 0)
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -32,6 +32,7 @@
+ #include "utils/string.h"
+ #include "utils/nsurl.h"
+ #include "content/content.h"
++#include "content/llcache.h"
+ #include "javascript/js.h"
+ 
+ #include "netsurf/bitmap.h"
+@@ -71,8 +72,16 @@
+ 		nsurl *url;
+ 		nserror error;
+ 
+-		/* get url from string */
+-		error = nsurl_create(dom_string_data(atr_string), &url);
++		/* get url from string (OSSys: resolved against the document's
++		 * own address, as a relative one must be: nsurl_create alone
++		 * made "sub/" a host's name) */
++		if (htmlc->base.llcache != NULL) {
++			error = nsurl_join(llcache_handle_get_url(
++					htmlc->base.llcache),
++					dom_string_data(atr_string), &url);
++		} else {
++			error = nsurl_create(dom_string_data(atr_string), &url);
++		}
+ 		dom_string_unref(atr_string);
+ 		if (error == NSERROR_OK) {
+ 			if (htmlc->base_url != NULL) {
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -622,6 +622,12 @@
+ 		return libdom_hubbub_error_to_nserror(error);
+ 	}
+ 
++	/* (OSSys) checkedness and selectedness libdom changes (a radio
++	 * button's group, a select's options) are told: html/webstate.c */
++	dom_html_document_set_state_listener(
++			(dom_html_document *) c->document,
++			html_state_dom_changed, c);
++
+ 	err = dom_node_set_user_data(c->document,
+ 				     corestring_dom___ns_key_html_content_data,
+ 				     c, html_document_user_data_handler,
+@@ -1784,6 +1790,10 @@
+ 
+ 	/* (OSSys) transitions and animations stop, and input events wait no more */
+ 	html_anim_destroy(html);
++	if (html->document != NULL)
++		dom_html_document_set_state_listener(
++				(dom_html_document *) html->document,
++				NULL, NULL);
+ 	html_input_destroy(html);
+ 
+ 	if (html->rebuild_pending) {
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -262,6 +262,8 @@
+ 	 * its src gave */
+ 	struct dom_node *iframe_node;
+ 	struct nsurl *iframe_src;
++	/** OSSys: a frame's window not let load (desktop/frames.c), logged */
++	bool frame_refused;
+ 
+ 	/** browser window child of root browser window which has input focus */
+ 	struct browser_window *focus;
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -272,6 +272,9 @@
+ 	return window;
+ }
+ 
++static bool browser_window_frame_allowed(struct browser_window *window,
++		nsurl *url);
++
+ /**
+  * OSSys: fetches what an iframe's src names into its window.
+  */
+@@ -283,6 +286,11 @@
+ 		nsurl_unref(window->iframe_src);
+ 	}
+ 	window->iframe_src = nsurl_ref(url);
++	/* (OSSys: a frame that would nest without end, or one too many, is
++	 * left empty; its address is kept, so it is not tried again) */
++	if (!browser_window_frame_allowed(window, url)) {
++		return NSERROR_OK;
++	}
+ 	return browser_window_navigate(window,
+ 			url,
+ 			hlcache_handle_get_url(bw->current_content),
+@@ -292,6 +300,98 @@
+ 			bw->current_content);
+ }
+ 
++/* How deep frames may nest under a page (browser_window_navigate refuses any
++ * deeper, as NetSurf always has: here it is logged once, and not tried again),
++ * and how many windows of frames a page (with its frames' frames) may have
++ * loading or loaded. */
++#define FRAMES_DEEPEST 8
++#define FRAMES_MOST 100
++
++/* How many windows of frames under bw have something in them (or are on
++ * their way to it). */
++static int browser_window_frames_used(struct browser_window *bw)
++{
++	int n = 0, i;
++	for (i = 0; i < bw->iframe_count; i++) {
++		struct browser_window *w = bw->iframes[i];
++		if (w == NULL) {
++			continue;
++		}
++		if (w->current_content != NULL || w->loading_content != NULL) {
++			n++;
++		}
++		n += browser_window_frames_used(w);
++	}
++	if (bw->children != NULL) {
++		for (i = 0; i < bw->rows * bw->cols; i++) {
++			struct browser_window *w = bw->children[i];
++			if (w == NULL) {
++				continue;
++			}
++			if (w->current_content != NULL ||
++					w->loading_content != NULL) {
++				n++;
++			}
++			n += browser_window_frames_used(w);
++		}
++	}
++	return n;
++}
++
++/* Whether a content's address is url (the fragment apart). */
++static bool browser_window_content_is(struct hlcache_handle *h, nsurl *url)
++{
++	return h != NULL && nsurl_compare(hlcache_handle_get_url(h), url,
++			NSURL_COMPLETE);
++}
++
++/**
++ * OSSys: whether a frame's or an iframe's window may load url: not if the
++ * address is a window's above it (the fragment apart; about: pages apart),
++ * nor if it is more than FRAMES_DEEPEST windows below the top, nor if the
++ * top already has FRAMES_MOST windows of frames with something in them,
++ * hidden ones included. A window refused is logged once.
++ */
++static bool browser_window_frame_allowed(struct browser_window *window,
++		nsurl *url)
++{
++	struct browser_window *up, *top = window;
++	int depth = 0;
++	const char *why = NULL;
++	lwc_string *scheme = nsurl_get_component(url, NSURL_SCHEME);
++	bool about = scheme != NULL &&
++			strcasecmp(lwc_string_data(scheme), "about") == 0;
++	if (scheme != NULL) {
++		lwc_string_unref(scheme);
++	}
++	for (up = window->parent; up != NULL; up = up->parent) {
++		depth++;
++		top = up;
++		if (!about && why == NULL &&
++				(browser_window_content_is(up->current_content,
++					url) ||
++				browser_window_content_is(up->loading_content,
++					url))) {
++			why = "it is a window's above it";
++		}
++	}
++	if (why == NULL && depth > FRAMES_DEEPEST) {
++		why = "frames nest too deep";
++	}
++	if (why == NULL && browser_window_frames_used(top) >= FRAMES_MOST) {
++		why = "the page has too many frames";
++	}
++	if (why == NULL) {
++		return true;
++	}
++	if (!window->frame_refused) {
++		window->frame_refused = true;
++		NSLOG(netsurf, INFO, "frame %s not loaded: %s",
++				nsurl_access(url), why);
++	}
++	return false;
++}
++
+ /**
+  * OSSys: closes a frame's or an iframe's window and frees it.
+  */
+@@ -981,6 +1081,9 @@
+ 		nsurl_unref(window->iframe_src);
+ 	}
+ 	window->iframe_src = nsurl_ref(url);
++	if (!browser_window_frame_allowed(window, url)) {
++		return;
++	}
+ 	browser_window_navigate(window,
+ 			url,
+ 			hlcache_handle_get_url(parent),

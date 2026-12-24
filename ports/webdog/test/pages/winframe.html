@@ -18,6 +18,7 @@ if (name === "same") {
 window.addEventListener("message", function (e) {
   if (e.data && e.data.ping !== undefined) e.source.postMessage({ echo: e.data }, e.origin);
 });
-parent.postMessage({ hello: name }, "*");
+if (name === "bust") { try { top.location = location.origin + "/winframe.html?name=taken"; } catch (e) { } }
+else parent.postMessage({ hello: name }, "*");
 </script>
 </body></html>

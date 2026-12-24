@@ -50,6 +50,16 @@ window.addEventListener("message", function (e) {
     }, 800);
   }
 });
+// (A frame of another origin that would take the top window elsewhere unasked, without the user's click or key in it:
+// refused, and this page stays, to say so.)
+// (once the checks of the frames above are done)
+var startedAt = location.href;
+setTimeout(function () {
+  var b = document.createElement("iframe");
+  b.src = other + "/winframe.html?name=bust";
+  document.body.appendChild(b);
+  setTimeout(function () { R("windows.top-navigation-refused", location.href === startedAt, location.href); b.parentNode.removeChild(b); }, 2500);
+}, 4000);
 T("windows.top-self", function () { return (top === window && parent === window && window.frameElement === null && self === window) || "no"; });
 window.postMessage("self", "*");
 </script>

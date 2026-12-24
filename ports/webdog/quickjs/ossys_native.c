@@ -66,6 +66,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <strings.h>
+#include <ctype.h>
 #include <math.h>
 #include <time.h>
 
@@ -146,6 +147,8 @@ struct page {
 	uint64_t layout_since, layout_spent;
 	/* custom elements: 1 once one is defined, 2 once a customized built-in is (is=) */
 	int ce_flags;
+	/* when the user last clicked in the page or pressed a key in it (ms, monotonic; 0 for never) */
+	uint64_t activated;
 	struct page *next;
 };
 
@@ -3264,9 +3267,12 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 
 /* The page a browser window has now (the one it is loading, whose scripts run before it is shown, else its
  * current content's), or NULL. */
+static bool bw_known(struct browser_window *bw);
+
 static struct page *page_of_bw(struct browser_window *bw)
 {
-	if (bw == NULL) return NULL;
+	/* (a window may have gone since it was named: nothing of it is read unless a page is still in it) */
+	if (bw == NULL || !bw_known(bw)) return NULL;
 	/* (A page that is loading, once its scripts run, is the window's: what is sent there, and what a frame's
 	 * contentWindow is, are its, as a browser's are from the moment a navigation's document is made; the page it
 	 * replaces stays shown until it is ready, but is gone for scripts.) */
@@ -3455,13 +3461,81 @@ static duk_ret_t n_window_alive(duk_context *ctx)
 }
 
 /* navigateWindow(number, url): a window of another origin sent elsewhere (its location set). */
+/* Whether the user activated a page (a click, a key) in the last 5 seconds. */
+static bool page_activated(struct page *p)
+{
+	uint64_t now = 0;
+	if (p == NULL || p->activated == 0) return false;
+	nsu_getmonotonic_ms(&now);
+	return now - p->activated <= 5000;
+}
+
+void ossys_native_user_activation(struct html_content *c)
+{
+	struct page *p = page_of_htmlc(c);
+	if (p != NULL) nsu_getmonotonic_ms(&p->activated);
+}
+
+/* Whether a frame element's sandbox attribute (if it has one) has a token. *sandboxed says whether it has one. */
+static bool sandbox_allows(struct dom_node *el, const char *token, bool *sandboxed)
+{
+	dom_string *v = NULL, *name = NULL;
+	bool has = false;
+	*sandboxed = false;
+	if (el == NULL || dom_string_create((const uint8_t *)"sandbox", 7, &name) != DOM_NO_ERR) return false;
+	if (dom_element_get_attribute(el, name, &v) == DOM_NO_ERR && v != NULL) {
+		const char *d = dom_string_data(v), *e = d + dom_string_byte_length(v);
+		size_t tl = strlen(token);
+		*sandboxed = true;
+		while (d < e && !has) {
+			while (d < e && isspace((unsigned char)*d)) d++;
+			const char *w = d;
+			while (d < e && !isspace((unsigned char)*d)) d++;
+			has = (size_t)(d - w) == tl && strncasecmp(w, token, tl) == 0;
+		}
+		dom_string_unref(v);
+	}
+	dom_string_unref(name);
+	return has;
+}
+
+/* Whether page p (in a frame) may navigate bw, a window above it, as HTML has it: not from a frame sandboxed
+ * without allow-top-navigation (or allow-top-navigation-by-user-activation, with the user's activation), nor any
+ * window above but the top from a sandboxed frame; the top from a frame of another origin only with the user's
+ * activation in that frame (as browsers stop frames that would take the page over). A window not above it: as
+ * before. */
+static bool may_navigate(struct page *p, struct browser_window *bw)
+{
+	struct browser_window *w, *up;
+	bool above = false;
+	if (p == NULL || p->win == NULL) return false;
+	for (up = p->win->parent; up != NULL && !above; up = up->parent) above = up == bw;
+	if (!above) return true;
+	bool active = page_activated(p);
+	for (w = p->win; w != NULL && w != bw; w = w->parent) {
+		bool sandboxed = false;
+		bool top_ok = sandbox_allows(w->iframe_node, "allow-top-navigation", &sandboxed);
+		if (!sandboxed) continue;
+		if (bw->parent != NULL) return false;
+		if (!top_ok && !(active && sandbox_allows(w->iframe_node, "allow-top-navigation-by-user-activation", &sandboxed)))
+			return false;
+	}
+	if (bw->parent == NULL && !same_origin(p, page_of_bw(bw)) && !active) return false;
+	return true;
+}
+
 static duk_ret_t n_navigate_window(duk_context *ctx)
 {
 	struct page *p = page_of(ctx);
 	struct browser_window *bw = bw_arg(ctx, 0);
 	nsurl *base = p != NULL && p->htmlc != NULL && p->htmlc->base_url != NULL ? p->htmlc->base_url : doc_url(p);
 	nsurl *url = NULL;
-	if (bw == NULL || base == NULL || nsurl_join(base, duk_safe_to_string(ctx, 1), &url) != NSERROR_OK) return 0;
+	if (bw == NULL || base == NULL) return 0;
+	if (!may_navigate(p, bw)) {
+		NSLOG(netsurf, INFO, "a frame's navigation of a window above it refused");
+		return 0;
+	}
+	if (nsurl_join(base, duk_safe_to_string(ctx, 1), &url) != NSERROR_OK) return 0;
 	lwc_string *scheme = nsurl_get_component(url, NSURL_SCHEME);
 	bool js = scheme != NULL && strcasecmp(lwc_string_data(scheme), "javascript") == 0;
 	if (scheme != NULL) lwc_string_unref(scheme);
@@ -3778,6 +3852,21 @@ static duk_ret_t n_css(duk_context *ctx)
 	return 1;
 }
 
+bool ossys_native_activate(struct html_content *c, struct dom_node *node)
+{
+	struct page *p = page_of_htmlc(c);
+	if (p == NULL || p->ctx == NULL || node == NULL) return false;
+	duk_context *ctx = p->ctx;
+	bool now = duk_quickjs_depth(ctx) == 0;
+	if (now) duk_quickjs_prepare(ctx);
+	duk_get_global_string(ctx, "__ossys");
+	duk_get_prop_string(ctx, -1, "activate");
+	if (!dukky_push_node(ctx, node)) { duk_pop_2(ctx); return false; }
+	dukky_pcall(ctx, 1, now);
+	duk_pop_2(ctx);
+	return true;
+}
+
 void ossys_native_media_changed(struct html_content *c)
 {
 	struct page *p = page_of_htmlc(c);
@@ -3799,6 +3888,13 @@ void ossys_native_media_changed(struct html_content *c)
  * "clicked" (a script's click() not prevented), "close" (a dialog), "counts" (parts built again, restyled
  * in place, wholes, composed, inline SVGs' pictures kept: for the tests), "validity" (html_state_validity's bits), "custom" (arg: a custom
  * validity message set). */
+static void group_checked(dom_html_input_element *m, void *pw)
+{
+	bool on = false;
+	if (*(struct dom_node **)pw == NULL && dom_html_input_element_get_checked(m, &on) == DOM_NO_ERR && on)
+		*(struct dom_node **)pw = (struct dom_node *)m;
+}
+
 static duk_ret_t n_state(duk_context *ctx)
 {
 	struct page *p = page_of(ctx);
@@ -3838,7 +3934,23 @@ static duk_ret_t n_state(duk_context *ctx)
 		duk_push_uint(ctx, html_keep_svg_count(c)); duk_put_prop_index(ctx, -2, 4);
 		return 1;
 	}
+	if (strcmp(what, "visits") == 0) {	/* (radio buttons and options looked at by libdom: for the tests) */
+		duk_push_array(ctx);
+		duk_push_number(ctx, (double)dom_html_radio_visits); duk_put_prop_index(ctx, -2, 0);
+		duk_push_number(ctx, (double)dom_html_option_visits); duk_put_prop_index(ctx, -2, 1);
+		return 1;
+	}
 	if (n == NULL) return 0;
+	if (strcmp(what, "groupchecked") == 0) {	/* (the other radio button of n's group that is checked, or null) */
+		struct dom_node *on = NULL;
+		dom_html_input_element_radio_group((dom_html_input_element *)n, group_checked, &on);
+		if (on == NULL || on == n || !dukky_push_node(ctx, on)) duk_push_null(ctx);
+		return 1;
+	}
+	if (strcmp(what, "nonechosen") == 0) {
+		duk_push_boolean(ctx, html_state_select_none_chosen(n));
+		return 1;
+	}
 	if (strcmp(what, "validity") == 0) {
 		duk_push_uint(ctx, html_state_validity(n));
 		return 1;
@@ -3869,7 +3981,7 @@ static duk_ret_t n_state(duk_context *ctx)
 		dom_html_element_type tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
 		dom_html_element_get_tag_type((dom_html_element *)n, &tag);
 		if (tag == DOM_HTML_ELEMENT_TYPE_INPUT && (bits & 0x40)) html_state_checked(c, n, true);
-		else if (tag == DOM_HTML_ELEMENT_TYPE_OPTION || tag == DOM_HTML_ELEMENT_TYPE_SELECT) html_state_options_changed(c, n);
+		else if (tag == DOM_HTML_ELEMENT_TYPE_OPTION || tag == DOM_HTML_ELEMENT_TYPE_SELECT) html_state_select_set(c, n);
 		html_state_changed(c, n, bits);
 	} else if (strcmp(what, "reset") == 0) {
 		html_state_form_reset(c, n);

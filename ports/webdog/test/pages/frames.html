@@ -10,6 +10,7 @@ iframe.big { width: 300px; height: 100px; }
 iframe.side { position: absolute; left: 340px; width: 100px; height: 40px; }
 </style></head>
 <body>
+<script>["self", "loopa", "loopb", "deep"].forEach(function (k) { localStorage.removeItem("nest." + k); });</script>
 <iframe id="keep" src="frame.html?keep" frameborder="0"></iframe>
 <iframe id="gone" src="frame.html?gone" frameborder="0"></iframe>
 <div id="later" class="box"></div>
@@ -111,10 +112,28 @@ function hidLoads(f) {
 hidLoads(document.getElementById("hd1")); hidLoads(document.getElementById("hd2"));
 setTimeout(function () { var f = document.createElement("iframe"); hidLoads(f); f.src = "frame.html?hid4"; document.getElementById("hdiv").appendChild(f); }, 300);
 setTimeout(function () {
+  // (one with visibility: hidden has its size, as a shown one does: 100 by 40, .side)
+  T("frames.hidden-sized", function () { var w = document.getElementById("hd2").contentWindow; return (w.innerWidth === 100 && w.innerHeight === 40) || w.innerWidth + "x" + w.innerHeight; });
   T("frames.hidden-loaded", function () {
     var r = ["hid1", "hid2", "hid3", "hid4"].map(function (k) { return hid[k].slice().sort().join(); }).join(" / ");
     return r === "echo:ping,hello,load:?hid1:true / echo:ping,hello,load:?hid2:true / echo:ping,hello,load:?hid3:true / echo:ping,hello,load:?hid4:true" || r;
   });
 }, 4000);
+</script>
+<!-- (Frames that would nest without end: one that names its own page under a <base> elsewhere, two that name each
+other, and one that names itself with another query each time, which stops at eight deep. Each counts its loads.) -->
+<div style="display: none"><iframe src="framenest.html?self"></iframe><iframe src="framenest.html?loopa"></iframe><iframe src="framenest.html?deep=1"></iframe></div>
+<script>
+// (each nested page takes a while: once eight deep, or after 15 s, and 2 s more for any deeper)
+var nestT0 = Date.now(), nestPoll = setInterval(function () {
+  if (localStorage.getItem("nest.deep") !== "8" && Date.now() - nestT0 < 15000) return;
+  clearInterval(nestPoll);
+  setTimeout(function () {
+    T("frames.nesting-limited", function () {
+      var r = ["self", "loopa", "loopb", "deep"].map(function (k) { return k + "=" + localStorage.getItem("nest." + k); }).join();
+      return r === "self=1,loopa=1,loopb=1,deep=8" || r;
+    });
+  }, 2000);
+}, 500);
 </script>
 </body></html>

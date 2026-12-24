@@ -153,6 +153,27 @@ void html_state_checked(struct html_content *c, struct dom_node *n, bool self);
  */
 void html_state_options_changed(struct html_content *c, struct dom_node *n);
 
+/**
+ * A script set an option's selected (n the option) or a select's
+ * selectedIndex or value (n the select): an option unselected asks for the
+ * select's reset of its selectedness (a select showing one selects its
+ * first option again); selectedIndex -1 or a value no option has leaves
+ * none selected, and its box, built again, shows none. Then as
+ * html_state_options_changed.
+ */
+void html_state_select_set(struct html_content *c, struct dom_node *n);
+
+/** Whether a script left a select with no option selected (box_special.c). */
+bool html_state_select_none_chosen(struct dom_node *sel);
+
+/**
+ * libdom's state listener (html.c): an input's checkedness or an option's
+ * selectedness changed, by whatever means (its group's other radio buttons
+ * unchecked, a select's other options unselected, a node put in): its gadget
+ * and :checked follow.
+ */
+void html_state_dom_changed(void *pw, struct dom_node *n);
+
 /** A select's options' selectedness put back as a form's reset does. */
 void html_state_select_reset(struct html_content *c, struct dom_node *n);
 

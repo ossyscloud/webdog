@@ -24,6 +24,10 @@ group with no form, whose last button's click is prevented) -->
 <input type="text" id="t1" value="" minlength="2"><input type="text" id="t2" value="">
 <a id="lnk" href="#navigated">link</a>
 <div id="done"></div>
+<!-- (labels clicked: one naming a check box by for, one holding a check box clicked itself, one holding a text field) -->
+<label id="lab1" for="ucb" style="position: absolute; left: 20px; top: 300px; width: 80px; height: 20px; display: block">tick</label><input type="checkbox" id="ucb" style="position: absolute; left: 110px; top: 300px; margin: 0; width: 20px; height: 20px">
+<label id="lab2" style="position: absolute; left: 150px; top: 300px; width: 100px; height: 20px; display: block"><input type="checkbox" id="ucb2" style="position: absolute; left: 0; top: 0; margin: 0; width: 20px; height: 20px"><span style="margin-left: 30px">tick</span></label>
+<label id="lab3" style="position: absolute; left: 270px; top: 300px; width: 110px; height: 24px; display: block">name <input id="ut" style="position: absolute; left: 50px; top: 0; width: 50px"></label>
 <div id="echo" style="position: absolute; left: 400px; top: 160px">-</div>
 <form id="sf" action="frame.html"><input id="sfi" name="q" required style="position: absolute; left: 400px; top: 260px; width: 60px">
 <button id="sfb" style="position: absolute; left: 400px; top: 220px; width: 80px; height: 24px">send</button></form>
@@ -78,6 +82,11 @@ t1.addEventListener("focus", function () { focusedSeen = document.activeElement;
 window.addEventListener("keydown", note);
 document.getElementById("lnk").addEventListener("click", function (e) { note(e); e.preventDefault(); });
 document.getElementById("done").addEventListener("click", function () { setTimeout(report, 400); });
+var labSeq = [], utFocused = false;
+document.getElementById("ut").addEventListener("focus", function () { utFocused = document.activeElement === this; });
+["click", "input", "change"].forEach(function (type) {
+  ["lab1", "ucb", "lab2", "ucb2"].forEach(function (id) { document.getElementById(id).addEventListener(type, function (e) { labSeq.push(id + ":" + e.type + ":" + (e.target.id || "")); }); });
+});
 // (The wheel: over #box2, whose listener prevents it, the page stays put; over #box it scrolls, though the
 // document's listener tries to prevent it too: a listener there is passive unless it says otherwise.)
 var wheels = [], scrolled = [], frameWheels = [];
@@ -109,6 +118,12 @@ function report() {
   // (a radio button clicked unchecks its group's checked one, whose attribute stays (:default); a reset puts it back;
   // with no form the same, and a click prevented puts the group back as it was)
   T("input.radio-group", function () { return (rgSeen === "false,true,true,true,true,false" && rgReset === "reset,true,false" && rg1.checked && flSeen === "false,true,false" && fl2.checked && !fl3.checked && !fl1.checked) || [rgSeen, rgReset, flSeen, fl1.checked, fl2.checked, fl3.checked].join(" "); });
+  // (the label's click, then its control's, then input and change, once; a check box clicked in its label, once;
+  // a text field's label gives it focus)
+  T("input.label-activates", function () {
+    var ucb = document.getElementById("ucb"), ucb2 = document.getElementById("ucb2"), r = labSeq.join();
+    return (r === "lab1:click:lab1,ucb:click:ucb,ucb:input:ucb,ucb:change:ucb,ucb2:click:ucb2,lab2:click:ucb2,ucb2:input:ucb2,lab2:input:ucb2,ucb2:change:ucb2,lab2:change:ucb2" && ucb.checked && ucb2.checked && utFocused) || r + " " + ucb.checked + " " + ucb2.checked + " " + utFocused;
+  });
   T("input.focus", function () { return (of("focus", "t1").length === 1 && focusedSeen === t1) || of("focus", "t1").length + " " + (focusedSeen && focusedSeen.id); });
   T("input.keydown", function () { var k = of("keydown", "t1")[0]; return (k && k.e instanceof KeyboardEvent && k.e.key === "h" && k.e.code === "KeyH" && k.e.keyCode === 72 && k.e.repeat === false) || (k && [k.e.key, k.e.code, k.e.keyCode].join()); });
   T("input.keypress", function () { var k = of("keypress", "t1")[0]; return (k && k.e.key === "h" && k.e.charCode === 104 && k.e.which === 104) || (k && [k.e.key, k.e.charCode].join()); });

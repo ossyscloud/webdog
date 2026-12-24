@@ -1,0 +1,1103 @@
+--- a/include/dom/html/html_document.h
++++ b/include/dom/html/html_document.h
+@@ -241,5 +241,16 @@
+ 		dom_html_document_get_elements_by_name((dom_html_document *) (d), \
+ 			(n), (struct dom_nodelist **) (l))
+ 
+-#endif
++/* (OSSys) A function told each time an input's checkedness or an option's
++ * selectedness changes, by whatever means (a script, the user, a radio
++ * button's group, a select's other options, the attributes, a reset, an
++ * insertion): n is the element (not a reference). One per document. */
++typedef void (*dom_html_state_listener)(void *pw, struct dom_node *n);
++void dom_html_document_set_state_listener(dom_html_document *doc,
++		dom_html_state_listener fn, void *pw);
++
++/* (OSSys) Whether an iframe element was ever made in the document (so that
++ * a document without one need not be searched for them). */
++bool dom_html_document_had_iframes(dom_html_document *doc);
+ 
++#endif
+--- a/include/dom/html/html_input_element.h
++++ b/include/dom/html/html_input_element.h
+@@ -66,11 +66,24 @@
+  * cleared, its value and checkedness its attributes' again. */
+ dom_exception dom_html_input_element_reset(dom_html_input_element *input);
+ 
+-/* (OSSys) Each radio button of an input's group (it among them), in tree
+- * order: nothing for one that is not a radio button or has no name. */
++/* (OSSys) Each radio button of an input's group (it among them), in no
++ * particular order: nothing for one that is not a radio button or has no
++ * name. The group is HTML's: the radio buttons of the same tree with the
++ * same name (not empty) and the same form owner (none included). */
+ dom_exception dom_html_input_element_radio_group(dom_html_input_element *input,
+ 		void (*cb)(dom_html_input_element *member, void *pw), void *pw);
+ 
++/* (OSSys) An input's form owner, as HTML has it (a reference, or NULL): the
++ * form its form attribute names, if it has one (none if that is not a form);
++ * else the nearest form element it is in; else the form the parser
++ * associated it with, if that is in the same tree. The same for a select,
++ * a text area and a button (dom_html_element_form_owner). */
++dom_exception dom_html_input_element_get_form_owner(
++		dom_html_input_element *input, struct dom_html_form_element **form);
++struct dom_html_element;
++dom_exception dom_html_element_form_owner(struct dom_html_element *ele,
++		struct dom_html_form_element **form);
++
+ dom_exception dom_html_input_element_get_disabled(
+ 	dom_html_input_element *input, bool *disabled);
+ 
+@@ -133,4 +146,7 @@
+ dom_exception dom_html_input_element_select(dom_html_input_element *ele);
+ dom_exception dom_html_input_element_click(dom_html_input_element *ele);
+ 
++/* (OSSys) Radio buttons looked at by groups' searches: for the tests. */
++extern unsigned long dom_html_radio_visits;
++
+ #endif
+--- a/include/dom/html/html_select_element.h
++++ b/include/dom/html/html_select_element.h
+@@ -84,5 +84,15 @@
+ dom_exception dom_html_select_element_blur(struct dom_html_select_element *ele);
+ dom_exception dom_html_select_element_focus(struct dom_html_select_element *ele);
+ 
+-#endif
++/* (OSSys) HTML's selectedness setting algorithm (a select "asks for a reset"):
++ * in a select without the multiple attribute, of two or more options
++ * selected the last stays selected; with none, in a select of display size
++ * 1, the first option that is not disabled is selected (not dirty). */
++dom_exception dom_html_select_element_reset_selectedness(
++		dom_html_select_element *ele);
++
++/* (OSSys) Options looked at by selects' searches of their options, and radio
++ * buttons by groups' searches (html_input_element.h): for the tests. */
++extern unsigned long dom_html_option_visits;
+ 
++#endif
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -37,6 +37,7 @@
+ #include "utils/utils.h"
+ #include "utils/validate.h"
+ #include "events/mutation_event.h"
++#include "html/html_document.h"
+ 
+ static bool _dom_node_permitted_child(const dom_node_internal *parent, 
+ 		const dom_node_internal *child);
+@@ -2113,6 +2114,9 @@
+ 
+ 	for (n = first; n != last->next; n = n->next) {
+ 		n->parent = parent;
++		/* (OSSys) what its being there changes: radio buttons' groups,
++		 * a select's options (html/html_document.c) */
++		_dom_html_document_node_inserted(n);
+ 		/* Dispatch a DOMNodeInserted event */
+ 		err = dom_node_dispatch_node_change_event(parent->owner, 
+ 				n, parent, DOM_MUTATION_ADDITION, &success);
+--- a/src/html/html_document.c
++++ b/src/html/html_document.c
+@@ -134,6 +134,11 @@
+ 	doc->url = NULL;
+ 	doc->cookie = NULL;
+ 	doc->body = NULL;
++	doc->radios = NULL;
++	doc->checked_inputs = 0;
++	doc->had_iframes = false;
++	doc->state_listener = NULL;
++	doc->state_pw = NULL;
+ 
+ 	doc->memoised = calloc(sizeof(dom_string *), hds_COUNT);
+ 	if (doc->memoised == NULL) {
+@@ -229,7 +234,87 @@
+ 		doc->elements = NULL;
+ 	}
+ 
+-	return _dom_document_finalise(&doc->base);
++	if (!_dom_document_finalise(&doc->base))
++		return false;
++	/* (those still listed were adopted into another document, and live
++	 * on: they forget this one) */
++	if (doc->radios != NULL) {
++		uint32_t b;
++		for (b = 0; b < RADIO_BUCKETS; b++) {
++			dom_html_input_element *m = doc->radios[b], *next;
++			for (; m != NULL; m = next) {
++				next = m->radio_next;
++				m->radio_next = m->radio_prev = NULL;
++				m->radio_doc = NULL;
++			}
++		}
++	}
++	free(doc->radios);
++	doc->radios = NULL;
++	return true;
++}
++
++/* (OSSys) Whether a node is an HTML document. */
++bool _dom_html_document_is(const void *node)
++{
++	return node != NULL && ((const dom_node_internal *) node)->vtable ==
++			(void *) &html_document_protect_vtable;
++}
++
++/* exported interface documented in dom/html/html_document.h */
++void dom_html_document_set_state_listener(dom_html_document *doc,
++		dom_html_state_listener fn, void *pw)
++{
++	if (doc == NULL || !_dom_html_document_is((dom_node_internal *) doc))
++		return;
++	doc->state_listener = fn;
++	doc->state_pw = pw;
++}
++
++/* exported interface documented in dom/html/html_document.h */
++bool dom_html_document_had_iframes(dom_html_document *doc)
++{
++	return doc != NULL && _dom_html_document_is((dom_node_internal *) doc)
++			&& doc->had_iframes;
++}
++
++/* (OSSys) A node was put into the tree: a select (or its optgroup) given an
++ * option no longer knows which of its options is the one selected without
++ * looking; and while any input of the document is checked, the checked
++ * radio buttons in what was put in uncheck the others of their groups
++ * there ("becomes connected", its tree changed), in tree order. */
++void _dom_html_document_node_inserted(struct dom_node_internal *node)
++{
++	dom_html_document *doc = (dom_html_document *) node->owner;
++	dom_node_internal *p = node->parent, *n;
++	if (node->type != DOM_ELEMENT_NODE ||
++			!_dom_html_document_is((dom_node_internal *) doc))
++		return;
++	/* (an option, or an optgroup's, put into a select: which of its
++	 * options is selected is looked for again) */
++	if (p != NULL && _dom_html_select_element_is(p))
++		_dom_html_select_element_changed(
++				(dom_html_select_element *) p);
++	else if (p != NULL && p->parent != NULL &&
++			_dom_html_select_element_is(p->parent))
++		_dom_html_select_element_changed(
++				(dom_html_select_element *) p->parent);
++	/* (a checked radio button with a name put in unchecks the others of
++	 * its group there: looked for only while the document has one) */
++	if (doc->checked_inputs == 0)
++		return;
++	n = node;
++	while (n != NULL) {
++		if (n->type == DOM_ELEMENT_NODE)
++			_dom_html_input_element_inserted(n);
++		if (n->first_child != NULL) {
++			n = n->first_child;
++		} else {
++			while (n != NULL && n != node && n->next == NULL)
++				n = n->parent;
++			n = (n == NULL || n == node) ? NULL : n->next;
++		}
++	}
+ }
+ 
+ /* Destroy a HTMLDocument */
+--- a/src/html/html_document.h
++++ b/src/html/html_document.h
+@@ -30,8 +30,39 @@
+ 	dom_string **memoised;
+ 	/** Cached strings for HTML element names */
+ 	dom_string **elements;
++
++	/* (OSSys) The document's named radio buttons, by their names' hash
++	 * (RADIO_BUCKETS lists, made at the first): a radio button's group is
++	 * found among those of its name, not by a walk of the tree. */
++	struct dom_html_input_element **radios;
++	/* (OSSys) How many inputs have their checkedness true (at most):
++	 * while none has, a node put into the tree is not looked into. */
++	uint32_t checked_inputs;
++	/* (OSSys) Whether an iframe element was ever made here. */
++	bool had_iframes;
++	/* (OSSys) Told of checkedness and selectedness that changed. */
++	void (*state_listener)(void *pw, struct dom_node *n);
++	void *state_pw;
+ };
+ 
++#define RADIO_BUCKETS 256
++
++/* (OSSys) Whether a node is an HTML document. */
++bool _dom_html_document_is(const void *node);
++
++/* (OSSys) A node was put into the tree (core/node.c): what its being there
++ * changes (the groups of checked radio buttons in it, the selectedness of
++ * a select's options). */
++void _dom_html_document_node_inserted(struct dom_node_internal *node);
++
++/* (OSSys) The state listener told of an element (if there is one). */
++static inline void _dom_html_document_state_told(dom_html_document *doc,
++		struct dom_node *n)
++{
++	if (doc != NULL && doc->state_listener != NULL)
++		doc->state_listener(doc->state_pw, n);
++}
++
+ #include "html_document_strings.h"
+ 
+ /* Create a HTMLDocument */
+--- a/src/html/html_iframe_element.c
++++ b/src/html/html_iframe_element.c
+@@ -60,6 +60,9 @@
+ 		struct dom_html_element_create_params *params,
+ 		struct dom_html_iframe_element *ele)
+ {
++	/* (OSSys: so that a document without one is not searched for
++	 * them, dom_html_document_had_iframes) */
++	params->doc->had_iframes = true;
+ 	return _dom_html_element_initialise(params, &ele->base);
+ }
+ 
+--- a/src/html/html_input_element.c
++++ b/src/html/html_input_element.c
+@@ -14,11 +14,17 @@
+ 
+ #include "html/html_document.h"
+ #include "html/html_input_element.h"
++#include "html/html_select_element.h"
++#include "html/html_text_area_element.h"
++#include "html/html_button_element.h"
+ 
+ #include "core/node.h"
+ #include "core/attr.h"
+ #include "utils/utils.h"
+ 
++static dom_html_document *html_doc_of(dom_html_input_element *ele);
++static void radio_unlink(dom_html_input_element *ele);
++
+ static const struct dom_element_protected_vtable _protect_vtable = {
+ 	{
+ 		DOM_NODE_PROTECT_VTABLE_HTML_INPUT_ELEMENT
+@@ -71,6 +77,10 @@
+ 	ele->checked_set = false;
+ 	ele->value = NULL;
+ 	ele->value_set = false;
++	ele->radio_next = ele->radio_prev = NULL;
++	ele->radio_doc = NULL;
++	ele->radio_name = NULL;
++	ele->radio_bucket = 0;
+ 
+ 	return _dom_html_element_initialise(params, &ele->base);
+ }
+@@ -82,6 +92,8 @@
+  */
+ void _dom_html_input_element_finalise(struct dom_html_input_element *ele)
+ {
++	/* (OSSys) out of its document's radio buttons, and their count */
++	radio_unlink(ele);
+ 	if (ele->value != NULL) {
+ 		dom_string_unref(ele->value);
+ 		ele->value = NULL;
+@@ -166,93 +178,338 @@
+ 			SLEN("readonly"), read_only);
+ }
+ 
++/* (OSSys) The HTML document an input is in, or NULL: one adopted into a
++ * document of another kind has none, and nothing here reads its strings. */
++static dom_html_document *html_doc_of(dom_html_input_element *ele)
++{
++	void *d = ((dom_node_internal *) ele)->owner;
++	return _dom_html_document_is(d) ? (dom_html_document *) d : NULL;
++}
++
++static bool type_is_radio(dom_string *type)
++{
++	return type != NULL && dom_string_byte_length(type) == 5 &&
++			strncasecmp(dom_string_data(type), "radio", 5) == 0;
++}
++
+ /* (OSSys) Whether an input is a radio button. */
+ static bool input_is_radio(dom_html_input_element *ele)
+ {
++	dom_html_document *doc = html_doc_of(ele);
+ 	dom_string *type = NULL;
+ 	bool radio = false;
+-	if (dom_element_get_attribute(ele, ((struct dom_html_document *)
+-			((struct dom_node_internal *) ele)->owner)->
+-			memoised[hds_type], &type) == DOM_NO_ERR && type != NULL) {
+-		radio = dom_string_byte_length(type) == 5 &&
+-				strncasecmp(dom_string_data(type), "radio", 5) == 0;
++	if (doc != NULL && doc->memoised != NULL &&
++			dom_element_get_attribute(ele, doc->memoised[hds_type],
++			&type) == DOM_NO_ERR && type != NULL) {
++		radio = type_is_radio(type);
+ 		dom_string_unref(type);
+ 	}
+ 	return radio;
+ }
+ 
++/* (OSSys) An input's checkedness set: the document's count of checked
++ * inputs, and its state listener, follow. */
++static void input_set_checked(dom_html_input_element *ele, bool on)
++{
++	dom_html_document *doc;
++	if (ele->checked == on)
++		return;
++	ele->checked = on;
++	/* (the checked radio buttons among the document's, counted) */
++	if (ele->radio_doc != NULL) {
++		if (on)
++			ele->radio_doc->checked_inputs++;
++		else if (ele->radio_doc->checked_inputs > 0)
++			ele->radio_doc->checked_inputs--;
++	}
++	doc = html_doc_of(ele);
++	if (doc == NULL)
++		return;
++	_dom_html_document_state_told(doc, (struct dom_node *) ele);
++}
++
++/* (OSSys) The bucket of the document's radio buttons a name is in. */
++static unsigned radio_hash(dom_string *name)
++{
++	const unsigned char *d = (const unsigned char *) dom_string_data(name);
++	size_t len = dom_string_byte_length(name);
++	uint32_t h = 2166136261u;
++	while (len-- > 0)
++		h = (h ^ *d++) * 16777619u;
++	return h & (RADIO_BUCKETS - 1);
++}
++
++/* (OSSys) An input taken out of its document's radio buttons. */
++static void radio_unlink(dom_html_input_element *ele)
++{
++	if (ele->radio_doc != NULL) {
++		if (ele->checked && ele->radio_doc->checked_inputs > 0)
++			ele->radio_doc->checked_inputs--;
++		if (ele->radio_prev != NULL)
++			ele->radio_prev->radio_next = ele->radio_next;
++		else
++			ele->radio_doc->radios[ele->radio_bucket] =
++					ele->radio_next;
++		if (ele->radio_next != NULL)
++			ele->radio_next->radio_prev = ele->radio_prev;
++	}
++	ele->radio_next = ele->radio_prev = NULL;
++	ele->radio_doc = NULL;
++	if (ele->radio_name != NULL) {
++		dom_string_unref(ele->radio_name);
++		ele->radio_name = NULL;
++	}
++}
++
++/**
++ * (OSSys) An input put among its document's radio buttons under its name, or
++ * taken out, as its type and name are (or will be: either may be given, as
++ * the attribute about to be set has it; else it is read).
++ */
++static void radio_index(dom_html_input_element *ele, dom_string *type,
++		dom_string *name)
++{
++	dom_html_document *doc = html_doc_of(ele);
++	dom_string *t = NULL, *n = NULL;
++	bool radio;
++	if (doc == NULL || doc->memoised == NULL) {
++		radio_unlink(ele);
++		return;
++	}
++	if (type == NULL && dom_element_get_attribute(ele,
++			doc->memoised[hds_type], &t) == DOM_NO_ERR)
++		type = t;
++	if (name == NULL && dom_element_get_attribute(ele,
++			doc->memoised[hds_name], &n) == DOM_NO_ERR)
++		name = n;
++	radio = type_is_radio(type) && name != NULL &&
++			dom_string_byte_length(name) > 0;
++	if (!radio) {
++		radio_unlink(ele);
++	} else if (ele->radio_doc != doc || ele->radio_name == NULL ||
++			!dom_string_isequal(ele->radio_name, name)) {
++		radio_unlink(ele);
++		if (doc->radios == NULL)
++			doc->radios = calloc(RADIO_BUCKETS,
++					sizeof *doc->radios);
++		if (doc->radios != NULL) {
++			unsigned b = radio_hash(name);
++			ele->radio_bucket = b;
++			ele->radio_next = doc->radios[b];
++			if (ele->radio_next != NULL)
++				ele->radio_next->radio_prev = ele;
++			doc->radios[b] = ele;
++			ele->radio_doc = doc;
++			ele->radio_name = dom_string_ref(name);
++			if (ele->checked)
++				doc->checked_inputs++;
++		}
++	}
++	if (t != NULL)
++		dom_string_unref(t);
++	if (n != NULL)
++		dom_string_unref(n);
++}
++
++static dom_node_internal *root_of(dom_node_internal *n)
++{
++	while (n->parent != NULL)
++		n = n->parent;
++	return n;
++}
++
++/* (OSSys) An element's form attribute (a reference), or NULL. */
++static dom_string *form_attr_of(dom_element *ele)
++{
++	static dom_string *form = NULL;
++	dom_string *v = NULL;
++	if (form == NULL && dom_string_create_interned(
++			(const uint8_t *) "form", 4, &form) != DOM_NO_ERR)
++		return NULL;
++	if (dom_element_get_attribute(ele, form, &v) != DOM_NO_ERR)
++		return NULL;
++	return v;
++}
++
++/* (OSSys) Whether a node is an HTML form element. */
++static bool is_form(dom_html_document *doc, dom_node_internal *n)
++{
++	return n != NULL && n->type == DOM_ELEMENT_NODE && n->name != NULL &&
++			dom_string_caseless_isequal(n->name,
++				doc->elements[DOM_HTML_ELEMENT_TYPE_FORM]);
++}
++
++/**
++ * (OSSys) A form-associated element's form owner, as HTML resets it (not a
++ * reference): fa is its form attribute (or NULL), parser the form the parser
++ * associated it with (or NULL).
++ */
++static dom_node_internal *owner_with(dom_html_document *doc,
++		dom_node_internal *ele, dom_string *fa, dom_node_internal *parser)
++{
++	dom_node_internal *root = root_of(ele), *p;
++	if (fa != NULL && root->type == DOM_DOCUMENT_NODE) {
++		dom_element *t = NULL;
++		dom_node_internal *owner = NULL;
++		if (dom_string_byte_length(fa) > 0 &&
++				dom_document_get_element_by_id(
++				(dom_document *) root, fa, &t) == DOM_NO_ERR &&
++				t != NULL) {
++			if (is_form(doc, (dom_node_internal *) t))
++				owner = (dom_node_internal *) t;
++			dom_node_unref(t);
++		}
++		return owner;
++	}
++	for (p = ele->parent; p != NULL; p = p->parent)
++		if (is_form(doc, p))
++			return p;
++	if (parser != NULL && root_of(parser) == root)
++		return parser;
++	return NULL;
++}
++
++/* exported interface documented in dom/html/html_input_element.h */
++dom_exception dom_html_element_form_owner(struct dom_html_element *ele,
++		struct dom_html_form_element **form)
++{
++	dom_node_internal *n = (dom_node_internal *) ele, *parser = NULL;
++	dom_html_document *doc = _dom_html_document_is(n->owner) ?
++			(dom_html_document *) n->owner : NULL;
++	dom_string *fa;
++	*form = NULL;
++	if (doc == NULL || doc->elements == NULL)
++		return DOM_NO_ERR;
++	switch (ele->type) {
++	case DOM_HTML_ELEMENT_TYPE_INPUT:
++		parser = (dom_node_internal *)
++				((dom_html_input_element *) ele)->form;
++		break;
++	case DOM_HTML_ELEMENT_TYPE_SELECT:
++		parser = (dom_node_internal *)
++				((dom_html_select_element *) ele)->form;
++		break;
++	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
++		parser = (dom_node_internal *)
++				((dom_html_text_area_element *) ele)->form;
++		break;
++	case DOM_HTML_ELEMENT_TYPE_BUTTON:
++		parser = (dom_node_internal *)
++				((dom_html_button_element *) ele)->form;
++		break;
++	default:
++		break;
++	}
++	fa = form_attr_of((dom_element *) ele);
++	n = owner_with(doc, n, fa, parser);
++	if (fa != NULL)
++		dom_string_unref(fa);
++	if (n != NULL)
++		*form = (struct dom_html_form_element *) dom_node_ref(n);
++	return DOM_NO_ERR;
++}
++
++/* exported interface documented in dom/html/html_input_element.h */
++dom_exception dom_html_input_element_get_form_owner(
++		dom_html_input_element *input, struct dom_html_form_element **form)
++{
++	return dom_html_element_form_owner(&input->base, form);
++}
++
++/* (OSSys: radio buttons looked at by groups' searches, for the tests) */
++unsigned long dom_html_radio_visits;
++
+ /**
+  * (OSSys) Calls back for each input of a radio button's group: radio buttons
+- * with the same form owner and the same name (not empty), in the same tree,
+- * it among them (in tree order). Nothing for an input that is not a radio
+- * button or has no name.
++ * of the same tree with the same name (not empty) and the same form owner
++ * (none included), it among them, in no particular order. Nothing for an
++ * input that is not a radio button or has no name. They are found among the
++ * document's radio buttons of that name (radio_index), not by a walk of the
++ * tree.
+  */
+ dom_exception dom_html_input_element_radio_group(dom_html_input_element *ele,
+ 		void (*cb)(dom_html_input_element *member, void *pw), void *pw)
+ {
+-	dom_string *name = NULL;
+-	dom_node_internal *root, *n;
+-	if (!input_is_radio(ele))
+-		return DOM_NO_ERR;
+-	if (dom_element_get_attribute(ele, ((struct dom_html_document *)
+-			((struct dom_node_internal *) ele)->owner)->
+-			memoised[hds_name], &name) != DOM_NO_ERR)
++	dom_html_document *doc = html_doc_of(ele);
++	dom_html_input_element *m, *next;
++	dom_node_internal *root, *owner, *mo;
++	dom_string *fa, *mfa;
++	if (doc == NULL || doc->elements == NULL)
+ 		return DOM_NO_ERR;
+-	if (name == NULL || dom_string_byte_length(name) == 0) {
+-		if (name != NULL)
+-			dom_string_unref(name);
++	if (ele->radio_doc != doc)
++		radio_index(ele, NULL, NULL);
++	if (ele->radio_doc == NULL || !input_is_radio(ele))
+ 		return DOM_NO_ERR;
+-	}
+-	root = (dom_node_internal *) ele;
+-	while (root->parent != NULL)
+-		root = root->parent;
+-	n = root;
+-	while (n != NULL) {
+-		if (n->type == DOM_ELEMENT_NODE &&
+-				n->vtable == (void *) &_protect_vtable) {
+-			dom_html_input_element *o =
+-					(dom_html_input_element *) n;
+-			dom_string *on = NULL;
+-			if (o == ele) {
+-				cb(o, pw);
+-			} else if (o->form == ele->form && input_is_radio(o) &&
+-					dom_element_get_attribute(o,
+-					((struct dom_html_document *)
+-					 n->owner)->memoised[hds_name],
+-					&on) == DOM_NO_ERR && on != NULL) {
+-				if (dom_string_isequal(on, name))
+-					cb(o, pw);
+-				dom_string_unref(on);
+-			}
++	root = root_of((dom_node_internal *) ele);
++	fa = form_attr_of((dom_element *) ele);
++	owner = owner_with(doc, (dom_node_internal *) ele, fa,
++			(dom_node_internal *) ele->form);
++	for (m = doc->radios[ele->radio_bucket]; m != NULL; m = next) {
++		next = m->radio_next;
++		dom_html_radio_visits++;
++		if (m == ele) {
++			cb(m, pw);
++			continue;
+ 		}
+-		/* (the next in tree order) */
+-		if (n->first_child != NULL) {
+-			n = n->first_child;
++		if (!dom_string_isequal(m->radio_name, ele->radio_name) ||
++				root_of((dom_node_internal *) m) != root)
++			continue;
++		/* (its form owner: found by the form attribute's value where
++		 * that can tell; nothing is looked up by id unless it must) */
++		mfa = form_attr_of((dom_element *) m);
++		if (mfa != NULL && fa != NULL && dom_string_isequal(mfa, fa)) {
++			mo = owner;
++		} else if (mfa != NULL && owner != NULL) {
++			dom_string *id = NULL;
++			mo = NULL;
++			if (dom_element_get_attribute(owner,
++					doc->memoised[hds_id], &id) ==
++					DOM_NO_ERR && id != NULL) {
++				if (dom_string_isequal(id, mfa))
++					mo = owner;
++				dom_string_unref(id);
++			}
++			if (mo == NULL)
++				mo = (dom_node_internal *) m; /* (not it) */
+ 		} else {
+-			while (n != NULL && n != root && n->next == NULL)
+-				n = n->parent;
+-			n = (n == NULL || n == root) ? NULL : n->next;
++			mo = owner_with(doc, (dom_node_internal *) m, mfa,
++					(dom_node_internal *) m->form);
+ 		}
++		if (mfa != NULL)
++			dom_string_unref(mfa);
++		if (mo == owner && input_is_radio(m))
++			cb(m, pw);
+ 	}
+-	dom_string_unref(name);
++	if (fa != NULL)
++		dom_string_unref(fa);
+ 	return DOM_NO_ERR;
+ }
+ 
+ static void radio_uncheck(dom_html_input_element *member, void *pw)
+ {
+ 	if (member != pw)
+-		member->checked = false;
++		input_set_checked(member, false);
+ }
+ 
+ /* (OSSys) Sets an input's checkedness; a radio button checked unchecks the
+  * others of its group (their dirty flags as they were). */
+ static void input_checkedness(dom_html_input_element *ele, bool checked)
+ {
+-	ele->checked = checked;
++	input_set_checked(ele, checked);
+ 	if (checked)
+ 		dom_html_input_element_radio_group(ele, radio_uncheck, ele);
+ }
+ 
++/* (OSSys) A node put into the tree (html_document.c): a checked radio button
++ * unchecks the others of its group there. */
++void _dom_html_input_element_inserted(dom_node_internal *n)
++{
++	if (n->vtable == (void *) &_protect_vtable &&
++			((dom_html_input_element *) n)->checked &&
++			((dom_html_input_element *) n)->radio_name != NULL)
++		input_checkedness((dom_html_input_element *) n, true);
++}
++
+ /**
+  * Get the checked property: (OSSys) the element's checkedness, its own state
+  * (HTML's), which follows the checked attribute only until it is set apart
+@@ -393,10 +650,31 @@
+ 	dom_html_input_element *input = (dom_html_input_element *)ele;
+ 	dom_html_document *html = (dom_html_document *)(ele->base.owner);
+ 
++	if (!_dom_html_document_is((dom_node_internal *) html) ||
++			html->memoised == NULL) {
++		/* (OSSys: one adopted into a document of another kind) */
++		dom_string_ref(value);
++		*parsed = value;
++		return DOM_NO_ERR;
++	}
++
+ 	/* (OSSys) The checked attribute put in: the checkedness, while it is
+ 	 * not dirty (taken out: _dom_html_input_element_attr_removed). */
++	/* (and only as it is put in, not as its value changes: m4) */
+ 	if (dom_string_caseless_isequal(name, html->memoised[hds_checked])) {
+-		if (input->checked_set == false && input->checked == false)
++		bool had = false;
++		if (dom_element_has_attribute(ele, name, &had) != DOM_NO_ERR)
++			had = false;
++		if (input->checked_set == false && !had)
++			input_checkedness(input, true);
++	}
++	/* (OSSys) Its type or name about to change: it is put among the
++	 * document's radio buttons as it will be. */
++	if (dom_string_caseless_isequal(name, html->memoised[hds_type]))
++		radio_index(input, value, NULL);
++	else if (dom_string_caseless_isequal(name, html->memoised[hds_name])) {
++		radio_index(input, NULL, value);
++		if (input->checked)
+ 			input_checkedness(input, true);
+ 	}
+ 
+@@ -462,10 +740,18 @@
+ 	new->default_value = old->default_value == NULL ?
+ 			NULL : dom_string_ref(old->default_value);
+ 	new->default_value_set = old->default_value_set;
+-	new->checked = old->checked;
++	new->checked = false;
+ 	new->checked_set = old->checked_set;
+ 	new->value = old->value == NULL ? NULL : dom_string_ref(old->value);
+ 	new->value_set = old->value_set;
++	/* (OSSys) among the document's radio buttons; its checkedness
++	 * counted (a clone is in no tree: it unchecks nothing yet) */
++	new->radio_next = new->radio_prev = NULL;
++	new->radio_doc = NULL;
++	new->radio_name = NULL;
++	new->radio_bucket = 0;
++	radio_index(new, NULL, NULL);
++	input_set_checked(new, old->checked);
+ 
+ 	return DOM_NO_ERR;
+ }
+@@ -770,8 +1056,14 @@
+ void _dom_html_input_element_attr_removed(dom_element *ele, dom_string *name)
+ {
+ 	dom_html_input_element *input = (dom_html_input_element *) ele;
+-	dom_html_document *html = (dom_html_document *) (ele->base.owner);
+-	if (name != NULL && dom_string_caseless_isequal(name,
+-			html->memoised[hds_checked]) && !input->checked_set)
+-		input->checked = false;
++	dom_html_document *html = html_doc_of(input);
++	if (name == NULL || html == NULL || html->memoised == NULL)
++		return;
++	if (dom_string_caseless_isequal(name, html->memoised[hds_checked]) &&
++			!input->checked_set)
++		input_set_checked(input, false);
++	else if (dom_string_caseless_isequal(name, html->memoised[hds_type]) ||
++			dom_string_caseless_isequal(name,
++				html->memoised[hds_name]))
++		radio_index(input, NULL, NULL);
+ }
+--- a/src/html/html_input_element.h
++++ b/src/html/html_input_element.h
+@@ -27,8 +27,17 @@
+ 	dom_string *value; /**< (OSSys) The value, once set apart from the
+ 			    * value attribute (the dirty value flag) */
+ 	bool value_set;
++	/* (OSSys) Its place among its document's radio buttons (by name),
++	 * if it is a radio button with a name: html_input_element.c */
++	struct dom_html_input_element *radio_next, *radio_prev;
++	struct dom_html_document *radio_doc;
++	dom_string *radio_name;
++	unsigned radio_bucket;
+ };
+ 
++/* (OSSys) A node put into the tree (html_document.c). */
++void _dom_html_input_element_inserted(struct dom_node_internal *n);
++
+ /* Create a dom_html_input_element object */
+ dom_exception _dom_html_input_element_create(
+ 		struct dom_html_element_create_params *params,
+--- a/src/html/html_option_element.c
++++ b/src/html/html_option_element.c
+@@ -14,6 +14,7 @@
+ 
+ #include "html/html_document.h"
+ #include "html/html_option_element.h"
++#include "html/html_select_element.h"
+ 
+ #include "core/node.h"
+ #include "core/attr.h"
+@@ -170,6 +171,9 @@
+ 	dom_html_document *doc = (dom_html_document *)
+ 			((dom_node_internal *) option)->owner;
+ 	dom_node_internal *p = ((dom_node_internal *) option)->parent;
++	if (!_dom_html_document_is((dom_node_internal *) doc) ||
++			doc->elements == NULL)
++		return NULL;
+ 	if (p != NULL && p->type == DOM_ELEMENT_NODE &&
+ 			dom_string_caseless_isequal(p->name,
+ 				doc->elements[DOM_HTML_ELEMENT_TYPE_OPTGROUP]))
+@@ -181,36 +185,176 @@
+ 	return NULL;
+ }
+ 
++/* (OSSys) An option's selectedness set, its document's state listener told. */
++static void option_set_selected(dom_html_option_element *option, bool on)
++{
++	void *d = ((dom_node_internal *) option)->owner;
++	if (option->selected == on)
++		return;
++	option->selected = on;
++	if (_dom_html_document_is(d))
++		_dom_html_document_state_told((dom_html_document *) d,
++				(struct dom_node *) option);
++}
++
++/* (OSSys) Calls back for each option of a select (its children and its
++ * optgroups'), in tree order, until the callback says to stop. */
++static void select_options(dom_node_internal *sel,
++		bool (*cb)(dom_html_option_element *o, void *pw), void *pw)
++{
++	dom_html_document *doc = (dom_html_document *) sel->owner;
++	dom_node_internal *c, *o;
++	for (c = sel->first_child; c != NULL; c = c->next) {
++		if (c->type != DOM_ELEMENT_NODE)
++			continue;
++		if (c->vtable == (void *) &_protect_vtable) {
++			if (!cb((dom_html_option_element *) c, pw))
++				return;
++			continue;
++		}
++		if (c->name == NULL || doc->elements == NULL ||
++				!dom_string_caseless_isequal(c->name,
++				doc->elements[DOM_HTML_ELEMENT_TYPE_OPTGROUP]))
++			continue;
++		/* (an optgroup's options) */
++		for (o = c->first_child; o != NULL; o = o->next)
++			if (o->vtable == (void *) &_protect_vtable &&
++					!cb((dom_html_option_element *) o, pw))
++				return;
++	}
++}
++
++static bool unselect_others(dom_html_option_element *o, void *pw)
++{
++	dom_html_option_visits++;
++	if (o != pw)
++		option_set_selected(o, false);
++	return true;
++}
++
++/* (OSSys) A select's hint (the one option it may have selected, while
++ * clean) made option. */
++static void select_hint(dom_html_select_element *s,
++		dom_html_option_element *option)
++{
++	if (s->hint == option)
++		return;
++	if (option != NULL)
++		dom_node_ref(option);
++	if (s->hint != NULL)
++		dom_node_unref(s->hint);
++	s->hint = option;
++}
++
++/* (OSSys: options looked at by selects' searches, for the tests) */
++unsigned long dom_html_option_visits;
++
+ /* (OSSys) Sets an option's selectedness; one selected in a select without
+- * the multiple attribute unselects its other options. */
++ * the multiple attribute unselects its other options: the one the select
++ * knows is selected, while it is clean, else each. */
+ static void option_selectedness(dom_html_option_element *option, bool selected)
+ {
+-	dom_node_internal *sel, *c, *o;
++	dom_node_internal *sel;
++	dom_html_select_element *s;
+ 	bool multiple = false;
+-	option->selected = selected;
++	option_set_selected(option, selected);
+ 	if (!selected || (sel = option_select(option)) == NULL)
+ 		return;
++	s = (dom_html_select_element *) sel;
+ 	if (dom_html_element_get_bool_property((dom_html_element *) sel,
+ 			"multiple", SLEN("multiple"), &multiple) != DOM_NO_ERR ||
+-			multiple)
++			multiple) {
++		s->clean = false;
+ 		return;
+-	for (c = sel->first_child; c != NULL; c = c->next) {
+-		o = c;
+-		if (c->type == DOM_ELEMENT_NODE &&
+-				c->vtable != (void *) &_protect_vtable &&
+-				c->first_child != NULL) {
+-			/* (an optgroup's options) */
+-			for (o = c->first_child; o != NULL; o = o->next)
+-				if (o != (dom_node_internal *) option &&
+-						o->vtable == (void *) &_protect_vtable)
+-					((dom_html_option_element *) o)->selected =
+-							false;
+-			continue;
+-		}
+-		if (o != (dom_node_internal *) option &&
+-				o->vtable == (void *) &_protect_vtable)
+-			((dom_html_option_element *) o)->selected = false;
+ 	}
++	if (s->clean) {
++		if (s->hint != NULL && s->hint != option &&
++				option_select(s->hint) == sel)
++			option_set_selected(s->hint, false);
++	} else {
++		select_options(sel, unselect_others, option);
++	}
++	select_hint(s, option);
++	s->clean = true;
++}
++
++struct select_scan {
++	dom_html_option_element *last, *first_enabled;
++	unsigned selected;
++};
++
++static bool option_disabled(dom_html_option_element *o)
++{
++	dom_node_internal *p = ((dom_node_internal *) o)->parent;
++	bool d = false;
++	if (dom_html_element_get_bool_property(&o->base, "disabled",
++			SLEN("disabled"), &d) == DOM_NO_ERR && d)
++		return true;
++	/* (in a disabled optgroup) */
++	if (p != NULL && p->type == DOM_ELEMENT_NODE &&
++			p->vtable != (void *) &_protect_vtable &&
++			!_dom_html_select_element_is(p) &&
++			dom_html_element_get_bool_property((dom_html_element *) p,
++			"disabled", SLEN("disabled"), &d) == DOM_NO_ERR && d)
++		return true;
++	return false;
++}
++
++static bool scan_option(dom_html_option_element *o, void *pw)
++{
++	struct select_scan *sc = pw;
++	dom_html_option_visits++;
++	if (o->selected) {
++		sc->selected++;
++		sc->last = o;
++	}
++	if (sc->first_enabled == NULL && !option_disabled(o))
++		sc->first_enabled = o;
++	return true;
++}
++
++static bool first_enabled(dom_html_option_element *o, void *pw)
++{
++	if (option_disabled(o))
++		return true;
++	*(dom_html_option_element **) pw = o;
++	return false;
++}
++
++/* exported interface documented in dom/html/html_select_element.h */
++dom_exception dom_html_select_element_reset_selectedness(
++		dom_html_select_element *ele)
++{
++	dom_node_internal *sel = (dom_node_internal *) ele;
++	dom_html_option_element *chosen = NULL;
++	bool multiple = false;
++	int32_t size = 0;
++	if (!_dom_html_select_element_is(sel))
++		return DOM_NO_ERR;
++	if (dom_html_element_get_bool_property(&ele->base, "multiple",
++			SLEN("multiple"), &multiple) != DOM_NO_ERR || multiple)
++		return DOM_NO_ERR;
++	if (ele->clean) {
++		if (ele->hint != NULL && option_select(ele->hint) == sel &&
++				ele->hint->selected)
++			chosen = ele->hint;
++	} else {
++		struct select_scan sc = { NULL, NULL, 0 };
++		select_options(sel, scan_option, &sc);
++		if (sc.selected > 1)
++			select_options(sel, unselect_others, sc.last);
++		chosen = sc.last;
++		ele->clean = true;
++	}
++	if (chosen == NULL && (dom_html_element_get_int32_t_property(
++			&ele->base, "size", SLEN("size"), &size) != DOM_NO_ERR ||
++			size <= 1)) {
++		select_options(sel, first_enabled, &chosen);
++		if (chosen != NULL)
++			option_set_selected(chosen, true);
++	}
++	select_hint(ele, chosen);
++	return DOM_NO_ERR;
+ }
+ 
+ /**
+@@ -248,9 +392,12 @@
+ {
+ 	dom_html_option_element *option = (dom_html_option_element *) ele;
+ 	dom_html_document *html = (dom_html_document *) (ele->base.owner);
+-	if (name != NULL && dom_string_caseless_isequal(name,
+-			html->memoised[hds_selected]) && !option->selected_set)
+-		option->selected = false;
++	if (name != NULL && _dom_html_document_is(ele->base.owner) &&
++			html->memoised != NULL &&
++			dom_string_caseless_isequal(name,
++				html->memoised[hds_selected]) &&
++			!option->selected_set)
++		option_set_selected(option, false);
+ }
+ 
+ /**
+@@ -529,9 +676,15 @@
+ 	dom_html_document *html = (dom_html_document *)(ele->base.owner);
+ 
+ 	/* (OSSys) The selected attribute put in: the selectedness, while it
+-	 * is not dirty (taken out: _dom_html_option_element_attr_removed). */
+-	if (dom_string_caseless_isequal(name, html->memoised[hds_selected])) {
+-		if (option->selected_set == false && option->selected == false)
++	 * is not dirty (taken out: _dom_html_option_element_attr_removed);
++	 * not as its value changes. */
++	if (_dom_html_document_is(ele->base.owner) && html->memoised != NULL &&
++			dom_string_caseless_isequal(name,
++				html->memoised[hds_selected])) {
++		bool had = false;
++		if (dom_element_has_attribute(ele, name, &had) != DOM_NO_ERR)
++			had = false;
++		if (option->selected_set == false && !had)
+ 			option_selectedness(option, true);
+ 	}
+ 
+@@ -584,6 +737,7 @@
+ 	new->default_selected_set = old->default_selected_set;
+ 	new->selected = old->selected;
+ 	new->selected_set = old->selected_set;
++	/* (OSSys: a clone is in no select, and its document is not told) */
+ 
+ 	return DOM_NO_ERR;
+ }
+--- a/src/html/html_select_element.c
++++ b/src/html/html_select_element.c
+@@ -63,6 +63,8 @@
+ 		struct dom_html_select_element *ele)
+ {
+ 	ele->form = NULL;
++	ele->hint = NULL;
++	ele->clean = false;
+ 
+ 	return _dom_html_element_initialise(params, &ele->base);
+ }
+@@ -74,6 +76,10 @@
+  */
+ void _dom_html_select_element_finalise(struct dom_html_select_element *ele)
+ {
++	if (ele->hint != NULL) {
++		dom_node_unref(ele->hint);
++		ele->hint = NULL;
++	}
+ 	_dom_html_element_finalise(&ele->base);
+ }
+ 
+@@ -150,10 +156,25 @@
+ 	new->form = old->form;
+ 
+ 	new->selected = old->selected;
++	new->hint = NULL;
++	new->clean = false;
+ 
+ 	return DOM_NO_ERR;
+ }
+ 
++/* (OSSys) Whether a node is a select element. */
++bool _dom_html_select_element_is(struct dom_node_internal *node)
++{
++	return node != NULL && node->vtable == (void *) &_protect_vtable;
++}
++
++/* (OSSys) An option was put into a select: which is selected is looked for
++ * again when next it matters. */
++void _dom_html_select_element_changed(struct dom_html_select_element *ele)
++{
++	ele->clean = false;
++}
++
+ /*-----------------------------------------------------------------------*/
+ /* Public APIs */
+ 
+--- a/src/html/html_select_element.h
++++ b/src/html/html_select_element.h
+@@ -20,8 +20,19 @@
+ 			/**< The selected element's index */
+ 	dom_html_form_element *form;
+ 			/**< The form associated with select */
++	/* (OSSys) While clean, of a select without the multiple attribute:
++	 * at most one of its options is selected, and if one is, it is hint
++	 * (a reference): so one option selected unselects one other, not each
++	 * (html_option_element.c). An option put into it makes it unclean. */
++	struct dom_html_option_element *hint;
++	bool clean;
+ };
+ 
++/* (OSSys) Whether a node is a select element. */
++bool _dom_html_select_element_is(struct dom_node_internal *node);
++/* (OSSys) An option was put into it (html_document.c). */
++void _dom_html_select_element_changed(struct dom_html_select_element *ele);
++
+ /* Create a dom_html_select_element object */
+ dom_exception _dom_html_select_element_create(
+ 		struct dom_html_element_create_params *params,

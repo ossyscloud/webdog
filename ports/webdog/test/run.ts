@@ -428,7 +428,7 @@ const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
 // (state.html: what stateInput saw of its inline SVG, hovered and after)
 let stateSvg = { hovered: -1, before: -1, left: -1, leftHovered: -1 };
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []]] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["forms.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []]] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -442,7 +442,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "fonts.html" ? ["fonts.cjk-drawn", "fonts.emoji-colour"] // (fonts)
     : page === "calc.html" ? ["calc.painted"]
     : page === "rebuild.html" ? ["rebuild.drawn"]
-    : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-drawn", "svg.css-class", "svg.css-var", "svg.css-current-color", "svg.css-over-attribute", "svg.css-style-attribute", "svg.css-stroke", "svg.css-fill-opacity", "svg.css-gradient", "svg.css-fill-rule", "svg.css-display-none", "svg.css-use-inherits", "svg.css-changed-drawn", "svg.kept-drawn"]
+    : page === "svg.html" ? ["svg.ref-drawn", "svg.data-pct-drawn", "svg.data-raw-drawn", "svg.data-utf8-drawn", "svg.data-base64-drawn", "svg.css-data-raw-drawn", "svg.css-data-base64-drawn", "svg.css-data-quoted-drawn", "svg.path-evenodd", "svg.path-nonzero", "svg.stroke-butt", "svg.stroke-square", "svg.stroke-current-color", "svg.fill-opacity", "svg.circle-smoothed", "colour.alpha-fill", "colour.alpha-faint", "colour.alpha-border", "toolbar.address-drawn", "svg.inline-drawn", "svg.inline-current-color", "svg.inline-hidden", "svg.aspect-kept", "svg.masked-drawn", "svg.css-class", "svg.css-var", "svg.css-current-color", "svg.css-over-attribute", "svg.css-style-attribute", "svg.css-stroke", "svg.css-fill-opacity", "svg.css-gradient", "svg.css-fill-rule", "svg.css-display-none", "svg.css-use-inherits", "svg.css-changed-drawn", "svg.kept-drawn", "svg.bad-name-drawn"]
     : page === "partial.html" ? ["partial.picture-drawn", "partial.shrunk-no-trail", "partial.moved-no-trail", "partial.hidden-gone", "partial.shown-drawn"]
     : page === "grid.html" ? ["grid.painted"]
     : page === "state.html" ? ["state.svg-hover-drawn", "state.svg-unhover-drawn"]
@@ -708,6 +708,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       const around = (r: number, g: number, b: number, by = 1) => { let n = 0; for (const [c, k] of seen) if (Math.abs((c >> 16) - r) <= by && Math.abs(((c >> 8) & 0xff) - g) <= by && Math.abs((c & 0xff) - b) <= by) n += k; return n; };
       // (Inline SVG: an svg element drawn as a picture of its own; currentColor its color; one not shown.)
       results["svg.inline-drawn"] = near(0x5080a0, 5000, 10);
+      results["svg.bad-name-drawn"] = near(0xa05080, 1200, 60);
       results["svg.inline-current-color"] = near(0xa02050, 1600, 10);
       results["svg.inline-hidden"] = near(0xe0e030, 0, 0);
       // (An SVG of 100 by 50 in a box of 100 by 100: drawn 100 by 50, centred, not stretched; what has a mask
@@ -978,6 +979,10 @@ async function userInput(id: number, out: () => string): Promise<void> {
   // (a form's button and a link whose target names the frame #tfr)
   await click(660, 202, 1, 1000);
   await click(650, 232, 1, 2500);
+  // (the labels: one naming a check box, the check box in another, and the one holding a text field)
+  await click(50, 310, 1, 400);
+  await click(160, 310, 1, 400);
+  await click(280, 312, 1, 400);
   await click(60, 265);
 }
 

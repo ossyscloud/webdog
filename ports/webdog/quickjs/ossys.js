@@ -855,8 +855,8 @@ function matchCompound(e, c, scope) {
 		case "checked": if (!(e.checked || e.selected)) return false; break;
 		/* (by the attributes, which a reset gives: not a form's default button) */
 		case "default": if (!(e.localName === "input" && /^(checkbox|radio)$/i.test(e.type) ? e.hasAttribute("checked") : e.localName === "option" && e.hasAttribute("selected"))) return false; break;
-		case "disabled": if (!e.hasAttribute("disabled")) return false; break;
-		case "enabled": if (e.hasAttribute("disabled")) return false; break;
+		/* (a form control's own attribute, or a disabled fieldset's it is in: html/webstate.c) */
+		case "disabled": case "enabled": if (!N.state("is", e, p.name)) return false; break;
 		case "link": case "any-link": if (!(/^(a|area)$/i.test(e.nodeName) && e.hasAttribute("href"))) return false; break;
 		case "required": if (!e.hasAttribute("required")) return false; break;
 		case "optional": if (e.hasAttribute("required")) return false; break;
@@ -3425,6 +3425,8 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 	}
 });
 }
+/* (While a select's selectedIndex or value sets its options: each option's selected is not told on its own.) */
+let selectQuiet = 0;
 /* ---- (OSSys) element state: focus, dialog, popover, details (html/webstate.c) ---- */
 {
 	const S = N.state;
@@ -3437,21 +3439,23 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 	 * have it, its dirty value, checkedness and selectedness forgotten: html/webstate.c.) */
 	const FormPr = protoOf("HTMLFormElement");
 	if (FormPr) def(FormPr, "reset", function reset() { if (this.dispatchEvent(new Event("reset", { bubbles: true, cancelable: true }))) S("reset", this); });
-	/* (The radio buttons of one's group: the same name and form owner.) */
-	const radioGroup = (r) => r.name === "" ? [r] : Array.from((r.ownerDocument || document).getElementsByTagName("input")).filter((e) => e === r || (String(e.type).toLowerCase() === "radio" && e.name === r.name && e.form === r.form));
 	const clicking = new WeakSet();
 	def(HTMLElementP, "click", function () {
-		if (this.hasAttribute("disabled") || clicking.has(this)) return;
+		/* (a form control disabled, by its attribute or a disabled fieldset's: :disabled) */
+		if (clicking.has(this) || S("is", this, "disabled")) return;
 		/* (A check box or radio button is ticked before its click event, and put back if a listener prevents
 		 * it; else input and change follow. A reset button resets its form.) */
 		const type = this.localName === "input" ? String(this.type).toLowerCase() : this.localName === "button" ? this.type : "";
 		let undo = null;
 		if (this.localName === "input" && type === "checkbox") {
-			const was = this.checked;
+			/* (and its indeterminate state cleared, put back with it) */
+			const was = this.checked, ind = this.indeterminate;
 			this.checked = !was;
-			undo = () => { this.checked = was; };
+			if (ind) this.indeterminate = false;
+			undo = () => { this.checked = was; if (ind) this.indeterminate = true; };
 		} else if (this.localName === "input" && type === "radio" && !this.checked) {
-			const prev = radioGroup(this).find((e) => e !== this && e.checked) || null;
+			/* (the one its group had checked: libdom's group, the same name, tree and form owner) */
+			const prev = S("groupchecked", this);
 			this.checked = true;
 			undo = () => { if (prev) prev.checked = true; else this.checked = false; };
 		}
@@ -3476,7 +3480,7 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 		let o = P, d;
 		while (o && !(d = Object.getOwnPropertyDescriptor(o, name))) o = Object.getPrototypeOf(o);
 		if (!d || !d.set) return;
-		Object.defineProperty(P, name, { get: d.get, set(v) { d.set.call(this, v); S("changed", this, bits); }, configurable: true, enumerable: true });
+		Object.defineProperty(P, name, { get: d.get, set(v) { d.set.call(this, v); if (!selectQuiet) S("changed", this, bits); }, configurable: true, enumerable: true });
 	};
 	const InputP = protoOf("HTMLInputElement");
 	/* (and :valid, :invalid: 0x8000) */
@@ -3486,9 +3490,9 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 	after(protoOf("HTMLOptionElement"), "selected", 0x8040);
 	after(protoOf("HTMLSelectElement"), "value", 0x8000);
 	after(protoOf("HTMLSelectElement"), "selectedIndex", 0x8000);
-	const indeterminate = new WeakSet();
-	if (InputP) getter(InputP, "indeterminate", function () { return indeterminate.has(this); },
-		function (v) { if (v) indeterminate.add(this); else indeterminate.delete(this); S("indeterminate", this, !!v); });
+	/* (the element's state, html/webstate.c's, which the user's click clears too) */
+	if (InputP) getter(InputP, "indeterminate", function () { return S("is", this, "indeterminate") === true; },
+		function (v) { S("indeterminate", this, !!v); });
 	/* (Constraint validation: what a control fails is html/webstate.c's, as :valid and :invalid have
 	 * it; a script's message, setCustomValidity's, kept here and told there.) */
 	const customs = new WeakMap();
@@ -3554,6 +3558,7 @@ def(N, "workerEvent", function (id, kind, a, b, c, d, e) {
 	def(G, "__ossysRestyleCounts", () => S("counts"));
 	def(G, "__ossysLayoutCount", () => S("layouts"));
 	def(G, "__ossysKeptCounts", () => S("kept"));
+	def(G, "__ossysVisits", () => S("visits"));
 }
 /* ==== canvas: the 2D context (OSSys; native: paint/canvas2d.c, __ossys.canvas) ==== */
 /* getContext("2d") gives a CanvasRenderingContext2D over the element's PlutoVG surface; the context keeps its values
@@ -4088,7 +4093,17 @@ if (HCP && N.canvas) {
 	if (SelectP) {
 		const optionsOf = (s) => { const r = []; for (const c of s.children) { if (c.localName === "option") r.push(c); else if (c.localName === "optgroup") for (const o of c.children) if (o.localName === "option") r.push(o); } return r; };
 		/* (A select showing one option has one selected: the first not disabled, when none was chosen.) */
-		const chosen = (s, o) => { const c = o.filter((x) => x.selected); if (c.length || s.multiple || o.length === 0) return c; const f = o.find((x) => !x.disabled); return f ? [f] : []; };
+		/* (unless a script left it with none: selectedIndex -1, or a value no option has) */
+		const chosen = (s, o) => { const c = o.filter((x) => x.selected); if (c.length || s.multiple || o.length === 0 || s.size > 1 || N.state("nonechosen", s)) return c; const f = o.find((x) => !x.disabled); return f ? [f] : []; };
+		/* (selectedIndex and value: the option chosen selected, the others not, none if none; the select told once,
+		 * not each option, and with no reset of its selectedness: html_state_select_set) */
+		const optionSelected = OptionP && Object.getOwnPropertyDescriptor(OptionP, "selected");
+		const choose = (s, i) => {
+			const o = optionsOf(s), set = optionSelected && optionSelected.set ? (x, v) => optionSelected.set.call(x, v) : (x, v) => { x.selected = v; };
+			selectQuiet++;
+			try { for (let k = 0; k < o.length; k++) if (k !== i && o[k].selected) set(o[k], false); if (o[i]) set(o[i], true); } finally { selectQuiet--; }
+			N.state("changed", s, 0x8000);
+		};
 		const indexIn = (s, o) => { const c = chosen(s, o); return c.length ? o.indexOf(c[0]) : -1; };
 		getter(SelectP, "options", function () {
 			const s = this, a = list(optionsOf(s));
@@ -4099,7 +4114,9 @@ if (HCP && N.canvas) {
 		});
 		getter(SelectP, "length", function () { return optionsOf(this).length; });
 		getter(SelectP, "selectedIndex", function () { return indexIn(this, optionsOf(this)); },
-			function (i) { const o = optionsOf(this); i = Number(i); for (let k = 0; k < o.length; k++) o[k].selected = k === i; });
+			function (i) { choose(this, Number(i)); });
+		getter(SelectP, "value", function () { const c = chosen(this, optionsOf(this)); return c.length ? c[0].value : ""; },
+			function (v) { v = String(v); choose(this, optionsOf(this).findIndex((x) => x.value === v)); });
 		getter(SelectP, "selectedOptions", function () { return list(chosen(this, optionsOf(this))); });
 		getter(SelectP, "size", function () { return parseInt(this.getAttribute("size"), 10) || 0; }, function (v) { this.setAttribute("size", String(v >>> 0)); });
 		def(SelectP, "item", function (i) { return optionsOf(this)[i] || null; });
@@ -4176,6 +4193,8 @@ function keepRealm(el, w) {
 	}, 0);
 }
 /* The load event of a frame's element, from the frame's page (NetSurf's own, for those with an address). */
+/* A label's control activated, from html/webstate.c (a click on the label, the user's or its click()'s): its click(). */
+def(N, "activate", function (el) { try { el.click(); } catch (e) { reportError(e); } });
 def(N, "frameLoad", function (el) {
 	if (frameKind(el) === "empty") return;
 	try { el.dispatchEvent(new Event("load")); } catch (e) { reportError(e); }

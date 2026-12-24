@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html><head><title>Forms</title><script src="check.js"></script></head>
+<body>
+<!-- (radio buttons the parser made: two forms, and one outside them that names the first by its form attribute) -->
+<form id="pf1"><input type="radio" name="p" id="p1" checked></form>
+<form id="pf2"><input type="radio" name="p" id="p2" checked></form>
+<input type="radio" name="p" id="p3" form="pf1">
+<form id="rsf"><input type="radio" name="rs" id="rs1" checked><input type="radio" name="rs" id="rs2" checked></form>
+<form><input type="radio" name="m4" id="m41" checked><input type="radio" name="m4" id="m42"></form>
+<select id="sn"><option>a</option><option>b</option></select>
+<fieldset disabled><input type="checkbox" id="fdc"></fieldset>
+<label id="sl1" for="slc">x</label><input type="checkbox" id="slc">
+<label id="sl2"><input type="checkbox" id="slc2"> y <button id="slb" type="button">b</button></label>
+<label id="sl3" for="slc3">z</label><input type="checkbox" id="slc3">
+<label id="sl4"><input type="text" id="slt"></label>
+<script>
+// Forms' radio groups (HTML's: the same name, tree and form owner, for what the parser made and what a script made
+// alike), what a select shows when none is chosen, a check box's indeterminate state, labels, and how much libdom
+// looks at to keep them (__ossysVisits: radio buttons and options looked at).
+function $(id) { return document.getElementById(id); }
+function radio(name) { var r = document.createElement("input"); r.type = "radio"; r.name = name; return r; }
+T("forms.group-owner", function () {
+  var r = [];
+  $("p3").checked = true;
+  r.push($("p1").checked, $("p2").checked, $("p3").checked);
+  var fa = document.createElement("form"), fb = document.createElement("form");
+  fa.id = "fa"; fb.id = "fb";
+  document.body.appendChild(fa); document.body.appendChild(fb);
+  var a1 = radio("g"), a2 = radio("g"), b1 = radio("g"), b2 = radio("g"), o1 = radio("g"), n1 = radio("g"), n2 = radio("g");
+  o1.setAttribute("form", "fa");
+  fa.appendChild(a1); fa.appendChild(a2); fb.appendChild(b1); fb.appendChild(b2);
+  document.body.appendChild(o1); document.body.appendChild(n1); document.body.appendChild(n2);
+  a1.checked = true; b1.checked = true; n1.checked = true;
+  o1.checked = true;
+  r.push(a1.checked, b1.checked, n1.checked, o1.checked);
+  a2.checked = true;
+  r.push(o1.checked, b1.checked);
+  n2.checked = true;
+  r.push(n1.checked, a2.checked, b1.checked);
+  var d1 = radio("g"), d2 = radio("g");
+  d1.checked = true; d2.checked = true;
+  r.push(d1.checked, d2.checked);
+  return r.join() === "false,true,true,false,true,true,true,false,true,false,true,true,true,true" || r.join();
+});
+T("forms.group-inserted", function () {
+  var f = document.createElement("form"), x = radio("m"), y = radio("m");
+  document.body.appendChild(f); f.appendChild(x); x.checked = true;
+  y.checked = true; f.appendChild(y);
+  return (!x.checked && y.checked) || [x.checked, y.checked].join();
+});
+T("forms.reset-group", function () {
+  var r = [$("rs1").checked, $("rs2").checked];
+  $("rs1").checked = true;
+  $("rsf").reset();
+  r.push($("rs1").checked, $("rs2").checked);
+  return r.join() === "false,true,false,true" || r.join();
+});
+T("forms.attribute-again", function () {
+  $("m42").checked = true;
+  $("m41").setAttribute("checked", "again");
+  return (!$("m41").checked && $("m42").checked) || [$("m41").checked, $("m42").checked].join();
+});
+T("forms.select-none", function () {
+  var s = $("sn"), r = [];
+  s.selectedIndex = -1;
+  r.push(s.selectedIndex, JSON.stringify(s.value), s.options[0].selected, s.selectedOptions.length);
+  s.selectedIndex = 1; r.push(s.selectedIndex);
+  s.value = "zz"; r.push(s.selectedIndex, JSON.stringify(s.value));
+  s.value = "a"; r.push(s.selectedIndex);
+  s.options[0].selected = false; r.push(s.selectedIndex, s.options[0].selected);
+  return r.join() === '-1,"",false,0,1,-1,"",0,0,true' || r.join();
+});
+T("forms.indeterminate-click", function () {
+  var c = document.createElement("input"), r = [];
+  c.type = "checkbox"; document.body.appendChild(c);
+  c.indeterminate = true; r.push(c.matches(":indeterminate"));
+  c.click(); r.push(c.indeterminate, c.checked, c.matches(":indeterminate"));
+  c.indeterminate = true;
+  c.addEventListener("click", function (e) { e.preventDefault(); });
+  c.click(); r.push(c.indeterminate, c.checked);
+  return r.join() === "true,false,true,false,true,true" || r.join();
+});
+T("forms.disabled-fieldset", function () {
+  var heard = 0;
+  $("fdc").addEventListener("click", function () { heard++; });
+  $("fdc").click();
+  return ($("fdc").checked === false && heard === 0 && $("fdc").matches(":disabled")) || [$("fdc").checked, heard, $("fdc").matches(":disabled")].join();
+});
+T("forms.label-click", function () {
+  var seq = [], r = [];
+  ["click", "input", "change"].forEach(function (t) {
+    ["sl1", "slc", "sl2", "slc2"].forEach(function (id) { $(id).addEventListener(t, function (e) { seq.push(id + ":" + e.type + ":" + e.target.id); }); });
+  });
+  $("sl1").click();
+  r.push(seq.join(), $("slc").checked);
+  seq = [];
+  $("slc2").click();
+  r.push(seq.join(), $("slc2").checked);
+  $("slb").click(); r.push($("slc2").checked);
+  $("sl3").addEventListener("click", function (e) { e.preventDefault(); });
+  $("sl3").click(); r.push($("slc3").checked);
+  $("sl4").click(); r.push(document.activeElement === $("slt"));
+  return r.join("|") === "sl1:click:sl1,slc:click:slc,slc:input:slc,slc:change:slc|true|slc2:click:slc2,sl2:click:slc2,slc2:input:slc2,sl2:input:slc2,slc2:change:slc2,sl2:change:slc2|true|true|false|true" || r.join("|");
+});
+// (2,000 radio buttons, each checked, in 1,000 groups of two among 40,000 nodes, put in, each checked by a script, and
+// their form reset; then a select of 5,000 options, the last chosen, then 100 others one by one)
+T("forms.visits", function () {
+  if (!window.__ossysVisits) return "no counts";
+  var html = [], i, k;
+  for (i = 0; i < 2000; i++) {
+    html.push("<div>");
+    for (k = 0; k < 9; k++) html.push("<span>s</span>");
+    html.push('<input type="radio" name="c' + (i % 1000) + '" checked></div>');
+  }
+  var v0 = __ossysVisits(), f = document.createElement("form");
+  f.innerHTML = html.join("");
+  document.body.appendChild(f);
+  var rs = f.getElementsByTagName("input"), n = rs.length;
+  for (i = 0; i < n; i++) rs[i].checked = true;
+  f.reset();
+  var v1 = __ossysVisits();
+  var opts = [];
+  for (i = 0; i < 5000; i++) opts.push("<option>o" + i + "</option>");
+  var s = document.createElement("select");
+  s.innerHTML = opts.join("");
+  document.body.appendChild(s);
+  s.selectedIndex = 4999;
+  var os = s.options;
+  for (i = 0; i < 100; i++) os[i * 7].selected = true;
+  var v2 = __ossysVisits(), radios = v1[0] - v0[0], options = v2[1] - v1[1];
+  var groupsRight = rs[0].checked === false && rs[1000].checked === true;
+  R("forms.visits-counted", true, "radios " + radios + ", options " + options + ", nodes " + f.getElementsByTagName("*").length);
+  return (radios < 200000 && options < 30000 && groupsRight && s.selectedIndex === 693) || [radios, options, groupsRight, s.selectedIndex].join();
+});
+R("forms.ready", true);
+</script>
+</body></html>

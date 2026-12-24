@@ -54,5 +54,12 @@ void ossys_native_anim_event(struct html_content *c, struct dom_node *node, cons
 			     const char *name, double elapsed);
 /* The page's media changed (its (prefers-reduced-motion), html.c): matchMedia's lists hear it. */
 void ossys_native_media_changed(struct html_content *c);
+/* A label's labelled control activated (html/webstate.c): a text field focused, anything else clicked, as its
+ * click() does (its click event, and input and change after a check box's or radio button's); false if the page has
+ * no scripts to do it. */
+bool ossys_native_activate(struct html_content *c, struct dom_node *node);
+/* The user's activation of a page (a click, a key): a frame of another origin may then navigate the top window for a
+ * while (n_navigate_window). */
+void ossys_native_user_activation(struct html_content *c);
 
 #endif

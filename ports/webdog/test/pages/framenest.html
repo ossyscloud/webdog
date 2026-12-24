@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html><head><title>Nesting</title>
+<script>
+// (frames.html: ?self names itself under a <base> elsewhere; ?loopa names ?loopb, which names ?loopa; ?deep=n names
+// ?deep=n+1. Each counts its loads, and ?deep the deepest it reached.)
+var q = location.search.slice(1), m = /^deep=(\d+)$/.exec(q);
+if (m) {
+  if (Number(localStorage.getItem("nest.deep") || 0) < Number(m[1])) localStorage.setItem("nest.deep", m[1]);
+  document.write('<iframe src="framenest.html?deep=' + (Number(m[1]) + 1) + '"></iframe>');
+} else {
+  localStorage.setItem("nest." + q, String(Number(localStorage.getItem("nest." + q) || 0) + 1));
+  if (q === "self") document.write('<base href="sub/"><iframe src="../framenest.html?self"></iframe>');
+  else document.write('<iframe src="framenest.html?' + (q === "loopa" ? "loopb" : "loopa") + '"></iframe>');
+}
+</script></head><body></body></html>

@@ -198,6 +198,7 @@ struct svgw {
 	char *p;
 	size_t len, cap;
 	bool failed;
+	uint64_t h;	/* (subtree_digest's digest, made as it is written) */
 };
 
 static void put(struct svgw *w, const char *s, size_t n)
@@ -415,6 +416,25 @@ static void put_prop(struct svgw *w, const char *name, const char *v,
 		put_escaped(w, v, strlen(v));
 }
 
+static uint64_t fnv(uint64_t h, const void *p, size_t n);
+static uint64_t fnv_string(uint64_t h, dom_string *s);
+static uint64_t subtree_digest(dom_node *n, uint64_t h, int depth);
+
+/* Whether a name is one XML allows (of the ASCII letters, digits and marks it
+ * allows: names beyond ASCII are left out too). */
+static bool xml_name(const char *d, size_t l)
+{
+	size_t i;
+	if (l == 0 || (d[0] >= '0' && d[0] <= '9') || d[0] == '-' ||
+			d[0] == '.')
+		return false;
+	for (i = 0; i < l; i++)
+		if (strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+				"0123456789-_:.", d[i]) == NULL || d[i] == 0)
+			return false;
+	return true;
+}
+
 static void write_node(struct svgw *w, dom_node *n,
 		const css_computed_style *ps, const struct svals *pv, int depth)
 {
@@ -428,14 +448,23 @@ static void write_node(struct svgw *w, dom_node *n,
 	uint32_t na = 0;
 	bool has_xmlns = false;
 
+	uint64_t h0 = w->h;
+
+	/* (what is read is put into the digest as subtree_digest does, in its
+	 * order: the two give the same) */
 	if (depth > SVG_DEPTH || w->failed ||
 			dom_node_get_node_type(n, &type) != DOM_NO_ERR)
 		return;
+	w->h = fnv(w->h, &type, sizeof type);
 	if (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE) {
 		dom_string *t = NULL;
-		if (dom_node_get_node_value(n, &t) == DOM_NO_ERR && t != NULL) {
-			put_escaped(w, dom_string_data(t), dom_string_byte_length(t));
-			dom_string_unref(t);
+		if (dom_node_get_node_value(n, &t) == DOM_NO_ERR) {
+			w->h = fnv_string(w->h, t);
+			if (t != NULL) {
+				put_escaped(w, dom_string_data(t),
+						dom_string_byte_length(t));
+				dom_string_unref(t);
+			}
 		}
 		return;
 	}
@@ -443,6 +472,14 @@ static void write_node(struct svgw *w, dom_node *n,
 		return;
 	if (dom_node_get_local_name(n, &name) != DOM_NO_ERR || name == NULL)
 		return;
+	/* (an element whose name is not XML's, which the HTML parser keeps,
+	 * is left out with what is in it: it would make the document fail) */
+	if (!xml_name(dom_string_data(name), dom_string_byte_length(name))) {
+		dom_string_unref(name);
+		w->h = subtree_digest(n, h0, depth);
+		return;
+	}
+	w->h = fnv_string(w->h, name);
 	/* (the svg element's own style is its box's) */
 	if (depth == 0) {
 		s = ps;
@@ -457,19 +494,25 @@ static void write_node(struct svgw *w, dom_node *n,
 	put_name(w, dom_string_data(name), dom_string_byte_length(name));
 	if (dom_node_get_attributes(n, &attrs) == DOM_NO_ERR && attrs != NULL)
 		dom_namednodemap_get_length(attrs, &na);
+	w->h = fnv(w->h, &na, sizeof na);
 	for (uint32_t i = 0; i < na; i++) {
 		dom_node *a = NULL;
 		dom_string *an = NULL, *av = NULL;
+		bool an_ok, av_ok;
 		if (dom_namednodemap_item(attrs, i, &a) != DOM_NO_ERR || a == NULL)
 			continue;
-		if (dom_node_get_node_name(a, &an) == DOM_NO_ERR && an != NULL &&
-				dom_node_get_node_value(a, &av) == DOM_NO_ERR) {
+		an_ok = dom_node_get_node_name(a, &an) == DOM_NO_ERR;
+		if (an_ok)
+			w->h = fnv_string(w->h, an);
+		av_ok = dom_node_get_node_value(a, &av) == DOM_NO_ERR;
+		if (av_ok)
+			w->h = fnv_string(w->h, av);
+		if (an_ok && an != NULL && av_ok) {
 			const char *d = dom_string_data(an);
 			size_t l = dom_string_byte_length(an);
 			/* (no names but XML's: an attribute the HTML parser
 			 * kept as "@click" would make the document fail) */
-			bool ok = l > 0 && strspn(d, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_:.") == l &&
-					!(d[0] >= '0' && d[0] <= '9') && d[0] != '-' && d[0] != '.';
+			bool ok = xml_name(d, l);
 			if (l == 5 && strncasecmp(d, "xmlns", 5) == 0)
 				has_xmlns = true;
 			if (ok && s != NULL && l == 5 &&
@@ -547,6 +590,7 @@ static void write_node(struct svgw *w, dom_node *n,
 			ch = next;
 		}
 	}
+	w->h = fnv(w->h, "/", 1);
 	puts_(w, "</");
 	put_name(w, dom_string_data(name), dom_string_byte_length(name));
 	puts_(w, ">");
@@ -675,9 +719,10 @@ static uint64_t subtree_digest(dom_node *n, uint64_t h, int depth)
 }
 
 static nsurl *svg_url(struct html_content *c, dom_node *svg,
-		const css_computed_style *style, nsurl *was)
+		const css_computed_style *style, nsurl *was, uint64_t *digest)
 {
-	struct svgw w = { c, root_style(c), NULL, 0, 0, false };
+	struct svgw w = { c, root_style(c), NULL, 0, 0, false,
+			14695981039346656037ull };
 	uint8_t *b64 = NULL;
 	size_t b64_len = 0;
 	char *data;
@@ -687,6 +732,8 @@ static nsurl *svg_url(struct html_content *c, dom_node *svg,
 		return NULL;
 	html_svg_seen = true;
 	write_node(&w, svg, style, NULL, 0);
+	if (digest != NULL)
+		*digest = w.h;
 	if (w.failed || w.len == 0 ||
 			nsu_base64_encode_alloc((const uint8_t *) w.p, w.len, &b64,
 			&b64_len) != NSUERROR_OK) {
@@ -724,13 +771,10 @@ nsurl *html_svg_url(struct html_content *c, dom_node *svg, struct box *box,
 	uint64_t digest = 0;
 	nsurl *url;
 	void *old = NULL;
+	bool candidate;
 
 	if (box == NULL || box->style == NULL)
 		return NULL;
-	/* (what it is made from now, and what it was made from last) */
-	if (key != NULL)
-		RELAYOUT_TIMED(RELAYOUT_SVG,
-				digest = subtree_digest(svg, 14695981039346656037ull, 0));
 	if (key != NULL && dom_node_get_user_data(svg, key, (void **) &k) !=
 			DOM_NO_ERR)
 		k = NULL;
@@ -738,13 +782,20 @@ nsurl *html_svg_url(struct html_content *c, dom_node *svg, struct box *box,
 	 * subtree, its box's styles the same and what is under it keeping
 	 * theirs (html/keep.c: nothing at it or above it, nor any state or
 	 * attribute inside it, changed since), and the units and style sheets
-	 * the same: the picture it had, not written again. */
-	if (k != NULL && was != NULL && k->url != NULL &&
+	 * the same: the picture it had, not written again. The subtree's
+	 * digest (a walk of it) is made only once the rest says so, and
+	 * compared with the one made when the picture was written. */
+	candidate = k != NULL && was != NULL && k->url != NULL &&
 			nsurl_compare(k->url, was, NSURL_COMPLETE) &&
-			k->digest == digest && k->styles != NULL &&
+			k->styles != NULL &&
 			k->styles->styles[CSS_PSEUDO_ELEMENT_NONE] == box->style &&
 			html_keep_on(c) && box->keep_kids == KEEP_KIDS_ALL &&
-			html_keep_unchanged(c, svg, k->seq)) {
+			html_keep_unchanged(c, svg, k->seq);
+	if (candidate) {
+		RELAYOUT_TIMED(RELAYOUT_SVG,
+				digest = subtree_digest(svg, 14695981039346656037ull, 0));
+	}
+	if (candidate && k->digest == digest) {
 		k->seq = html_keep_now(c);
 		html_svg_seen = true;
 		html_relayout_spent(RELAYOUT_SVG_KEPT, 0);
@@ -753,7 +804,7 @@ nsurl *html_svg_url(struct html_content *c, dom_node *svg, struct box *box,
 		if (html_keep_checking()) {
 			nsurl *fresh;
 			RELAYOUT_TIMED(RELAYOUT_SVG, fresh = svg_url(c, svg,
-					box->style, was));
+					box->style, was, NULL));
 			if (fresh != was)
 				html_keep_compare_svg(c, svg);
 			if (fresh != NULL)
@@ -761,7 +812,9 @@ nsurl *html_svg_url(struct html_content *c, dom_node *svg, struct box *box,
 		}
 		return nsurl_ref(was);
 	}
-	RELAYOUT_TIMED(RELAYOUT_SVG, url = svg_url(c, svg, box->style, was));
+	/* (its digest made as it is written, not by a walk of its own) */
+	RELAYOUT_TIMED(RELAYOUT_SVG, url = svg_url(c, svg, box->style, was,
+			&digest));
 	/* (what it was made from, kept for when it is built again) */
 	if (key != NULL && url != NULL) {
 		struct svg_kept *now = calloc(1, sizeof *now);

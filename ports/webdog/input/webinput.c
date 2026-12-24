@@ -48,6 +48,7 @@
 #include "desktop/textarea.h"
 #include "html/webinput.h"
 #include "html/webstate.h"
+#include "javascript/duktape/ossys_scripts.h"
 #include "html/html_layer.h"
 #include <libcss/libcss.h>
 
@@ -424,6 +425,8 @@ bool html_input_click(struct html_content *html, browser_mouse_state mouse, int 
 		return true;
 	}
 	struct state *s = state_of(html, false);
+	/* (the user's activation: a frame may then navigate the top window, ossys_native.c) */
+	if (mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2)) ossys_native_user_activation(html);
 	if (mouse & BROWSER_MOUSE_CLICK_1) {
 		mouse_details(html, &d, "click", x, y);
 		d.buttons = s != NULL ? s->buttons : 0;
@@ -474,9 +477,15 @@ void html_input_radio_before(struct form_control *control)
 	toggled_prev = f.checked;
 }
 
+/* Whether the check box toggled was indeterminate (a click clears it; one prevented puts it back). */
+static bool toggled_indeterminate;
+
 void html_input_toggled(struct form_control *control)
 {
 	toggled = control;
+	toggled_indeterminate = control->type == GADGET_CHECKBOX && control->node != NULL &&
+		html_state_flag(control->node, HTML_STATE_INDETERMINATE);
+	if (toggled_indeterminate) html_state_set_indeterminate(control->html, control->node, false);
 	checked_changed(control);
 }
 
@@ -493,6 +502,7 @@ void html_input_click_done(struct html_content *html, bool prevented)
 			c->selected = !c->selected;
 			dom_html_input_element_set_checked((dom_html_input_element *)c->node, c->selected);
 			if (c->box != NULL) html__redraw_a_box(html, c->box);
+			if (toggled_indeterminate) html_state_set_indeterminate(html, c->node, true);
 			checked_changed(c);
 		} else if (c->type == GADGET_RADIO) {
 			if (prev != NULL && prev != c->node) dom_html_input_element_set_checked((dom_html_input_element *)prev, true);
@@ -692,6 +702,7 @@ bool html_input_key_down(struct html_content *html, uint32_t key)
 	mods |= k.mods;
 	front.pending = false;
 	if (target == NULL) return true;
+	ossys_native_user_activation(html);
 	dom_node_ref(target);
 	hold(k.code, k.key);
 	struct html_input_details d;
