@@ -1187,6 +1187,13 @@ media.unmute-pauses
 media.range-seek
 media.range-moov-at-end
 media.range-ignored
+media.buffered-grows
+media.buffered-progress
+media.buffered-pieces
+media.buffered-merge
+media.buffered-full
+media.buffered-none
+media.buffered-mp4
 frames.text-plain-load
 composite.add
 composite.accumulate

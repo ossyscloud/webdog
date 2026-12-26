@@ -152,6 +152,12 @@ struct dec {
 	int vw, vh, error, done_serial;
 	double duration, end_time;
 	bool has_audio, has_video;
+	/* where the bytes are in time (made at the open from the demuxer's index, in byte order, times never going
+	 * back), and the file's bit rate, for `buffered` */
+	int64_t *map_pos;
+	double *map_time;
+	int nmap;
+	int64_t bit_rate;
 	struct slot slots[NSLOT];
 	double clock_pts, clock_t;
 	bool clock_running;
@@ -213,6 +219,7 @@ struct media {
 	int seek_serial;
 	double current;		/* currentTime when not playing, and the last told */
 	double last_timeupdate, last_progress;
+	size_t last_held;	/* the bytes held when the last progress event was queued */
 	double duration;
 	int vw, vh;
 	int shown;		/* the slot shown, or -1 */
@@ -471,6 +478,72 @@ static AVCodecContext *open_codec(struct dec *d, int stream)
 	return cc;
 }
 
+/* The demuxer's index of the main stream, as points (byte, time) in byte order with the times never going back, kept
+ * for `buffered` (at most MAP_POINTS of them, evenly chosen). With no index (or one of a single entry) it is
+ * empty and a byte's time is taken in proportion. */
+#define MAP_POINTS 1024
+
+static void map_build(struct dec *d)
+{
+	int st = d->vs >= 0 ? d->vs : d->as, n, i, k = 0, step;
+	AVStream *s;
+	int64_t *pos;
+	double *tm;
+	d->bit_rate = d->fmt->bit_rate;
+	if (st < 0)
+		return;
+	s = d->fmt->streams[st];
+	n = avformat_index_get_entries_count(s);
+	if (n < 2)
+		return;
+	step = (n + MAP_POINTS - 1) / MAP_POINTS;
+	pos = malloc(sizeof *pos * (size_t) (n / step + 1));
+	tm = malloc(sizeof *tm * (size_t) (n / step + 1));
+	if (pos == NULL || tm == NULL) {
+		free(pos);
+		free(tm);
+		return;
+	}
+	for (i = 0; i < n; i += step) {
+		const AVIndexEntry *e = avformat_index_get_entry(s, i);
+		double t;
+		if (e == NULL || e->pos < 0 || e->timestamp == AV_NOPTS_VALUE)
+			continue;
+		t = ts_of(d, st, e->timestamp);
+		if (isnan(t) || t < 0)
+			t = 0;
+		pos[k] = e->pos;
+		tm[k] = t;
+		k++;
+	}
+	/* (the index is in time order: byte order, and the times kept from going back) */
+	for (i = 1; i < k; i++) {
+		int64_t p = pos[i];
+		double t = tm[i];
+		int j = i - 1;
+		while (j >= 0 && pos[j] > p) {
+			pos[j + 1] = pos[j];
+			tm[j + 1] = tm[j];
+			j--;
+		}
+		pos[j + 1] = p;
+		tm[j + 1] = t;
+	}
+	for (i = 1; i < k; i++)
+		if (tm[i] < tm[i - 1])
+			tm[i] = tm[i - 1];
+	if (k < 2) {
+		free(pos);
+		free(tm);
+		return;
+	}
+	pthread_mutex_lock(&d->lock);
+	d->map_pos = pos;
+	d->map_time = tm;
+	d->nmap = k;
+	pthread_mutex_unlock(&d->lock);
+}
+
 /* Opens the source: false if it cannot be played. */
 static bool dec_open(struct dec *d)
 {
@@ -542,6 +615,7 @@ static bool dec_open(struct dec *d)
 	d->pkt = av_packet_alloc();
 	if (d->frame == NULL || d->pkt == NULL)
 		return false;
+	map_build(d);
 	pthread_mutex_lock(&d->lock);
 	d->meta = true;
 	d->has_video = d->vs >= 0;
@@ -1011,6 +1085,8 @@ static void dec_destroy(struct dec *d)
 		ioctl(d->dsp, SNDCTL_DSP_RESET, NULL);
 		close(d->dsp);
 	}
+	free(d->map_pos);
+	free(d->map_time);
 	pq_clear(&d->vq);
 	pq_clear(&d->aq);
 	free(d->vq.p);
@@ -1641,6 +1717,89 @@ static void want_bytes(struct media *m)
 	}
 }
 
+/* --- what has arrived, in time ------------------------------------------------------ */
+
+/* The time of byte pos (under the lock): between the points of the demuxer's index, with the start (byte 0, time 0)
+ * and, once the length and the duration are known, the end (the length, the duration) as points too; with no index
+ * that is in proportion to the bytes. Before the length is known, the bit rate says; NAN if nothing does. */
+static double byte_time(struct dec *d, int64_t pos)
+{
+	bool ends = d->total > 0 && isfinite(d->duration) && d->duration > 0;
+	int n = d->nmap + 2, lo = 0, hi, i;
+	int64_t p0, p1;
+	double t0, t1;
+	if (!ends) {
+		/* (the index is known for what it covers; past it, or with none, the bit rate) */
+		if (d->nmap > 0 && pos >= d->map_pos[0] && pos <= d->map_pos[d->nmap - 1]) {
+			for (i = 1; i < d->nmap && d->map_pos[i] < pos; i++)
+				;
+			p0 = d->map_pos[i - 1]; t0 = d->map_time[i - 1];
+			p1 = d->map_pos[i]; t1 = d->map_time[i];
+			return p1 > p0 ? t0 + (t1 - t0) * (double) (pos - p0) / (double) (p1 - p0) : t1;
+		}
+		return d->bit_rate > 0 ? (double) pos * 8 / (double) d->bit_rate : NAN;
+	}
+	if (pos <= 0)
+		return 0;
+	if (pos >= d->total)
+		return d->duration;
+	/* (the points: 0, the index's, the end; the last one whose byte is not above pos) */
+#define PT_POS(k) ((k) == 0 ? 0 : (k) == n - 1 ? d->total : d->map_pos[(k) - 1])
+#define PT_TIME(k) ((k) == 0 ? 0.0 : (k) == n - 1 ? d->duration : d->map_time[(k) - 1])
+	hi = n - 1;
+	while (hi - lo > 1) {
+		int mid = (lo + hi) / 2;
+		if (PT_POS(mid) <= pos)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	p0 = PT_POS(lo); t0 = PT_TIME(lo);
+	p1 = PT_POS(hi); t1 = PT_TIME(hi);
+	if (t1 > d->duration) t1 = d->duration;
+	if (t0 > t1) t0 = t1;
+	return p1 > p0 ? t0 + (t1 - t0) * (double) (pos - p0) / (double) (p1 - p0) : t1;
+#undef PT_POS
+#undef PT_TIME
+}
+
+/* The ranges of time that have arrived (buffered), or that can be sought to (seekable), as pairs of seconds in out
+ * (room for max pairs): in order, clipped to the duration, pieces that touch made one. Returns how many. */
+static int time_ranges(struct media *m, double *out, int max, bool seekable)
+{
+	struct dec *d = m->d;
+	int i, k = 0;
+	if (d == NULL || max < 1)
+		return 0;
+	pthread_mutex_lock(&d->lock);
+	if (seekable && isfinite(d->duration) && d->duration > 0 &&
+			(d->ranges || (d->nruns == 1 && d->runs[0].at == 0 && d->total > 0 && (int64_t) d->runs[0].len >= d->total))) {
+		out[0] = 0;
+		out[1] = d->duration;
+		k = 1;
+	} else {
+		for (i = 0; i < d->nruns; i++) {
+			double a = byte_time(d, d->runs[i].at), b = byte_time(d, d->runs[i].at + (int64_t) d->runs[i].len);
+			if (isnan(a) || isnan(b))
+				continue;
+			if (isfinite(d->duration) && b > d->duration)
+				b = d->duration;
+			if (a >= b)
+				continue;
+			if (k > 0 && a <= out[2 * k - 1] + 1e-6) {
+				if (b > out[2 * k - 1])
+					out[2 * k - 1] = b;
+			} else if (k < max) {
+				out[2 * k] = a;
+				out[2 * k + 1] = b;
+				k++;
+			}
+		}
+	}
+	pthread_mutex_unlock(&d->lock);
+	return k;
+}
+
 /* --- loading and stopping ---------------------------------------------------- */
 
 static void stop(struct media *m)
@@ -1687,6 +1846,7 @@ static bool load_from(struct media *m, int from)
 	m->d->volume = m->volume;
 	m->d->muted = m->muted;
 	m->answered = m->ranges_refused = false;
+	m->last_held = 0;
 	m->next_at = -1;
 	if (fetch_begin(m, 0) != NSERROR_OK)
 		m->d->failed = true;
@@ -1927,7 +2087,9 @@ static void tick_body(struct media *m)
 		int vw, vh, error, done;
 		double duration, end;
 		bool fetching, failed, waiting;
+		size_t held;
 		pthread_mutex_lock(&d->lock);
+		held = d->held;
 		meta = d->meta; ready = d->ready; drained = d->drained; has_video = d->has_video;
 		vw = d->vw; vh = d->vh; error = d->error; done = d->done_serial;
 		duration = d->duration; end = d->end_time;
@@ -1981,9 +2143,13 @@ static void tick_body(struct media *m)
 			m->network = NET_IDLE;
 			queue_event(m, "progress");
 			queue_event(m, "suspend");
-		} else if (m->network == NET_LOADING && t - m->last_progress > 0.35) {
+		} else if (m->network == NET_LOADING && t - m->last_progress > 0.35 && held != m->last_held) {
+			/* (as bytes arrive: not more than three a second, and none while none came) */
 			m->last_progress = t;
+			m->last_held = held;
 			queue_event(m, "progress");
+			if (has_attr(node, "controls") || !m->video)
+				redraw(m);
 		}
 		if (m->seeking && done == m->seek_serial) {
 			m->seeking = false;
@@ -2283,6 +2449,19 @@ bool media_redraw(const struct redraw_context *ctx, struct dom_node *node,
 			r.x0 = track_x0; r.y0 = ty; r.x1 = track_x1; r.y1 = ty + th;
 			ctx->plot->rectangle(ctx, &grey, &r);
 			if (isfinite(dur) && dur > 0) {
+				/* (what has arrived, a lighter stretch under the played part) */
+				plot_style_t light = { .fill_type = PLOT_OP_TYPE_SOLID, .fill_colour = 0xc0c0c0 };
+				double br[16];
+				int nb = time_ranges(m, br, 8, false), q;
+				for (q = 0; q < nb; q++) {
+					struct rect b = r;
+					b.x0 = track_x0 + (int) ((track_x1 - track_x0) * (br[2 * q] > dur ? 1 : br[2 * q] / dur));
+					b.x1 = track_x0 + (int) ((track_x1 - track_x0) * (br[2 * q + 1] > dur ? 1 : br[2 * q + 1] / dur));
+					if (b.x1 > b.x0)
+						ctx->plot->rectangle(ctx, &light, &b);
+				}
+			}
+			if (isfinite(dur) && dur > 0) {
 				double f = t / dur;
 				if (f > 1) f = 1;
 				if (f < 0) f = 0;
@@ -2358,7 +2537,7 @@ void media_content_closed(struct html_content *c)
 
 struct dom_node *ossys_native_node_arg(duk_context *ctx, duk_idx_t idx);
 
-enum { OP_INFO, OP_LOAD, OP_PLAY, OP_PAUSE, OP_SEEK, OP_VOLUME, OP_CANPLAY };
+enum { OP_INFO, OP_LOAD, OP_PLAY, OP_PAUSE, OP_SEEK, OP_VOLUME, OP_CANPLAY, OP_RANGES };
 
 duk_ret_t media_native(duk_context *ctx);
 
@@ -2381,6 +2560,17 @@ duk_ret_t media_native(duk_context *ctx)
 		if (op != OP_INFO) return 0;
 	}
 	switch (op) {
+	case OP_RANGES: {
+		/* (ranges(node, seekable): a flat array of start, end, start, end ... in seconds) */
+		double r[128];
+		int n = time_ranges(m, r, 64, duk_get_boolean(ctx, 2)), i;
+		duk_push_array(ctx);
+		for (i = 0; i < 2 * n; i++) {
+			duk_push_number(ctx, r[i]);
+			duk_put_prop_index(ctx, -2, (duk_uarridx_t) i);
+		}
+		return 1;
+	}
 	case OP_INFO: {
 		static const char *const names[] = { "networkState", "readyState", "paused", "ended", "seeking",
 			"currentTime", "duration", "videoWidth", "videoHeight", "error", "currentSrc", "volume", "muted" };

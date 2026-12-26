@@ -4098,6 +4098,13 @@ if (HCP && N.canvas) {
 		e.addEventListener("emptied", () => settleMedia(e, false, new DOMException("The play() request was interrupted by a new load request.", "AbortError")));
 		e.addEventListener("error", (ev) => { if (ev.target === e) settleMedia(e, false, new DOMException("The media could not be played.", "NotSupportedError")); });
 	};
+	/* (buffered and seekable: the ranges of time that have arrived, or can be sought to, as the media records them) */
+	const mediaRanges = (e, seekable) => {
+		if (MI(e).readyState < 1) return new TimeRanges([]);
+		const f = N.media(7, e, seekable) || [], r = [];
+		for (let k = 0; k + 1 < f.length; k += 2) r.push([f[k], f[k + 1]]);
+		return new TimeRanges(r);
+	};
 	const mediaProps = {
 		networkState: [function () { return MI(this).networkState; }],
 		readyState: [function () { return MI(this).readyState; }],
@@ -4133,8 +4140,8 @@ if (HCP && N.canvas) {
 			function (v) { if (v === null) this.removeAttribute("crossorigin"); else this.setAttribute("crossorigin", String(v)); }],
 		playbackRate: [function () { return mediaRates.get(this) || 1; }, function (v) { mediaRates.set(this, Number(v) || 1); this.dispatchEvent(new Event("ratechange")); }],
 		defaultPlaybackRate: [function () { return 1; }, function () { }],
-		buffered: [function () { const i = MI(this); return new TimeRanges(i.readyState > 0 && isFinite(i.duration) ? [[0, i.duration]] : []); }],
-		seekable: [function () { const i = MI(this); return new TimeRanges(i.readyState > 0 && isFinite(i.duration) ? [[0, i.duration]] : []); }],
+		buffered: [function () { return mediaRanges(this, false); }],
+		seekable: [function () { return mediaRanges(this, true); }],
 		played: [function () { return new TimeRanges([]); }],
 		textTracks: [function () { return []; }],
 		play: [undefined, undefined, function play() {

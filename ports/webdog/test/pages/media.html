@@ -166,5 +166,57 @@ ri.addEventListener("loadedmetadata", function () {
   ri.addEventListener("seeked", function () { R("media.range-ignored", Math.abs(ri.currentTime - 8) < 0.05, String(ri.currentTime)); }, { once: true });
   ri.currentTime = 8;
 }, { once: true });
+// (buffered, seekable and progress: what has arrived. A slowly served file (long.wav, 441 kB, 10 s, at 50 kB a second;
+// WAV's open reads about the first five seconds before the metadata, and until then there are no ranges): one range from
+// 0 that grows and stays under the duration, with progress events a few a second at most; a seek far
+// ahead makes a second range, ascending after the first, and playing from the first's end brings the bytes between,
+// so the two become one that comes to the duration; seekable is the whole duration, from a server that takes ranges)
+function ranges(t) { var o = []; for (var i = 0; i < t.length; i++) o.push([t.start(i), t.end(i)]); return o; }
+function until(f, ms, done) { var t0 = Date.now(); (function w() { var r = f(); if (r) done(r); else if (Date.now() - t0 > ms) done(null); else setTimeout(w, 50); })(); }
+var bf = new Audio("/media/long.wav?ranges&rate=50000&key=buffered"), bfProgress = 0, bfT0 = Date.now();
+bf.muted = true;
+bf.addEventListener("progress", function () { bfProgress++; });
+bf.addEventListener("loadedmetadata", function () {
+  until(function () { var r = ranges(bf.buffered); return r.length === 1 && r[0][1] > 0.5 && r; }, 8000, function (a) {
+    var seekable = ranges(bf.seekable);
+    R("media.buffered-grows", !!a && a[0][0] === 0 && a[0][1] < bf.duration - 1 && seekable.length === 1 && seekable[0][0] === 0 && Math.abs(seekable[0][1] - bf.duration) < 0.01, JSON.stringify(a) + " " + JSON.stringify(seekable));
+    if (!a) return;
+    until(function () { var r = ranges(bf.buffered); return r[0][1] > a[0][1] + 0.3 && r; }, 8000, function (b) {
+      var secs = (Date.now() - bfT0) / 1000;
+      R("media.buffered-progress", !!b && bfProgress >= 2 && bfProgress <= 4 * secs + 1, bfProgress + " events in " + secs + " s");
+    });
+    bf.addEventListener("seeked", function () {
+      until(function () { var r = ranges(bf.buffered); return r.length === 2 && r[1][1] > r[1][0] + 0.2 && r; }, 8000, function (two) {
+        R("media.buffered-pieces", !!two && two[0][0] === 0 && two[0][1] < 9 && Math.abs(two[1][0] - 9.5) < 0.3 && two[1][1] <= bf.duration && two[0][1] < two[1][0],
+          JSON.stringify(two || ranges(bf.buffered)));
+        if (!two) return;
+        bf.currentTime = two[0][1] - 0.3;
+        bf.play();
+        until(function () { var r = ranges(bf.buffered); return r.length === 1 && r[0][1] > bf.duration - 0.05 && r; }, 20000, function (one) {
+          R("media.buffered-merge", !!one && one[0][0] === 0, JSON.stringify(one || ranges(bf.buffered)));
+          bf.pause();
+        });
+      });
+    }, { once: true });
+    bf.currentTime = 9.5;
+  });
+}, { once: true });
+// (a file all held: one range, from 0 to the duration, as seekable is; an element with no source has none)
+var bfull = new Audio("/media/tone.wav");
+bfull.muted = true;
+bfull.addEventListener("canplaythrough", function () {
+  until(function () { var r = ranges(bfull.buffered); return r.length === 1 && Math.abs(r[0][1] - bfull.duration) < 0.001 && r; }, 4000, function (r) {
+    R("media.buffered-full", !!r && r[0][0] === 0 && JSON.stringify(ranges(bfull.seekable)) === JSON.stringify(r), JSON.stringify(r || ranges(bfull.buffered)) + " " + bfull.duration);
+  });
+}, { once: true });
+var bmp = document.createElement("video");
+R("media.buffered-none", bmp.buffered.length === 0 && bmp.seekable.length === 0, bmp.buffered.length + " " + bmp.seekable.length);
+bmp.muted = true;
+bmp.src = "/media/clip.mp4";
+bmp.addEventListener("canplaythrough", function () {
+  until(function () { var r = ranges(bmp.buffered); return r.length === 1 && Math.abs(r[0][1] - bmp.duration) < 0.001 && r; }, 4000, function (r) {
+    R("media.buffered-mp4", !!r && r[0][0] === 0, JSON.stringify(r || ranges(bmp.buffered)) + " " + bmp.duration);
+  });
+}, { once: true });
 </script>
 </body></html>
