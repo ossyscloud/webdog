@@ -170,7 +170,15 @@
 # (webzzzzzzzzzzzzzzzzzzzzzzzzzzzztargets.patch): a link's or a form's target naming an iframe with no document
 # of its own, or one not shown, gives it a window rather than opening one apart. An input's value
 # (patches/libdom-zzzzzzzvalue.patch): one set by a script, or typed, is the input's own and leaves the value
-# attribute (which defaultValue reflects) as it was, for the types whose value HTML keeps so. Fonts:
+# attribute (which defaultValue reflects) as it was, for the types whose value HTML keeps so. Video and audio
+# (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzmedia.patch, with media/media.c and .h copied into
+# content/handlers/html, over FFmpeg's libraries built below; ADR 0120): decoded on threads of WebDog's, the
+# picture drawn at the element's box, the sound to /dev/dsp. A script animation's composite and
+# iterationComposite (patches/libcss-webzzzzzzzzzzzzzcompose.patch: libcss makes the calc() of a percentage and
+# a length; css/anim.c stacks the effects). Subgrid (patches/libcss-webzzzzzzzzzzzzzzsubgrid.patch: libcss keeps
+# subgrid; css/layout_grid.c stands a subgrid's items in its parent's tracks). ::part() and exportparts
+# (webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzparts.patch: css/select.c answers [ossys-part-host]; shadow/shadow.c adds
+# the outside's part rules to a shadow tree's context). Fonts:
 # FreeType (built here again, as toolchains/ports/sjlj-libs builds it but with Brotli 1.1.0's decoder, MIT, for
 # WOFF2), with the DejaVu fonts in /usr/share/fonts/dejavu and the four faces the image lacks (serif and
 # oblique) in the application's Fonts directory. Loaders of chunks (webpack's, Vite's, Next.js's Turbopack)
@@ -238,7 +246,7 @@ dev="$ports/dev-threads" sjlj_dev="$ports/dev-threads-sjlj"
 # wait-path list webdog.freeze beside this file (ossys-cc gives no list to a program with threads or -ossys-sjlj). The
 # list is recorded again with packages/cli/src/freeze-list.ts on the linked program, as its header says; no rebuild.
 finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build$tree/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
-[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/resources/* "$sjlj_c" \
+[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/resources/* "$sjlj_c" \
   "$repo/.cache/sysroot-threads/.built-from" "$dev/lib/libSDL2.a" "$sjlj_dev/lib/libpng16.a" "$sjlj_dev/lib/libfreetype.a" \
   "$ports/.openssl-threads.built" "$here"/intl/* "$dev/lib/libicuuc.a" "$dev/lib/libicui18n.a" "$repo/packages/desktop/src/zones.ts" \
   && [ -x "$app/!RunImage" ] && [ -f "$app/Resources/icudt79l.dat" ] && [ -f "$ports/webdog-build$tree/webdog" ] && { finish; exit 0; }
@@ -308,6 +316,26 @@ lw="$(ns_unpack https://storage.googleapis.com/downloads.webmproject.org/release
    "$CC" -O2 -pthread -ossys-sjlj -I. -Isrc -c "$f" -o "obj/$(basename "$(dirname "$f")")_$(basename "$f" .c).o" || exit 1
  done && "$AR" rcs "$deps/lib/libwebp.a" obj/*.o \
  && mkdir -p "$deps/include/webp" && install -m 644 src/webp/decode.h src/webp/types.h src/webp/format_constants.h "$deps/include/webp/") || exit 1
+# FFmpeg 9.1's libraries (the tarball of toolchains/ports/ffmpeg; LGPL-2.1-or-later: no --enable-gpl, version3 or
+# nonfree), for the video and audio elements (media/media.c): only what pages' media need, decoders (H.264, MPEG-4
+# Part 2, VP8, VP9, Theora; AAC, MP3, Vorbis, Opus, FLAC, PCM), demuxers (MP4/QuickTime, Matroska/WebM, Ogg, MP3, WAV,
+# FLAC, ADTS AAC), their parsers, swscale and swresample; no programs, devices, filters, network, encoders, assembly or
+# libraries of others. Threaded, as WebDog is; the codecs are given one thread each (media.c). ADR 0120.
+ffs="$(ns_unpack https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 ffmpeg)"
+(cd "$ffs" && quietly configure.log ./configure --prefix="$deps" --enable-cross-compile --target-os=linux --arch=wasm32 --cpu=generic \
+    --cc="$CC" --ar="$AR" --ranlib="$RANLIB" --nm="$WASI_SDK_PATH/bin/llvm-nm" --strip=true --host-cc=gcc \
+    --extra-cflags="-pthread" --optflags=-O2 --extra-ldflags="-pthread" \
+    --disable-asm --disable-inline-asm --disable-x86asm --disable-runtime-cpudetect --disable-debug --disable-doc \
+    --disable-autodetect --disable-programs --disable-avdevice --disable-avfilter --disable-network --enable-pthreads \
+    --disable-iconv --disable-zlib --disable-lzma --disable-bzlib --disable-everything \
+    --enable-decoder=h264,mpeg4,vp8,vp9,theora,aac,mp3float,mp3,vorbis,opus,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw \
+    --enable-demuxer=mov,matroska,mp3,ogg,wav,flac,aac \
+    --enable-parser=h264,mpeg4video,vp8,vp9,aac,mpegaudio,opus,vorbis,flac \
+    --enable-bsf=vp9_superframe_split,aac_adtstoasc --enable-swscale --enable-swresample \
+  && for define in 'CONFIG_GPL 0' 'CONFIG_NONFREE 0' 'CONFIG_VERSION3 0' 'CONFIG_H264_DECODER 1' 'CONFIG_VP9_DECODER 1' 'CONFIG_MATROSKA_DEMUXER 1'; do
+       grep -q "^#define $define\$" config.h config_components.h || { echo "port: webdog: FFmpeg's configure did not give $define" >&2; exit 1; }
+     done \
+  && quietly build.log nice make -j"$(nproc)" && quietly install.log make install) || exit 1
 fts="$(ns_unpack https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.gz 9186627467a616d9a9e3e574748ac0c45fa77398e6364edef3041a8ba8d92f64 freetype-brotli)"
 (cd "$fts" && CC_BUILD=gcc quietly configure.log ./configure "${host_args[@]}" --prefix="$deps" --enable-static --disable-shared \
     --with-zlib=yes --with-png=yes --without-bzip2 --with-brotli=yes --without-harfbuzz --without-librsvg \
@@ -442,6 +470,8 @@ cp "$here"/paint/canvas2d.h "$here"/paint/image_load.h include/netsurf/
 cp "$here"/img/* content/handlers/html/
 cp "$here"/text/wd_text.h "$here"/text/wd_line.h frontends/framebuffer/
 cp "$here"/text/wd_line.h content/handlers/html/
+# (video and audio: patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzmedia.patch, over FFmpeg's libraries built above)
+cp "$here"/media/* content/handlers/html/
 # A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts
 # never finish holds the browser up for half as long.
 sed -i 's|^#define JS_EXEC_TIMEOUT_MS 10000 .*|#define JS_EXEC_TIMEOUT_MS 5000 /* 5 seconds (OSSys) */|' content/handlers/javascript/duktape/dukky.c
@@ -490,7 +520,7 @@ exec $CC -pthread -ossys-sjlj "\$@"
 EOT
 chmod +x "$work/cc"
 # (CFLAGS and LDFLAGS from the environment, which NetSurf's Makefile adds to its own.)
-CFLAGS="-I$deps/include -I$repo/packages/c/include ${WEBDOG_VALIDATE:+-DWEBDOG_VALIDATE=1}" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o $work/paint_svg.o $work/wd_text.o $work/harfbuzz.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lSDL2 -llunasvg -lplutovg -licui18n -licuuc -lc++ -lc++abi" \
+CFLAGS="-I$deps/include -I$repo/packages/c/include ${WEBDOG_VALIDATE:+-DWEBDOG_VALIDATE=1}" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o $work/paint_svg.o $work/wd_text.o $work/harfbuzz.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lavformat -lavcodec -lswscale -lswresample -lavutil -lSDL2 -llunasvg -lplutovg -licui18n -licuuc -lc++ -lc++abi" \
 quietly "$work/netsurf.log" nice make -j"$(nproc)" TARGET=framebuffer CC="$work/cc" BUILD_CC=gcc \
   BUILD_CFLAGS="-O2 -w -I$ns_host/include" BUILD_LDFLAGS="-L$ns_host/lib" BUILD_LIBPNG_LDFLAGS="-lpng16 -lz -lm" \
   PKG_CONFIG="$work/pkg-config" QJSC="$qjsc" Q= V=1
@@ -581,7 +611,7 @@ PY
 # The licences, and where the source is.
 rm -rf "$doc" && mkdir -p "$doc/ossys" "$doc/libraries"
 install -m 644 COPYING "$doc/COPYING"
-install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/intl/* "$sjlj_c"
+install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/intl/* "$sjlj_c"
 for l in libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif libnsutils libutf8proc libnspsl \
   libsvgtiny librosprite libnsfb; do
   [ -f "$src/$l/COPYING" ] && install -m 644 "$src/$l/COPYING" "$doc/libraries/$l.COPYING"
@@ -597,6 +627,8 @@ install -m 644 "$fts/LICENSE.TXT" "$doc/libraries/freetype.LICENSE.TXT"
 install -m 644 "$fts/docs/FTL.TXT" "$doc/libraries/freetype.FTL.TXT"
 install -m 644 "$lsrc/LICENSE" "$doc/libraries/lunasvg.LICENSE"
 install -m 644 "$hbs/COPYING" "$doc/libraries/harfbuzz.COPYING"
+install -m 644 "$ffs/COPYING.LGPLv2.1" "$doc/libraries/ffmpeg.COPYING.LGPLv2.1"
+install -m 644 "$ffs/LICENSE.md" "$doc/libraries/ffmpeg.LICENSE.md"
 install -m 644 "$lsrc/plutovg/LICENSE" "$doc/libraries/plutovg.LICENSE"
 install -m 644 "$lsrc/plutovg/source/FTL.TXT" "$doc/libraries/plutovg.FTL.TXT"
 install -m 644 "$dev/share/doc/icu/LICENSE" "$doc/libraries/icu.LICENSE"
@@ -786,7 +818,15 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
                       as Resources/icudt79l.dat: https://github.com/unicode-org/icu/releases/
                       download/release-79.1/icu4c-79.1-sources.tgz and icu4c-79.1-data.zip),
                       and the C++ runtime ICU needs, LLVM 23.1.0's libc++ and libc++abi
-                      (Apache-2.0 WITH LLVM-exception, libraries/libcxx.LICENSE.TXT).
+                      (Apache-2.0 WITH LLVM-exception, libraries/libcxx.LICENSE.TXT),
+                      and FFmpeg 9.1's libavformat, libavcodec, libswscale, libswresample and
+                      libavutil, unmodified (LGPL-2.1-or-later, libraries/ffmpeg.COPYING.LGPLv2.1
+                      and ffmpeg.LICENSE.md; no GPL, version 3 or non-free parts; configured
+                      with only the decoders, demuxers and parsers build.sh names:
+                      https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz, SHA-256
+                      1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433). The
+                      LGPL-2.1's section 3 lets them be used under the GPL-2.0, as here: they
+                      are linked into WebDog statically, and the whole is under the GPL-2.0.
                       This software is based in part on the work of the Independent JPEG Group.
 EOT
 # GPL-2.0 section 2a: which files were changed, by whom and when (each patch names its files; the files
@@ -817,7 +857,8 @@ EOT
   echo "New files, OSSys's own, copied into the tree: ossys/duk_quickjs.c and .h, ossys/ossys.js,"
   echo "ossys/ossys_native.c and .h, ossys/ossys_scripts.h, ossys/worker.c and ossys/worker.js, ossys/blobs.c and ossys/binary.js (content/handlers/javascript/duktape/),"
   echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
-  echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h, ossys/restyle.c and .h and ossys/img_choose.c and .h"
+  echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h, ossys/restyle.c and .h, ossys/img_choose.c and .h"
+  echo "and ossys/media.c and .h (the video and audio elements, over FFmpeg's libraries)"
   echo "(content/handlers/html/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
   echo "content/handlers/html/); ossys/wd_text.c (text, compiled and linked in); ossys/intl.c,"
   echo "ossys/intl_zone.cc and ossys/intl.js (Intl, compiled by the recipe and linked in); and the application's"

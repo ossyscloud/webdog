@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html><head><title>Composite</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+div div { height: 10px; background: #808080; }
+#outer { width: 400px; }
+</style></head>
+<body>
+<div id="outer">
+<div id="add" style="width: 100px"></div>
+<div id="acc" style="width: 100px"></div>
+<div id="stack" style="width: 100px"></div>
+<div id="mixed" style="width: 50%"></div>
+<div id="mixed2" style="width: 100px"></div>
+<div id="key" style="width: 100px"></div>
+<div id="iter" style="width: 10px"></div>
+<div id="iterlen" style="width: 10px"></div>
+<div id="tadd" style="width: 10px; transform: translateX(10px)"></div>
+<div id="tacc" style="width: 10px; transform: rotate(30deg)"></div>
+<div id="tmix" style="width: 10px"></div>
+<div id="tturn" style="width: 10px"></div>
+<div id="opa" style="width: 10px; opacity: 0.25"></div>
+</div>
+<script>
+function $(id) { return document.getElementById(id); }
+function cs(id, p) { return getComputedStyle($(id))[p]; }
+function w(id) { return Math.round($(id).getBoundingClientRect().width); }
+// (each held still: paused at a time)
+function held(id, frames, opts, t) { var a = $(id).animate(frames, Object.assign({ duration: 1000, fill: "both" }, opts)); a.pause(); a.currentTime = t || 0; return a; }
+// (a matrix's six numbers, from getComputedStyle's transform)
+function mat(id) { var m = /matrix\(([^)]*)\)/.exec(cs(id, "transform")); return m ? m[1].split(",").map(Number) : [1, 0, 0, 1, 0, 0]; }
+function near(a, b, e) { return Math.abs(a - b) <= (e || 0.02); }
+window.addEventListener("load", function () {
+  // (composite add: onto the element's own width, 100px)
+  held("add", [{ width: "50px" }, { width: "50px" }], { composite: "add" });
+  held("acc", [{ width: "30px" }, { width: "30px" }], { composite: "accumulate" });
+  // (two effects: the first replaces, the second adds to what the first gave)
+  held("stack", [{ width: "200px" }, { width: "200px" }]);
+  held("stack", [{ width: "20px" }, { width: "20px" }], { composite: "add" });
+  // (a percentage and a length: their calc(), 50% of 400px plus 30px; and between 100px and 50% half way, calc(25% + 50px))
+  held("mixed", [{ width: "30px" }, { width: "30px" }], { composite: "add" });
+  held("mixed2", [{ width: "100px" }, { width: "50%" }], {}, 500);
+  // (a keyframe's own composite, the effect's replace)
+  held("key", [{ width: "10px", composite: "add" }, { width: "10px", composite: "add" }]);
+  // (iterationComposite accumulate: in the third iteration, half way, 50px + 2 x 100px over the margin's 0)
+  held("iter", [{ marginLeft: "0px" }, { marginLeft: "100px" }], { iterations: 3, iterationComposite: "accumulate" }, 2500);
+  held("iterlen", [{ width: "10px" }, { width: "20px" }], { iterations: 4, iterationComposite: "accumulate" }, 3000);
+  // (transforms: add puts the functions after the element's own; accumulate adds like functions)
+  held("tadd", [{ transform: "rotate(90deg)" }, { transform: "rotate(90deg)" }], { composite: "add" });
+  held("tacc", [{ transform: "rotate(60deg)" }, { transform: "rotate(60deg)" }], { composite: "accumulate" });
+  // (unlike lists, half way: taken apart, so the size stays 1 while it turns, where mixing the matrices would shrink it)
+  held("tmix", [{ transform: "rotate(0deg)" }, { transform: "scale(1) rotate(90deg)" }], {}, 500);
+  held("tturn", [{ transform: "translateX(0px)" }, { transform: "matrix(-1, 0, 0, -1, 0, 0)" }], {}, 500);
+  held("opa", [{ opacity: 0.5 }, { opacity: 0.5 }], { composite: "add" });
+  setTimeout(function () {
+    T("composite.add", function () { return w("add") === 150 || w("add"); });
+    T("composite.accumulate", function () { return w("acc") === 130 || w("acc"); });
+    T("composite.stack", function () { return w("stack") === 220 || w("stack"); });
+    T("composite.calc", function () { return w("mixed") === 230 || w("mixed") + " " + cs("mixed", "width"); });
+    T("composite.calc-between", function () { return w("mixed2") === 150 || w("mixed2") + " " + cs("mixed2", "width"); });
+    T("composite.keyframe", function () { return w("key") === 110 || w("key"); });
+    T("composite.iteration", function () { return Math.round(parseFloat(cs("iter", "marginLeft"))) === 250 || cs("iter", "marginLeft"); });
+    T("composite.iteration-start", function () { return w("iterlen") === 70 || w("iterlen"); });
+    T("composite.transform-add", function () { var m = mat("tadd"); return (near(m[0], 0) && near(m[1], 1) && near(m[4], 10) && near(m[5], 0)) || cs("tadd", "transform"); });
+    T("composite.transform-accumulate", function () { var m = mat("tacc"); return (near(m[0], 0) && near(m[1], 1)) || cs("tacc", "transform"); });
+    T("composite.decomposed", function () { var m = mat("tmix"); return (near(Math.hypot(m[0], m[1]), 1) && near(Math.atan2(m[1], m[0]) * 180 / Math.PI, 45, 0.5)) || cs("tmix", "transform"); });
+    T("composite.decomposed-turn", function () { var m = mat("tturn"); return (near(Math.hypot(m[0], m[1]), 1) && near(Math.abs(Math.atan2(m[1], m[0]) * 180 / Math.PI), 90, 0.5)) || cs("tturn", "transform"); });
+    T("composite.opacity", function () { return near(parseFloat(cs("opa", "opacity")), 0.75) || cs("opa", "opacity"); });
+    T("composite.api", function () {
+      var e = new KeyframeEffect($("add"), [{ width: "1px", composite: "add" }], { composite: "accumulate", iterationComposite: "accumulate" }), bad = "";
+      try { e.composite = "sideways"; } catch (x) { bad = x.name; }
+      return (e.composite === "accumulate" && e.iterationComposite === "accumulate" && bad === "TypeError" && e.getKeyframes()[0].composite === "add") || [e.composite, e.iterationComposite, bad].join();
+    });
+  }, 300);
+});
+</script>
+</body></html>

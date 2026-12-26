@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html><head><title>Media</title>
+<script src="check.js"></script>
+</head>
+<body style="margin: 0; background: #ffffff">
+<!-- (the clips are components/webdog/tests/media's: made by the image's ffmpeg, as README.md there says) -->
+<video id="v" src="/media/clip.mp4" width="128" height="96" style="position: absolute; left: 0; top: 0"></video>
+<video id="s" style="position: absolute; left: 0; top: 200px; width: 64px"><source src="/media/none.xyz" type="video/x-nothing"><source src="/media/missing.mkv"><source src="/media/clip.mkv" type="video/x-matroska"></video>
+<video id="late" preload="metadata" src="/media/late.mp4" style="position: absolute; left: 200px; top: 200px"></video>
+<video id="auto" autoplay muted loop controls poster="/img/00c000.png?w=64&amp;h=48" src="/media/late.mp4" style="position: absolute; left: 200px; top: 0; width: 160px"></video>
+<audio id="bar" controls src="/media/tone.ogg" style="position: absolute; left: 400px; top: 0"></audio>
+<video id="bad" src="/media/missing.mp4" style="position: absolute; left: 400px; top: 200px; width: 32px"></video>
+<script>
+var v = document.getElementById("v"), seen = [], times = [];
+["loadstart", "durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough", "play", "playing", "pause", "seeking", "seeked", "ended", "timeupdate", "volumechange"].forEach(function (t) {
+  v.addEventListener(t, function () { if (seen[seen.length - 1] !== t) seen.push(t); if (t === "timeupdate") times.push(v.currentTime); });
+});
+T("media.can-play-type", function () {
+  return v.canPlayType("video/mp4") === "maybe" && v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') === "probably" &&
+    v.canPlayType('video/webm; codecs="vp9, opus"') === "probably" && v.canPlayType('video/webm; codecs="av01.0.05M.08"') === "" &&
+    v.canPlayType("video/x-nothing") === "" && new Audio().canPlayType("audio/mpeg") === "maybe" || v.canPlayType("video/mp4") + " " + v.canPlayType('video/webm; codecs="av01.0.05M.08"');
+});
+T("media.initial-state", function () {
+  return v.paused === true && v.ended === false && v.readyState === 0 && isNaN(v.duration) && v.currentTime === 0 && v.volume === 1 && v.muted === false &&
+    v.error === null || (v.paused + " " + v.readyState + " " + v.duration);
+});
+v.addEventListener("loadedmetadata", function () {
+  R("media.metadata", Math.abs(v.duration - 3) < 0.15 && v.videoWidth === 64 && v.videoHeight === 48 && v.readyState >= 1,
+    v.duration + " " + v.videoWidth + "x" + v.videoHeight + " " + v.readyState);
+}, { once: true });
+v.addEventListener("canplaythrough", function () {
+  var p = v.play();
+  R("media.play-promise", p && typeof p.then === "function", String(p));
+  p.then(function () {
+    R("media.played", !v.paused && v.readyState === 4, v.paused + " " + v.readyState);
+    var t0 = v.currentTime;
+    setTimeout(function () {
+      var t1 = v.currentTime;
+      R("media.time-moves", t1 - t0 > 0.4 && t1 < 2.5, t0 + " -> " + t1);
+      v.pause();
+      // (paused near the start: the runner looks at the picture, then a seek far along gives another)
+      setTimeout(function () {
+        R("media.frame-a", v.paused && Math.abs(v.currentTime - t1) < 0.3, v.currentTime + "");
+        setTimeout(function () {
+          v.addEventListener("seeked", function () {
+            R("media.seeked", Math.abs(v.currentTime - 2) < 0.05 && !v.seeking, v.currentTime + " " + v.seeking);
+            setTimeout(function () {
+              R("media.frame-b", true);
+              setTimeout(function () {
+                v.addEventListener("ended", function () {
+                  R("media.ended", v.ended && v.paused && Math.abs(v.currentTime - v.duration) < 0.15, v.currentTime + " " + v.duration);
+                  R("media.events", /loadstart,durationchange,loadedmetadata,loadeddata,canplay,canplaythrough,play,playing,timeupdate/.test(seen.join()) &&
+                    /seeking,timeupdate,seeked/.test(seen.join()) && /pause,ended$/.test(seen.join()), seen.join());
+                  R("media.timeupdates", times.length >= 4, times.length + " " + times.join(" "));
+                }, { once: true });
+                v.play();
+              }, 1500);
+            }, 600);
+          }, { once: true });
+          v.currentTime = 2;
+        }, 1500);
+      }, 600);
+    }, 1200);
+  }, function (e) { R("media.played", false, "rejected " + e); });
+}, { once: true });
+T("media.volume-range", function () {
+  try { v.volume = 2; return "no error"; } catch (e) { return e.name === "IndexSizeError" || e.name; }
+});
+// (the source children: one of a type it cannot play, one that is not there (an error at it), then the Matroska clip)
+var s = document.getElementById("s"), srcErrors = 0;
+s.querySelectorAll("source")[1].addEventListener("error", function () { srcErrors++; });
+s.addEventListener("loadedmetadata", function () {
+  R("media.source-chosen", /clip\.mkv$/.test(s.currentSrc) && srcErrors === 1 && s.videoWidth === 64, s.currentSrc + " " + srcErrors + " " + s.videoWidth);
+});
+// (moov at the end of the file: found after the whole of it has come)
+var late = document.getElementById("late");
+late.addEventListener("loadedmetadata", function () { R("media.moov-at-end", Math.abs(late.duration - 2) < 0.15, String(late.duration)); });
+var bad = document.getElementById("bad");
+bad.addEventListener("error", function () { R("media.error", bad.error && bad.error.code === 4 && bad.networkState === 3, bad.error && bad.error.code + " " + bad.networkState); });
+// (autoplay, muted, loop, controls and a poster: playing with no play(), and still playing, from the start again, after its end)
+var auto = document.getElementById("auto"), autoLoops = 0, lastT = 0;
+auto.addEventListener("timeupdate", function () { if (auto.currentTime < lastT - 0.5) autoLoops++; lastT = auto.currentTime; });
+auto.addEventListener("playing", function () {
+  R("media.autoplay", auto.muted && !auto.paused, auto.muted + " " + auto.paused);
+  setTimeout(function () { R("media.loop", !auto.paused && !auto.ended && autoLoops >= 1, auto.paused + " " + auto.ended + " " + autoLoops); }, 3000);
+}, { once: true });
+var bar = document.getElementById("bar");
+bar.addEventListener("loadedmetadata", function () { var r = bar.getBoundingClientRect(); R("media.audio-controls-box", r.width === 300 && r.height === 40, r.width + "x" + r.height); });
+// (audio: made by script, no box; WAV, Ogg Vorbis, WebM Opus: R("media.audio-wav"), R("media.audio-ogg"), R("media.audio-webm"))
+[["tone.wav", "media.audio-wav"], ["tone.ogg", "media.audio-ogg"], ["tone.webm", "media.audio-webm"]].forEach(function (fn) {
+  var f = fn[0], name = fn[1], a = new Audio("/media/" + f);
+  a.addEventListener("loadedmetadata", function () { R(name, Math.abs(a.duration - 1) < 0.1, String(a.duration)); });
+  a.addEventListener("error", function () { R(name, false, "error " + (a.error && a.error.code)); });
+});
+// (with no Content-Length, an Ogg file's length is a guess from its bit rate: the duration is unbounded until its end is played)
+var a3 = new Audio("/media/tone.ogg?chunked");
+a3.muted = true;
+a3.addEventListener("loadedmetadata", function () {
+  var first = a3.duration;
+  a3.addEventListener("ended", function () { R("media.unknown-length", first === Infinity && Math.abs(a3.duration - 1) < 0.1, first + " then " + a3.duration); });
+  a3.play();
+});
+// (an audio element that plays to its end: its time moves with no sound device, or with one)
+var a2 = new Audio("/media/tone.wav");
+a2.muted = true;
+a2.addEventListener("ended", function () { R("media.audio-ended", a2.ended && a2.currentTime > 0.9, String(a2.currentTime)); });
+a2.play().then(function () { R("media.audio-play", !a2.paused, String(a2.paused)); }, function (e) { R("media.audio-play", false, String(e)); });
+</script>
+</body></html>

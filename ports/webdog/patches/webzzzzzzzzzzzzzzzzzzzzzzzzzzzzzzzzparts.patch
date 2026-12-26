@@ -1,0 +1,16 @@
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -1016,6 +1016,13 @@
+ 		*match = shadow_root_of(n) != NULL;
+ 		return CSS_OK;
+ 	}
++	/* (OSSys: a part's rule from outside its shadow tree names the tree's
++	 * host [ossys-part-host]: html/shadow.c.) */
++	if (shadow_trees_exist && lwc_string_length(qname->name) == 15 &&
++	    memcmp(lwc_string_data(qname->name), "ossys-part-host", 15) == 0) {
++		*match = n == shadow_current_host;
++		return CSS_OK;
++	}
+ 	/* (OSSys: libcss asks for :defined as the attribute ":defined", which
+ 	 * no attribute can be named.) */
+ 	if (lwc_string_length(qname->name) == 8 &&

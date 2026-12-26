@@ -334,6 +334,61 @@ static bool v_px(const struct vctx *x, css_fixed len, css_unit unit, double *px)
 	return true;
 }
 
+/* CSS px to the device's. */
+static double v_dpp(const struct vctx *x)
+{
+	double d = FIXTOFLT(css_unit_len2device_px(x->style, x->unit,
+			INTTOFIX(1), CSS_UNIT_PX));
+	return d > 0 ? d : 1;
+}
+
+/* A length as a percentage plus CSS px (a calc() of a percentage and a
+ * length, or either alone); false if it cannot be (a calc with min() or
+ * max(), or nothing to work it out by). */
+static bool v_lin(const struct vctx *x, const css_animated_value *v,
+		double *pct, double *px)
+{
+	if (v->unit == CSS_UNIT_PCT) {
+		*pct = FIXTOFLT(v->length);
+		*px = 0;
+		return true;
+	}
+	if (x == NULL || x->style == NULL)
+		return false;
+	if (v->unit == CSS_UNIT_CALC) {
+		css_fixed fp, fd;
+		if (!css_unit_calc_linear(x->style, x->unit, v->length, &fp, &fd))
+			return false;
+		*pct = FIXTOFLT(fp);
+		*px = FIXTOFLT(fd) / v_dpp(x);
+		return true;
+	}
+	*pct = 0;
+	*px = FIXTOFLT(css_unit_len2css_px(x->style, x->unit, v->length,
+			v->unit));
+	return true;
+}
+
+/* A percentage plus CSS px as a length: either alone, or their calc(). */
+static void v_unlin(double pct, double px, css_animated_value *out)
+{
+	css_fixed calc;
+	if (fabs(pct) < 1e-3) {
+		out->length = FLTTOFIX(px);
+		out->unit = CSS_UNIT_PX;
+	} else if (fabs(px) < 1e-3) {
+		out->length = FLTTOFIX(pct);
+		out->unit = CSS_UNIT_PCT;
+	} else if (css_unit_calc_from_linear(FLTTOFIX(pct), FLTTOFIX(px),
+			&calc)) {
+		out->length = calc;
+		out->unit = CSS_UNIT_CALC;
+	} else {
+		out->length = FLTTOFIX(px);
+		out->unit = CSS_UNIT_PX;
+	}
+}
+
 /* transform's text (see transform.c): functions in a list */
 struct tf {
 	char k;
@@ -439,6 +494,191 @@ static void m_mul(const double a[6], const double b[6], double r[6])
 	memcpy(r, t, sizeof t);
 }
 
+/* A list of functions as transform's text, interned; NULL if it cannot be. */
+static lwc_string *tf_write(const struct tf *f, int n)
+{
+	char text[1536];
+	size_t len = 0;
+	lwc_string *out = NULL;
+	text[0] = 0;
+#define OUT(...) (len += snprintf(text + len, len < sizeof text ? sizeof text - len : 0, __VA_ARGS__))
+	for (int i = 0; i < n && len < sizeof text - 120; i++) {
+		const struct tf *g = &f[i];
+		if (g->k == 't')
+			OUT("t%g:%d,%g:%d;", g->v[0], g->u[0], g->v[1], g->u[1]);
+		else if (g->k == 'r')
+			OUT("r%g;", g->v[0]);
+		else if (g->k == 'm')
+			OUT("m%g,%g,%g,%g,%g,%g;", g->v[0], g->v[1], g->v[2], g->v[3], g->v[4], g->v[5]);
+		else
+			OUT("%c%g,%g;", g->k, g->v[0], g->v[1]);
+	}
+#undef OUT
+	if (len == 0 || len >= sizeof text - 120)
+		return NULL;
+	if (lwc_intern_string(text, len, &out) != lwc_error_ok)
+		return NULL;
+	return out;
+}
+
+/* A 2D matrix taken apart, as CSS Transforms does to mix unlike lists: a
+ * translation, a rotation (radians), a skew (its tangent) and scales,
+ * M = T R K S with K = [1 k; 0 1]; a mirror is a negative y scale. */
+struct dec2 {
+	double tx, ty, th, k, sx, sy;
+};
+
+static void m_decompose(const double m[6], struct dec2 *d)
+{
+	double a = m[0], b = m[1], c = m[2], e = m[3], ux, uy, sk, vx, vy;
+	d->tx = m[4];
+	d->ty = m[5];
+	d->sx = hypot(a, b);
+	if (d->sx < 1e-12) {
+		d->sx = 0;
+		d->th = 0;
+		d->k = 0;
+		d->sy = e;
+		return;
+	}
+	d->th = atan2(b, a);
+	ux = a / d->sx;
+	uy = b / d->sx;
+	sk = ux * c + uy * e;
+	vx = c - sk * ux;
+	vy = e - sk * uy;
+	d->sy = hypot(vx, vy) * (a * e - b * c < 0 ? -1 : 1);
+	d->k = fabs(d->sy) > 1e-12 ? sk / d->sy : 0;
+}
+
+static void m_recompose(const struct dec2 *d, double m[6])
+{
+	double cs = cos(d->th), sn = sin(d->th);
+	m[0] = cs * d->sx;
+	m[1] = sn * d->sx;
+	m[2] = cs * d->k * d->sy - sn * d->sy;
+	m[3] = sn * d->k * d->sy + cs * d->sy;
+	m[4] = d->tx;
+	m[5] = d->ty;
+}
+
+/* A list's matrix (lengths in px against the box). */
+static void tf_list_matrix(const struct vctx *x, const struct tf *f, int n,
+		double m[6])
+{
+	double g[6];
+	m[0] = 1; m[1] = 0; m[2] = 0; m[3] = 1; m[4] = 0; m[5] = 0;
+	for (int i = 0; i < n; i++) {
+		tf_matrix(x, &f[i], g);
+		m_mul(m, g, m);
+	}
+}
+
+/* Whether two lists can be mixed function by function: the same functions,
+ * or one's the start of the other's (the shorter then padded with identity
+ * functions). */
+static bool tf_alike(struct tf *a, int *na, struct tf *b, int *nb)
+{
+	int n = *na < *nb ? *na : *nb;
+	for (int i = 0; i < n; i++)
+		if (a[i].k != b[i].k)
+			return false;
+	for (int i = *na; i < *nb; i++)
+		tf_identity(&b[i], &a[i]);
+	for (int i = *nb; i < *na; i++)
+		tf_identity(&a[i], &b[i]);
+	*na = *nb = *na > *nb ? *na : *nb;
+	return true;
+}
+
+/* A translation's axis k of a and b as one unit: theirs, or px. */
+static void tf_axis(const struct vctx *x, const struct tf *fa,
+		const struct tf *fb, int k, double *va, double *vb, int *unit)
+{
+	if (fa->u[k] == fb->u[k]) {
+		*va = fa->v[k];
+		*vb = fb->v[k];
+		*unit = fa->u[k];
+	} else {
+		double ma[6], mb[6];
+		tf_matrix(x, fa, ma);
+		tf_matrix(x, fb, mb);
+		*va = ma[4 + k];
+		*vb = mb[4 + k];
+		*unit = CSS_UNIT_PX;
+	}
+}
+
+/* b accumulated n times onto a (a may be none): function by function for
+ * alike lists, else by their matrices taken apart. */
+static lwc_string *tf_acc(const struct vctx *x, lwc_string *ta,
+		lwc_string *tb, double n)
+{
+	struct tf a[TF_MAX], b[TF_MAX];
+	int na = tf_parse(ta, a), nb = tf_parse(tb, b);
+	if (nb == 0)
+		return ta != NULL ? lwc_string_ref(ta) : NULL;
+	if (na == 0) {
+		for (int i = 0; i < nb; i++)
+			tf_identity(&b[i], &a[i]);
+		na = nb;
+	}
+	if (tf_alike(a, &na, b, &nb)) {
+		for (int i = 0; i < na; i++) {
+			struct tf *fa = &a[i], *fb = &b[i];
+			if (fa->k == 't') {
+				for (int k = 0; k < 2; k++) {
+					double va, vb;
+					int u;
+					tf_axis(x, fa, fb, k, &va, &vb, &u);
+					fa->v[k] = va + n * vb;
+					fa->u[k] = u;
+				}
+			} else if (fa->k == 's') {
+				fa->v[0] += n * (fb->v[0] - 1);
+				fa->v[1] += n * (fb->v[1] - 1);
+			} else if (fa->k == 'm') {
+				struct dec2 da, db;
+				m_decompose(fa->v, &da);
+				m_decompose(fb->v, &db);
+				da.tx += n * db.tx; da.ty += n * db.ty;
+				da.th += n * db.th; da.k += n * db.k;
+				da.sx += n * (db.sx - 1); da.sy += n * (db.sy - 1);
+				m_recompose(&da, fa->v);
+			} else {
+				fa->v[0] += n * fb->v[0];
+				fa->v[1] += n * fb->v[1];
+			}
+		}
+		return tf_write(a, na);
+	} else {
+		struct tf m;
+		struct dec2 da, db;
+		double ma[6], mb[6];
+		tf_list_matrix(x, a, na, ma);
+		tf_list_matrix(x, b, nb, mb);
+		m_decompose(ma, &da);
+		m_decompose(mb, &db);
+		da.tx += n * db.tx; da.ty += n * db.ty;
+		da.th += n * db.th; da.k += n * db.k;
+		da.sx += n * (db.sx - 1); da.sy += n * (db.sy - 1);
+		memset(&m, 0, sizeof m);
+		m.k = 'm';
+		m_recompose(&da, m.v);
+		return tf_write(&m, 1);
+	}
+}
+
+/* b's functions after a's (composite: add). */
+static lwc_string *tf_concat(lwc_string *ta, lwc_string *tb)
+{
+	struct tf f[TF_MAX * 2];
+	int na = tf_parse(ta, f), nb = tf_parse(tb, f + na);
+	if (na + nb > TF_MAX)
+		return tf_acc(NULL, ta, tb, 1) /* (too long: never, in practice) */;
+	return tf_write(f, na + nb);
+}
+
 static lwc_string *tf_interp(const struct vctx *x, lwc_string *ta,
 		lwc_string *tb, double t)
 {
@@ -457,12 +697,9 @@ static lwc_string *tf_interp(const struct vctx *x, lwc_string *ta,
 	if (nb == 0)
 		for (int i = 0; i < na; i++)
 			tf_identity(&a[i], &b[i]);
-	n = na > nb ? na : nb;
-	if (na != 0 && nb != 0 && na != nb)
+	if (na != 0 && nb != 0 && !tf_alike(a, &na, b, &nb))
 		same = false;
-	for (int i = 0; same && i < n; i++)
-		if (a[i].k != b[i].k)
-			same = false;
+	n = na > nb ? na : nb;
 	text[0] = 0;
 #define OUT(...) (len += snprintf(text + len, len < sizeof text ? sizeof text - len : 0, __VA_ARGS__))
 	if (same) {
@@ -500,19 +737,25 @@ static lwc_string *tf_interp(const struct vctx *x, lwc_string *ta,
 			}
 		}
 	} else {
-		/* (not alike: the matrices they come to, mixed) */
-		double ma[6] = { 1, 0, 0, 1, 0, 0 }, mb[6] = { 1, 0, 0, 1, 0, 0 };
-		double m[6], f[6];
-		for (int i = 0; i < na; i++) {
-			tf_matrix(x, &a[i], f);
-			m_mul(ma, f, ma);
-		}
-		for (int i = 0; i < nb; i++) {
-			tf_matrix(x, &b[i], f);
-			m_mul(mb, f, mb);
-		}
-		for (int k = 0; k < 6; k++)
-			m[k] = ma[k] + (mb[k] - ma[k]) * t;
+		/* (not alike: the matrices they come to, taken apart and their
+		 * parts mixed, a rotation the shorter way round) */
+		double ma[6], mb[6], m[6];
+		struct dec2 da, db, d;
+		tf_list_matrix(x, a, na, ma);
+		tf_list_matrix(x, b, nb, mb);
+		m_decompose(ma, &da);
+		m_decompose(mb, &db);
+		if (db.th - da.th > M_PI)
+			da.th += 2 * M_PI;
+		else if (da.th - db.th > M_PI)
+			db.th += 2 * M_PI;
+		d.tx = da.tx + (db.tx - da.tx) * t;
+		d.ty = da.ty + (db.ty - da.ty) * t;
+		d.th = da.th + (db.th - da.th) * t;
+		d.k = da.k + (db.k - da.k) * t;
+		d.sx = da.sx + (db.sx - da.sx) * t;
+		d.sy = da.sy + (db.sy - da.sy) * t;
+		m_recompose(&d, m);
 		OUT("m%g,%g,%g,%g,%g,%g;", m[0], m[1], m[2], m[3], m[4], m[5]);
 	}
 #undef OUT
@@ -565,15 +808,19 @@ static void v_interp(const struct vctx *x, int p, const css_animated_value *a,
 	case VK_LENGTH:
 		if (a->type != b->type)
 			return;
-		if (a->unit == b->unit) {
+		if (a->unit == b->unit && a->unit != CSS_UNIT_CALC) {
 			out->length = a->length + (css_fixed) lround((b->length - a->length) * t);
 			out->unit = a->unit;
 		} else {
-			double pa, pb;
+			double pa, pb, qa, qb;
 			if (v_px(x, a->length, a->unit, &pa) &&
 					v_px(x, b->length, b->unit, &pb)) {
 				out->length = FLTTOFIX(pa + (pb - pa) * t);
 				out->unit = CSS_UNIT_PX;
+			} else if (t > 0 && t < 1 && v_lin(x, a, &pa, &qa) &&
+					v_lin(x, b, &pb, &qb)) {
+				/* (a percentage and a length: their calc()) */
+				v_unlin(pa + (pb - pa) * t, qa + (qb - qa) * t, out);
 			}
 		}
 		return;
@@ -595,6 +842,66 @@ static void v_interp(const struct vctx *x, int p, const css_animated_value *a,
 	}
 }
 
+/* The underlying value a with b added to it (op 1, composite: add) or
+ * accumulated onto it (op 2) n times, into out (its text referenced). Where
+ * they cannot be combined (unlike keywords, visibility), b. */
+static void v_combine(const struct vctx *x, int p, const css_animated_value *a,
+		const css_animated_value *b, int op, double n, css_animated_value *out)
+{
+	*out = *b;
+	out->text = NULL;
+	switch (aprops[p].kind) {
+	case VK_COLOUR:
+		if (a->type == b->type) {
+			uint32_t c = 0;
+			for (int k = 0; k < 4; k++) {
+				int sh = 24 - 8 * k;
+				double v = ((a->color >> sh) & 0xff) +
+					n * ((b->color >> sh) & 0xff);
+				if (v < 0) v = 0;
+				if (v > 255) v = 255;
+				c |= (uint32_t) lround(v) << sh;
+			}
+			out->color = c;
+		}
+		return;
+	case VK_NUMBER: {
+		double v = FIXTOFLT(a->length) + n * FIXTOFLT(b->length);
+		if (v < 0) v = 0;
+		if (v > 1) v = 1;
+		out->length = FLTTOFIX(v);
+		return;
+	}
+	case VK_LENGTH: {
+		double pa, qa, pb, qb;
+		if (a->type != b->type)
+			return;
+		if (a->unit == b->unit && a->unit != CSS_UNIT_CALC)
+			out->length = a->length + (css_fixed) lround(n * b->length);
+		else if (v_lin(x, a, &pa, &qa) && v_lin(x, b, &pb, &qb))
+			v_unlin(pa + n * pb, qa + n * qb, out);
+		return;
+	}
+	case VK_VISIBILITY:
+		return;
+	case VK_TRANSFORM:
+		if (b->text == NULL || (op == 1 && a->text == NULL)) {
+			/* (none added: the other) */
+			*out = b->text == NULL ? *a : *b;
+			v_ref(out);
+			return;
+		}
+		out->type = CSS_TRANSFORM_SET;
+		out->text = op == 1 && n == 1 ? tf_concat(a->text, b->text) :
+				tf_acc(x, a->text, b->text, n);
+		if (out->text == NULL) {
+			*out = *b;
+			v_ref(out);
+		}
+		return;
+	}
+}
+
 /* Whether a transition between the two values makes sense. */
 static bool v_interpolable(const struct vctx *x, int p,
 		const css_animated_value *a, const css_animated_value *b)
@@ -606,7 +913,8 @@ static bool v_interpolable(const struct vctx *x, int p,
 	case VK_LENGTH:
 		return a->type == b->type && (a->unit == b->unit ||
 			(v_px(x, a->length, a->unit, &pa) &&
-			 v_px(x, b->length, b->unit, &pb)));
+			 v_px(x, b->length, b->unit, &pb)) ||
+			(v_lin(x, a, &pa, &pb) && v_lin(x, b, &pa, &pb)));
 	case VK_VISIBILITY:
 		return (a->type == CSS_VISIBILITY_VISIBLE) !=
 			(b->type == CSS_VISIBILITY_VISIBLE);
@@ -622,6 +930,7 @@ struct kpoint {
 	css_animated_value v;
 	bool has_e;
 	struct easing e;
+	int8_t comp;	/* 0 replace, 1 add, 2 accumulate; -1 the effect's */
 };
 
 struct track {
@@ -665,6 +974,10 @@ struct anim_an {
 	/* (a script's: its playback rate, and how far through it was at
 	 * start, from which it moves at that rate; its iterationStart) */
 	double rate, base, istart;
+	/* (a script's: its composite, 0 replace, 1 add, 2 accumulate; and
+	 * whether its iterationComposite is accumulate) */
+	int comp;
+	bool iter_acc;
 };
 
 /* An element with something running (or held by a fill). */
@@ -937,7 +1250,7 @@ static css_select_results *keyframe_style(html_content *c, dom_node *node,
 }
 
 static void track_put(struct anim_an *an, int p, double off,
-		const css_animated_value *v, const struct easing *e)
+		const css_animated_value *v, const struct easing *e, int comp)
 {
 	struct track *t = NULL;
 	struct kpoint *pt;
@@ -964,6 +1277,7 @@ static void track_put(struct anim_an *an, int p, double off,
 			t->pt[i].has_e = e != NULL;
 			if (e != NULL)
 				t->pt[i].e = *e;
+			t->pt[i].comp = comp;
 			return;
 		}
 	}
@@ -983,6 +1297,7 @@ static void track_put(struct anim_an *an, int p, double off,
 		pt[at].has_e = e != NULL;
 		if (e != NULL)
 			pt[at].e = *e;
+		pt[at].comp = comp;
 		t->n++;
 	}
 }
@@ -1003,6 +1318,7 @@ static bool keyframes_read(html_content *c, dom_node *node, struct anim_an *an)
 		int noff = 0;
 		pmask mask = 0;
 		bool timed = false;
+		int comp = -1;
 		css_select_results *r;
 		if (brace == NULL)
 			break;
@@ -1063,9 +1379,19 @@ static bool keyframes_read(html_content *c, dom_node *node, struct anim_an *an)
 				while (n1 > n0 && (n1[-1] == ' ' || n1[-1] == '\t'))
 					n1--;
 				if (n1 - n0 == 25 && strncasecmp(n0,
-						"animation-timing-function", 25) == 0)
+						"animation-timing-function", 25) == 0) {
 					timed = true;
-				else
+				} else if (n1 - n0 == 21 && strncasecmp(n0,
+						"animation-composition", 21) == 0) {
+					/* (a keyframe's composite, read here:
+					 * libcss has no such property) */
+					const char *v0 = colon + 1;
+					while (v0 < semi && (*v0 == ' ' || *v0 == '\t'))
+						v0++;
+					comp = strncasecmp(v0, "add", 3) == 0 ? 1 :
+						strncasecmp(v0, "accumulate", 10) == 0 ? 2 :
+						strncasecmp(v0, "replace", 7) == 0 ? 0 : -1;
+				} else
 					mask |= mask_of(n0, n1 - n0);
 			}
 			d = semi < close ? semi + 1 : close;
@@ -1087,7 +1413,7 @@ static bool keyframes_read(html_content *c, dom_node *node, struct anim_an *an)
 					continue;
 				for (int k = 0; k < noff; k++)
 					if (offs[k] >= 0 && offs[k] <= 1)
-						track_put(an, p, offs[k], &v, ep);
+						track_put(an, p, offs[k], &v, ep, comp);
 				v_unref(&v);
 			}
 			css_select_results_destroy(r);
@@ -1097,54 +1423,101 @@ static bool keyframes_read(html_content *c, dom_node *node, struct anim_an *an)
 	return true;
 }
 
-/* A track's value at progress p; false if there is none. */
+/* A keyframe's value as it is mixed: the final keyframe's accumulated onto it
+ * for each iteration past the first (iterationComposite: accumulate), then
+ * composited with the underlying value by its composite (or the effect's);
+ * a neutral keyframe (one the effect lacks at 0 or 1) is the underlying
+ * value. Into out, referenced. */
+static void key_value(const struct vctx *x, const struct anim_an *an, int p,
+		const struct kpoint *kp, bool neutral, const css_animated_value *under,
+		const css_animated_value *final, double iter, css_animated_value *out)
+{
+	int comp = neutral ? 0 : kp->comp >= 0 ? kp->comp : an->comp;
+	*out = kp->v;
+	v_ref(out);
+	if (an->iter_acc && iter > 0) {
+		css_animated_value v;
+		v_combine(x, p, out, final, 2, iter, &v);
+		v_unref(out);
+		*out = v;
+	}
+	if (comp != 0) {
+		css_animated_value v;
+		v_combine(x, p, under, out, comp, 1, &v);
+		v_unref(out);
+		*out = v;
+	}
+}
+
+/* A track's value at progress p, in its iteration iter, over the underlying
+ * value (the element's own, or the effects' below this one); false if there
+ * is none. */
 static bool track_value(const struct vctx *x, const struct anim_an *an,
-		const struct track *t, const css_computed_style *base, double p,
-		css_animated_value *out)
+		const struct track *t, const css_animated_value *under, double p,
+		double iter, css_animated_value *out)
 {
 	struct kpoint pts[2 + 64];
-	int n = 0;
-	css_animated_value under;
-	bool have_under = false;
+	bool neutral[2 + 64];
+	int n = 0, k0, k1;
+	double local = 0;
+	css_animated_value ends[2];
 
 	if (t->n == 0 || t->n > 64)
 		return false;
-	if (t->pt[0].off > 0 || t->pt[t->n - 1].off < 1) {
-		if (!v_get(base, t->p, &under))
-			return false;
-		have_under = true;
-	}
 	if (t->pt[0].off > 0) {
 		pts[n].off = 0;
-		pts[n].v = under;
+		pts[n].v = *under;
 		pts[n].has_e = false;
+		pts[n].comp = 0;
+		neutral[n] = true;
 		n++;
 	}
 	memcpy(pts + n, t->pt, t->n * sizeof *pts);
+	for (int i = 0; i < t->n; i++)
+		neutral[n + i] = false;
 	n += t->n;
 	if (t->pt[t->n - 1].off < 1) {
 		pts[n].off = 1;
-		pts[n].v = under;
+		pts[n].v = *under;
 		pts[n].has_e = false;
+		pts[n].comp = 0;
+		neutral[n] = true;
 		n++;
 	}
 	if (p <= pts[0].off) {
-		*out = pts[0].v;
-		v_ref(out);
+		k0 = k1 = 0;
 	} else if (p >= pts[n - 1].off) {
-		*out = pts[n - 1].v;
-		v_ref(out);
+		k0 = k1 = n - 1;
 	} else {
-		int k = 0;
-		double local;
-		while (k < n - 2 && pts[k + 1].off <= p)
-			k++;
-		local = (p - pts[k].off) / (pts[k + 1].off - pts[k].off);
-		local = easing_at(pts[k].has_e ? &pts[k].e : &an->e, local);
-		v_interp(x, t->p, &pts[k].v, &pts[k + 1].v, local, out);
+		k0 = 0;
+		while (k0 < n - 2 && pts[k0 + 1].off <= p)
+			k0++;
+		k1 = k0 + 1;
+		local = (p - pts[k0].off) / (pts[k1].off - pts[k0].off);
+		local = easing_at(pts[k0].has_e ? &pts[k0].e : &an->e, local);
 	}
-	if (have_under)
-		v_unref(&under);
+	if (an->comp == 0 && !an->iter_acc && pts[k0].comp <= 0 &&
+			pts[k1].comp <= 0) {
+		/* (every effect replaces: the keyframes as they are) */
+		if (k0 == k1) {
+			*out = pts[k0].v;
+			v_ref(out);
+		} else {
+			v_interp(x, t->p, &pts[k0].v, &pts[k1].v, local, out);
+		}
+		return true;
+	}
+	key_value(x, an, t->p, &pts[k0], neutral[k0], under, &pts[n - 1].v,
+			iter, &ends[0]);
+	if (k0 == k1) {
+		*out = ends[0];
+		return true;
+	}
+	key_value(x, an, t->p, &pts[k1], neutral[k1], under, &pts[n - 1].v,
+			iter, &ends[1]);
+	v_interp(x, t->p, &ends[0], &ends[1], local, out);
+	v_unref(&ends[0]);
+	v_unref(&ends[1]);
 	return true;
 }
 
@@ -1306,7 +1679,8 @@ static double an_wakes(const struct anim_an *an, double now)
 /* An animation's progress through its keyframes at a time; false if it
  * has no effect then. Its events are noted. */
 static bool an_progress(html_content *c, struct anim_node *e,
-		struct anim_an *an, double now, double *p, bool *active)
+		struct anim_an *an, double now, double *p, double *iteration,
+		bool *active)
 {
 	double elapsed = an_elapsed(an, now);
 	double local = elapsed - an->delay;
@@ -1376,6 +1750,7 @@ static bool an_progress(html_content *c, struct anim_node *e,
 		(an->direction == 2 && fmod(iter, 2) == 1) ||
 		(an->direction == 3 && fmod(iter, 2) == 0);
 	*p = reverse ? 1 - frac : frac;
+	*iteration = iter > 0 ? iter : 0;
 	return true;
 }
 
@@ -1406,19 +1781,32 @@ static bool node_apply(html_content *c, struct anim_node *e, double now,
 
 	/* animations, then transitions (which win) */
 	for (struct anim_an *an = e->an; an != NULL; an = an->next) {
-		double p;
+		double p, iter;
 		bool on;
 		if (an->ntracks == 0)
 			continue;
-		if (!an_progress(c, e, an, now, &p, &on)) {
+		if (!an_progress(c, e, an, now, &p, &iter, &on)) {
 			active |= on;
 			continue;
 		}
 		active |= on;
 		for (int i = 0; i < an->ntracks; i++) {
 			int pr = an->tracks[i].p;
-			css_animated_value v;
-			if (!track_value(&x, an, &an->tracks[i], base, p, &v))
+			css_animated_value v, own;
+			bool ok;
+			/* (the value underneath: the effects' before this one,
+			 * or the element's own) */
+			if (mask & BIT(pr)) {
+				ok = track_value(&x, an, &an->tracks[i], &vals[pr], p,
+						iter, &v);
+			} else {
+				if (!v_get(base, pr, &own))
+					continue;
+				ok = track_value(&x, an, &an->tracks[i], &own, p,
+						iter, &v);
+				v_unref(&own);
+			}
+			if (!ok)
 				continue;
 			if (mask & BIT(pr))
 				v_unref(&vals[pr]);
@@ -2171,12 +2559,12 @@ void html_anim_script_cancel(html_content *c, dom_node *node, int id)
 bool html_anim_script_play(html_content *c, dom_node *node, int id,
 		const char *keyframes, const char *easing, double duration,
 		double delay, double iterations, int direction, int fill,
-		double current, double rate, double istart)
+		double current, double rate, double istart, int composite)
 {
 	struct html_anim *a = c->anim;
 	struct box *b = box_for_node(node);
 	struct anim_node *e;
-	struct anim_an *an, **end;
+	struct anim_an *an, **end = NULL;
 	char name[24];
 	double now = now_ms();
 	if (b == NULL || base_of(b) == NULL || id <= 0 || keyframes == NULL)
@@ -2191,12 +2579,14 @@ bool html_anim_script_play(html_content *c, dom_node *node, int id,
 	if (e == NULL && (e = node_add(a, node)) == NULL)
 		return false;
 	e->seen = true;
-	/* (one of that number already: replaced) */
+	/* (one of that number already: replaced, where it was, so that the
+	 * order effects are composited in is kept) */
 	for (struct anim_an **ap = &e->an; *ap != NULL; ap = &(*ap)->next) {
 		if ((*ap)->script == id) {
 			struct anim_an *was = *ap;
 			*ap = was->next;
 			an_free(was);
+			end = ap;
 			break;
 		}
 	}
@@ -2221,6 +2611,8 @@ bool html_anim_script_play(html_content *c, dom_node *node, int id,
 	an->base = current;
 	an->rate = isfinite(rate) ? rate : 1;
 	an->istart = isfinite(istart) && istart > 0 ? istart : 0;
+	an->comp = (composite & 3) <= 2 ? composite & 3 : 0;
+	an->iter_acc = (composite & 4) != 0;
 	/* (linear unless it says otherwise; read as
 	 * animation-timing-function is) */
 	easing_parse("l;", &an->e);
@@ -2239,8 +2631,10 @@ bool html_anim_script_play(html_content *c, dom_node *node, int id,
 		}
 	}
 	keyframes_read(c, node, an);
-	for (end = &e->an; *end != NULL; end = &(*end)->next)
-		;
+	if (end == NULL)
+		for (end = &e->an; *end != NULL; end = &(*end)->next)
+			;
+	an->next = *end;
 	*end = an;
 	script_now(c);
 	return true;

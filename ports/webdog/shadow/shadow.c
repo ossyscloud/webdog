@@ -37,9 +37,11 @@
 #include "html/html.h"
 #include "html/private.h"
 #include "html/shadow.h"
+#include "netsurf/content.h"
 
 bool shadow_trees_exist = false;
 unsigned shadow_build = 1;
+dom_node *shadow_current_host = NULL;
 
 static dom_string *key_root, *key_host, *key_defined, *key_adopted, *attr_slot, *attr_name, *attr_type, *attr_is;
 
@@ -499,6 +501,233 @@ static void style_text(dom_node *root, struct buf *b)
 	if (b->s == NULL) put(b, "", 0);
 }
 
+/* ---- ::part() and exportparts --------------------------------------------------------- */
+
+/* The rules of a style text that style parts (a selector with ::part()), made rules of a shadow tree's own: each
+ * selector "A::part(x y)S" becomes "A[ossys-part-host] [part~="x"][part~="y"]S", the host being the element
+ * css/select.c answers for (the host of the tree being styled, shadow_current_host), and the others of its list
+ * left out; @media and the like kept round them. With exports (the inner host's exportparts, "inner:outer"
+ * pairs, NUL-separated), the rules are those of the scope outside the inner host's own: "B::part(y)" becomes
+ * "B[ossys-host] [ossys-part-host] [part~="x"]" for each part x the inner host exports as y. */
+static void part_rules(struct buf *out, const char *t, size_t len, const char *exports, size_t elen);
+
+/* One selector of a list, rewritten as above; false if it has no ::part() (or one that is not exported). */
+static bool part_selector(struct buf *out, const char *p, size_t n, const char *exports, size_t elen)
+{
+	size_t at = n;
+	for (size_t k = 0; k + 7 <= n; k++)
+		if (strncasecmp(p + k, "::part(", 7) == 0) { at = k; break; }
+	if (at == n) return false;
+	size_t a = at + 7, e = a;
+	while (e < n && p[e] != ')') e++;
+	if (e >= n) return false;
+	/* (the names asked for, each one mapped back through the exports) */
+	struct buf names = { 0 };
+	bool ok = true;
+	for (size_t i = a; i < e && ok;) {
+		while (i < e && (p[i] == ' ' || p[i] == '\t' || p[i] == '\n')) i++;
+		size_t j = i;
+		while (j < e && !(p[j] == ' ' || p[j] == '\t' || p[j] == '\n')) j++;
+		if (j == i) break;
+		if (exports == NULL) {
+			put(&names, "[part~=\"", 8); put(&names, p + i, j - i); put(&names, "\"]", 2);
+		} else {
+			bool found = false;
+			for (size_t q = 0; q < elen; q += strlen(exports + q) + 1) {
+				const char *pair = exports + q, *colon = strchr(pair, ':');
+				if (colon != NULL && strlen(colon + 1) == j - i && strncmp(colon + 1, p + i, j - i) == 0) {
+					put(&names, "[part~=\"", 8); put(&names, pair, colon - pair); put(&names, "\"]", 2);
+					found = true;
+					break;
+				}
+			}
+			ok = found;
+		}
+		i = j;
+	}
+	if (ok && names.n > 0) {
+		size_t pre = at;
+		while (pre > 0 && (p[pre - 1] == ' ' || p[pre - 1] == '\t' || p[pre - 1] == '\n')) pre--;
+		put(out, p, pre);
+		put(out, exports != NULL ? "[ossys-host] [ossys-part-host] " : "[ossys-part-host] ", exports != NULL ? 31 : 18);
+		put(out, names.s, names.n);
+		put(out, p + e + 1, n - (e + 1));
+	}
+	free(names.s);
+	return ok && names.n > 0;
+}
+
+static void part_rules(struct buf *out, const char *t, size_t len, const char *exports, size_t elen)
+{
+	size_t i = 0;
+	while (i < len) {
+		size_t start = i, j = prelude_end(t, i, len);
+		if (j >= len) break;
+		while (start < j && (t[start] == ' ' || t[start] == '\n' || t[start] == '\t' || t[start] == '\r')) start++;
+		if (t[j] == ';') { i = j + 1; continue; }
+		size_t end = block_end(t, j, len);
+		const char *pre = t + start;
+		size_t pn = j - start;
+		if (pn > 0 && pre[0] == '@') {
+			bool group = (pn >= 6 && strncasecmp(pre, "@media", 6) == 0) || (pn >= 9 && strncasecmp(pre, "@supports", 9) == 0) ||
+				     (pn >= 6 && strncasecmp(pre, "@layer", 6) == 0) || (pn >= 10 && strncasecmp(pre, "@container", 10) == 0);
+			if (group) {
+				struct buf inner = { 0 };
+				part_rules(&inner, t + j + 1, (end > j + 1 ? end - 1 : j + 1) - (j + 1), exports, elen);
+				if (inner.n > 0) { put(out, pre, pn); put(out, "{", 1); put(out, inner.s, inner.n); put(out, "}\n", 2); }
+				free(inner.s);
+			}
+		} else {
+			bool has = false;
+			for (size_t k = 0; k + 7 <= pn && !has; k++) has = strncasecmp(pre + k, "::part(", 7) == 0;
+			if (has) {
+				/* (each selector of the list: those with ::part(), rewritten, joined by commas) */
+				size_t before = out->n, s0 = 0;
+				int paren = 0;
+				bool any = false;
+				for (size_t k = 0; k <= pn; k++) {
+					if (k < pn && (pre[k] == '(' || pre[k] == '[')) paren++;
+					else if (k < pn && (pre[k] == ')' || pre[k] == ']') && paren > 0) paren--;
+					else if (k == pn || (pre[k] == ',' && paren == 0)) {
+						size_t mark = out->n;
+						if (any) put(out, ",", 1);
+						if (part_selector(out, pre + s0, k - s0, exports, elen)) any = true;
+						else if (out->s != NULL) { out->n = mark; out->s[mark] = 0; }
+						s0 = k + 1;
+					}
+				}
+				if (any) { put(out, t + j, end - j); put(out, "\n", 1); }
+				else if (out->s != NULL) { out->n = before; out->s[before] = 0; }
+			}
+		}
+		i = end;
+	}
+}
+
+/* The document's own style text: its style elements' (not those in shadow trees) and linked sheets', in order. */
+static void document_text(struct html_content *c, struct buf *text)
+{
+	for (unsigned i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+		struct html_stylesheet *sh = &c->stylesheets[i];
+		if (sh->unused || sh->detached) continue;
+		if (sh->node != NULL && element_named(sh->node, "style", 5)) {
+			dom_string *s = NULL;
+			if (!shadow_in_tree(sh->node) && dom_node_get_text_content(sh->node, &s) == DOM_NO_ERR && s != NULL) {
+				put(text, dom_string_data(s), dom_string_byte_length(s));
+				put(text, "\n", 1);
+				dom_string_unref(s);
+			}
+		} else if (sh->sheet != NULL) {
+			size_t size = 0;
+			const uint8_t *d = content_get_source_data(sh->sheet, &size);
+			if (d != NULL && size > 0) { put(text, (const char *)d, size); put(text, "\n", 1); }
+		}
+	}
+}
+
+static bool says_part(const struct buf *b)
+{
+	for (size_t k = 0; k + 7 <= b->n; k++)
+		if (b->s[k] == ':' && strncasecmp(b->s + k, "::part(", 7) == 0) return true;
+	return false;
+}
+
+/* The document's ::part() rules rewritten (without exports): once for each build of the box tree. */
+static struct {
+	struct html_content *c;
+	unsigned build;
+	bool any;
+	struct buf parts;
+} doc_parts;
+
+/* The ::part() rules of the scope a host is in (the document, or the shadow tree it is in), rewritten for its
+ * tree's parts, or with exports for the parts of a tree inside it that its host exports. */
+static void scope_parts(struct html_content *c, dom_node *host, struct buf *out, const char *exports, size_t elen)
+{
+	dom_node *t = top_of(host);
+	struct buf text = { 0 };
+	if (shadow_host_of(t) == NULL) {
+		if (doc_parts.c != c || doc_parts.build != shadow_build) {
+			free(doc_parts.parts.s);
+			memset(&doc_parts.parts, 0, sizeof doc_parts.parts);
+			document_text(c, &text);
+			doc_parts.any = says_part(&text);
+			if (doc_parts.any) part_rules(&doc_parts.parts, text.s, text.n, NULL, 0);
+			free(text.s);
+			text.s = NULL;
+			text.n = 0;
+			doc_parts.c = c;
+			doc_parts.build = shadow_build;
+		}
+		if (exports == NULL) {
+			if (doc_parts.parts.n > 0) put(out, doc_parts.parts.s, doc_parts.parts.n);
+		} else if (doc_parts.any) {
+			document_text(c, &text);
+			part_rules(out, text.s, text.n, exports, elen);
+		}
+	} else {
+		style_text(t, &text);
+		if (says_part(&text)) part_rules(out, text.s, text.n, exports, elen);
+	}
+	free(text.s);
+	dom_node_unref(t);
+}
+
+/* A host's exportparts as "inner:outer" pairs, each ended by a NUL (their length; 0 if it has none). */
+static size_t exports_of(dom_node *host, char **pairs)
+{
+	dom_string *v = NULL, *name = NULL;
+	*pairs = NULL;
+	if (dom_string_create_interned((const uint8_t *)"exportparts", 11, &name) != DOM_NO_ERR) return 0;
+	dom_element_get_attribute(host, name, &v);
+	dom_string_unref(name);
+	if (v == NULL) return 0;
+	struct buf b = { 0 };
+	const char *s = dom_string_data(v);
+	size_t n = dom_string_byte_length(v);
+	for (size_t i = 0; i < n;) {
+		size_t j = i, colon;
+		while (j < n && s[j] != ',') j++;
+		/* (one "inner" or "inner: outer", trimmed) */
+		colon = j;
+		for (size_t k = i; k < j; k++) if (s[k] == ':') { colon = k; break; }
+		size_t ia = i, ie = colon;
+		while (ia < ie && (s[ia] == ' ' || s[ia] == '\t')) ia++;
+		while (ie > ia && (s[ie - 1] == ' ' || s[ie - 1] == '\t')) ie--;
+		size_t oa = colon < j ? colon + 1 : ia, oe = colon < j ? j : ie;
+		while (oa < oe && (s[oa] == ' ' || s[oa] == '\t')) oa++;
+		while (oe > oa && (s[oe - 1] == ' ' || s[oe - 1] == '\t')) oe--;
+		if (ie > ia && oe > oa) {
+			put(&b, s + ia, ie - ia);
+			put(&b, ":", 1);
+			put(&b, s + oa, oe - oa);
+			if (b.s != NULL) b.n++; /* (the NUL put leaves) */
+		}
+		i = j + 1;
+	}
+	dom_string_unref(v);
+	*pairs = b.s;
+	return b.s != NULL ? b.n : 0;
+}
+
+/* The rules a shadow tree's parts take from outside it: those of its host's scope, and, its host being in a
+ * shadow tree itself and exporting parts, those of the scope outside that one (one level). */
+static void outer_parts(struct html_content *c, dom_node *root, struct buf *out)
+{
+	dom_node *host = shadow_host_of(root);
+	if (host == NULL) return;
+	scope_parts(c, host, out, NULL, 0);
+	dom_node *t = top_of(host);
+	dom_node *outer = shadow_host_of(t);
+	dom_node_unref(t);
+	if (outer != NULL) {
+		char *pairs = NULL;
+		size_t n = exports_of(host, &pairs);
+		if (n > 0) scope_parts(c, outer, out, pairs, n);
+		free(pairs);
+	}
+}
+
 /* Selection contexts made, kept by the text they were made from (many shadow trees have the same). */
 struct made {
 	struct html_content *c;
@@ -646,10 +875,12 @@ static struct root_style *style_of_root(struct html_content *c, dom_node *root)
 	if (rs->build != shadow_build) {
 		struct buf b = { 0 };
 		style_text(root, &b);
-		rs->shadow = made_for(c, b.s != NULL ? b.s : "", b.n, false);
 		bool has_host = false;
 		for (size_t k = 0; k + 5 <= b.n && !has_host; k++) has_host = strncasecmp(b.s + k, ":host", 5) == 0;
 		rs->host = has_host ? made_for(c, b.s, b.n, true) : NULL;
+		/* (its parts styled from outside: those rules after its own) */
+		outer_parts(c, root, &b);
+		rs->shadow = made_for(c, b.s != NULL ? b.s : "", b.n, false);
 		free(b.s);
 		rs->build = shadow_build;
 	}
@@ -660,6 +891,7 @@ css_select_ctx *shadow_select_ctx(struct html_content *c, dom_node *n)
 {
 	if (!shadow_trees_exist || c->select_ctx == NULL) return NULL;
 	dom_node *r = shadow_root_of(n);
+	shadow_current_host = NULL;
 	if (r != NULL) {
 		struct root_style *rs = style_of_root(c, r);
 		if (rs != NULL && rs->host != NULL) return rs->host->ctx;
@@ -670,6 +902,8 @@ css_select_ctx *shadow_select_ctx(struct html_content *c, dom_node *n)
 		return NULL;
 	}
 	struct root_style *rs = style_of_root(c, t);
+	/* (for [ossys-part-host], a part's rule's: this tree's host) */
+	shadow_current_host = shadow_host_of(t);
 	dom_node_unref(t);
 	return rs != NULL && rs->shadow != NULL ? rs->shadow->ctx : NULL;
 }

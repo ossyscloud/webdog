@@ -1,0 +1,29 @@
+--- a/src/parse/properties/grid.c
++++ b/src/parse/properties/grid.c
+@@ -441,14 +441,23 @@
+ 	if (flags_for(c, vector, ctx, result, &op, 1, &error))
+ 		return error;
+ 	o.n = 0; o.p[0] = 0; o.full = false;
+-	if (is_ident(peek(vector, ctx), "none") ||
+-			is_ident(peek(vector, ctx), "subgrid")) {
+-		/* (subgrid: not there; its tracks are none of its own) */
++	if (is_ident(peek(vector, ctx), "none")) {
+ 		parserutils_vector_iterate(vector, ctx);
+ 		if (!at_end(vector, ctx))
+ 			goto invalid;
+ 		return append_text(c, result, op, NULL);
+ 	}
++	if (is_ident(peek(vector, ctx), "subgrid")) {
++		/* (OSSys) subgrid: the text "s" (the line names a subgrid may
++		 * list after it are read past, not kept) */
++		parserutils_vector_iterate(vector, ctx);
++		while (!at_end(vector, ctx))
++			parserutils_vector_iterate(vector, ctx);
++		o.p[0] = 's';
++		o.p[1] = 0;
++		o.n = 1;
++		return append_text(c, result, op, &o);
++	}
+ 	if (!track_list_at(c, vector, ctx, &o, true, false, false) ||
+ 			!at_end(vector, ctx))
+ 		goto invalid;

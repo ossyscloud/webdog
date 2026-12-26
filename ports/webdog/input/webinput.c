@@ -46,6 +46,7 @@
 #include "html/box_inspect.h"
 #include "html/form_internal.h"
 #include "desktop/textarea.h"
+#include "html/media.h"
 #include "html/webinput.h"
 #include "html/webstate.h"
 #include "javascript/duktape/ossys_scripts.h"
@@ -419,8 +420,8 @@ bool html_input_click(struct html_content *html, browser_mouse_state mouse, int 
 	bool ok = true;
 	dom_node_ref(at);
 	if (html->jsthread == NULL) {
-		/* (What a click does to details, popovers: html/webstate.c) */
-		if (mouse & BROWSER_MOUSE_CLICK_1) html_state_clicked(html, at);
+		/* (What a click does to details, popovers: html/webstate.c; to media's controls: html/media.c) */
+		if ((mouse & BROWSER_MOUSE_CLICK_1) && !media_clicked(html, at, x, y)) html_state_clicked(html, at);
 		dom_node_unref(at);
 		return true;
 	}
@@ -447,7 +448,9 @@ bool html_input_click(struct html_content *html, browser_mouse_state mouse, int 
 		d.detail = 1;
 		fire(at, &d, true, true);
 	}
-	if (ok && (mouse & BROWSER_MOUSE_CLICK_1)) html_state_clicked(html, at);
+	/* (media's controls take the click whatever its listeners did, as a browser's own controls do) */
+	if ((mouse & BROWSER_MOUSE_CLICK_1) && media_clicked(html, at, x, y)) ok = false;
+	else if (ok && (mouse & BROWSER_MOUSE_CLICK_1)) html_state_clicked(html, at);
 	dom_node_unref(at);
 	return ok;
 }

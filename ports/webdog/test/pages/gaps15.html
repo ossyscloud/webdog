@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html><head><title>Gaps from 1.4</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+</style></head>
+<body>
+<!-- (a POST to /method?html, which answers what it was sent, as a page)
+(the third batch's leftovers, checked again apart from input.html and state.html: a time input in the page's
+markup whose value a script sets, then sent by a form whose target names an iframe; a POST to one) -->
+<form id="f" action="frame.html" target="fr"><input id="tm" name="tm" type="time" value="09:00"><input id="dt" name="dt" type="date" value="2026-01-02"></form>
+<form id="p" action="/method?html" method="post" target="fr2"><input type="hidden" name="a" value="1"><input id="tm2" name="t" type="time"></form>
+<iframe name="fr" id="fr" style="width: 100px; height: 40px"></iframe>
+<iframe name="fr2" id="fr2" style="width: 100px; height: 40px"></iframe>
+<script>
+function $(id) { return document.getElementById(id); }
+var tm = $("tm"), dt = $("dt");
+T("gaps.time-value-own", function () {
+  tm.value = "10:15"; dt.value = "2026-03-04";
+  var r = [tm.value, tm.getAttribute("value"), tm.defaultValue, /value="09:00"/.test(tm.outerHTML), dt.getAttribute("value"), dt.value].join();
+  return r === "10:15,09:00,09:00,true,2026-01-02,2026-03-04" || r;
+});
+T("gaps.value-sanitised", function () {
+  var mk = function (t, a) { var i = document.createElement("input"); i.type = t; for (var k in a || {}) i.setAttribute(k, a[k]); return i; };
+  var n = mk("number"), c = mk("color"), r = mk("range", { min: "0", max: "10" }), l = mk("datetime-local"), d = mk("date"), x = mk("text");
+  n.value = "abc"; c.value = "#ABCDEF"; l.value = "2026-01-02 10:00:00"; d.value = "2026-02-30"; x.value = "a\nb";
+  var got = [n.value, c.value, mk("color").value, r.value, (r.value = "12", r.value), l.value, d.value, x.value].join();
+  return got === ",#abcdef,#000000,5,10,2026-01-02T10:00,,ab" || got;
+});
+T("gaps.time-sanitised", function () {
+  var i = document.createElement("input"); i.type = "time";
+  i.value = "25:00"; var a = i.value; i.value = "7:00"; var b = i.value; i.value = "07:05"; var c = i.value;
+  return (a === "" && b === "" && c === "07:05" && i.getAttribute("value") === null) || [a, b, c, i.getAttribute("value")].join();
+});
+$("fr").addEventListener("load", function () {
+  var s = $("fr").contentWindow.location.search;
+  if (!/frame\.html/.test($("fr").contentWindow.location.href)) return; /* (its about:blank) */
+  R("gaps.form-target-iframe", s === "?tm=10%3A15&dt=2026-03-04" && location.search === "", s + " " + location.search);
+  // (reset: the value is the attribute's again)
+  $("f").reset();
+  R("gaps.time-reset", tm.value === "09:00" && dt.value === "2026-01-02", tm.value + " " + dt.value);
+});
+$("fr2").addEventListener("load", function () {
+  if (!/method/.test($("fr2").contentWindow.location.href)) return;
+  var t = $("fr2").contentDocument.body ? $("fr2").contentDocument.body.textContent : "";
+  R("gaps.post-target-iframe", t === "POST application/x-www-form-urlencoded a=1&t=23%3A59", t);
+});
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    $("f").submit();
+    $("tm2").value = "23:59";
+    setTimeout(function () { $("p").requestSubmit(); }, 1500);
+  }, 100);
+});
+</script>
+</body></html>

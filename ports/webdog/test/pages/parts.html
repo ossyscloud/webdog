@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html><head><title>Parts</title><script src="check.js"></script>
+<style>
+body { margin: 0; background: #ffffff; }
+x-card::part(label) { background-color: rgb(1, 2, 3); }
+x-card::part(label strong) { color: rgb(0, 128, 0); }
+#c2::part(label), x-none::part(label) { background-color: rgb(9, 9, 9); }
+x-card::part(deep) { background-color: rgb(4, 5, 6); }
+x-card::part(hidden), x-card::part(ilabel) { background-color: rgb(7, 7, 7); }
+@media screen { x-card::part(boxed) { border-left: 3px solid rgb(200, 0, 0); } }
+span[part] { background-color: rgb(250, 250, 0); }
+</style></head>
+<body>
+<x-card id="c1"></x-card>
+<x-card id="c2"></x-card>
+<script>
+function $(id) { return document.getElementById(id); }
+customElements.define("x-inner", class extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = '<i part="ilabel">I</i><u part="hidden">U</u>'; }
+});
+customElements.define("x-card", class extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" }).innerHTML = '<style>span { background-color: rgb(100, 100, 100); } x-inner::part(ilabel) { color: rgb(0, 0, 200); }</style>' +
+      '<span part="label">A</span><b part="label strong">B</b><em class="plain">C</em><div part="boxed">D</div><x-inner exportparts="ilabel: deep"></x-inner>';
+  }
+});
+// (the document's ::part() rules reach the parts of the hosts they name, after the tree's own; a part with two names
+// needs both; one not named, or named only inside, is not reached; exportparts carries an inner part out under its
+// new name, and only that; the tree's own ::part() rule for its inner host reaches the inner part; a span[part] rule of
+// the document's does not reach into the tree)
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    var r1 = $("c1").shadowRoot, r2 = $("c2").shadowRoot, inner = r1.querySelector("x-inner").shadowRoot;
+    var bg = function (e) { return getComputedStyle(e).backgroundColor; }, fg = function (e) { return getComputedStyle(e).color; };
+    T("parts.styled", function () { return bg(r1.querySelector("span")) === "rgb(1, 2, 3)" || bg(r1.querySelector("span")); });
+    T("parts.two-names", function () { var b = r1.querySelector("b"); return (fg(b) === "rgb(0, 128, 0)" && fg(r1.querySelector("span")) !== "rgb(0, 128, 0)") || fg(b); });
+    T("parts.by-host", function () { return bg(r2.querySelector("span")) === "rgb(9, 9, 9)" || bg(r2.querySelector("span")); });
+    T("parts.not-a-part", function () { return bg(r1.querySelector("em")) !== "rgb(1, 2, 3)" || bg(r1.querySelector("em")); });
+    T("parts.in-media", function () { var d = r1.querySelector("div"); return getComputedStyle(d).borderLeftWidth === "3px" || getComputedStyle(d).borderLeftWidth; });
+    T("parts.exported", function () { var i = inner.querySelector("i"); return bg(i) === "rgb(4, 5, 6)" || bg(i); });
+    T("parts.not-exported", function () { var u = inner.querySelector("u"); return bg(u) !== "rgb(7, 7, 7)" || bg(u); });
+    T("parts.inner-own", function () { var i = inner.querySelector("i"); return fg(i) === "rgb(0, 0, 200)" || fg(i); });
+    T("parts.encapsulated", function () { return bg(r1.querySelector("span")) !== "rgb(250, 250, 0)"; });
+  }, 300);
+});
+</script>
+</body></html>

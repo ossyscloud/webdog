@@ -45,6 +45,8 @@ struct html_content;
 extern bool shadow_trees_exist;
 /* Counts the box trees built (box construction moves it on; what is worked out for one is kept for it). */
 extern unsigned shadow_build;
+/* The host of the shadow tree whose node shadow_select_ctx was last asked about, or NULL. */
+extern dom_node *shadow_current_host;
 
 /* Joins a host and its shadow root. */
 void shadow_attach(dom_node *host, dom_node *root);
@@ -74,7 +76,10 @@ bool shadow_in_document(dom_node *n);
 bool shadow_in_tree(dom_node *n);
 
 /* The selection context for a node, or NULL for the document's: a node in a shadow tree, or a host
- * whose shadow tree has :host rules. */
+ * whose shadow tree has :host rules. A shadow tree's has, after its own rules, the rules from outside
+ * it that style its parts (::part(), and exportparts one level up), as css/select.c can match them:
+ * "A::part(x)" is "A[ossys-part-host] [part~="x"]", [ossys-part-host] being the host of the tree
+ * whose node the context was last asked for (shadow_current_host). */
 css_select_ctx *shadow_select_ctx(struct html_content *c, dom_node *n);
 /* Forgets what was kept for a document (it is being destroyed). */
 void shadow_forget(struct html_content *c);

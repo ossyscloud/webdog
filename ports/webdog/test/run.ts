@@ -300,7 +300,8 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
     req.on("end", () => {
       const body = Buffer.concat(parts).toString(), m = req.method ?? "";
       if (url.pathname === "/method") {
-        res.writeHead(200, { "content-type": "text/plain", "x-method": m });
+        // (?html: as a page, for a frame, gaps15.html)
+        res.writeHead(200, { "content-type": url.searchParams.has("html") ? "text/html" : "text/plain", "x-method": m });
         res.end(`${m} ${req.headers["content-type"] ?? "-"} ${body}`);
       } else if (url.pathname === "/cors/count") {
         res.writeHead(200, { "content-type": "text/plain", "access-control-allow-origin": "*" });
@@ -341,6 +342,15 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
       res.writeHead(200, { "content-type": "font/" + url.pathname.split(".").pop() }); res.end(f);
     }, Number(url.searchParams.get("delay") ?? 0));
     return;
+  }
+  // (/media/<file>: the clips of components/webdog/tests/media, for media.html; a missing one is 404)
+  if (url.pathname.startsWith("/media/")) {
+    const file = new URL(`../../../tests/media/${url.pathname.slice(7).replace(/[^a-z0-9.-]/gi, "")}`, import.meta.url);
+    const types: Record<string, string> = { mp4: "video/mp4", mkv: "video/x-matroska", wav: "audio/wav", ogg: "audio/ogg", webm: "audio/webm" };
+    if (!existsSync(file)) { res.writeHead(404, { "content-type": "text/plain" }); res.end("not found"); return; }
+    // (?chunked: no Content-Length, so a length guessed is no more than that)
+    const body = readFileSync(file), type = types[url.pathname.split(".").pop()!] ?? "application/octet-stream";
+    res.writeHead(200, url.searchParams.has("chunked") ? { "content-type": type } : { "content-type": type, "content-length": String(body.length) }); res.end(body); return;
   }
   if (url.pathname === "/data.json") { res.writeHead(200, { "content-type": "application/json" }); res.end('{"hello":"world","n":3}'); return; }
   // (/beacon?key=: keeps what a POST brought, "<type> <body>"; /beacon-seen?key= says it, or "-")
@@ -424,11 +434,19 @@ function resultsIn(out: string): Results {
 
 const results: Results = {};
 const framesSeen: { a?: Map<number, number>; b?: Map<number, number> } = {};
+// (media.html: the colour at the middle of its video, 128 by 96 at the page's top left, at two moments)
+const mediaSeen: { a?: number[]; b?: number[] } = {};
+function videoColour(id: number): number[] {
+  const sf = surface(id);
+  if (!sf) return [];
+  const i = (48 * sf.width + 64) * 4;
+  return [sf.pixels[i]!, sf.pixels[i + 1]!, sf.pixels[i + 2]!];
+}
 const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
 // (state.html: what stateInput saw of its inline SVG, hovered and after)
 let stateSvg = { hovered: -1, before: -1, left: -1, leftHovered: -1 };
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["forms.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []]] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["forms.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []], ["media.html", []] /* (media) */, ["composite.html", []] /* (composite) */, ["gaps15.html", []], ["parts.html", []], ["subgrid.html", []]] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -451,6 +469,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "transforms.html" ? ["transform.drawn-moved", "transform.drawn-scaled", "transform.drawn-rotated", "transform.drawn-rotated-shape", "transform.drawn-nested"]
     : page === "layers.html" ? ["layers.backdrop-drawn", "layers.modal-drawn"] // (layers)
     : page === "paint.html" ? ["paint.round", "paint.corner", "paint.shadow", "paint.inset", "paint.blur", "paint.grayscale", "paint.clip-circle", "paint.mask-gradient", "paint.clip-polygon", "paint.object-position", "paint.group-opacity", "paint.z-index", "paint.flex-clip", "paint.child-rounded"] // (paint)
+    : page === "media.html" ? ["media.frame-changed"] // (media)
     : page === "anim.html" ? ["anim.opacity-drawn", "anim.opacity-zero-hidden", "anim.moved-drawn"]
     : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped", "objects.image-set-drawn"]
     : page === "elements.html" ? ["ce.drawn", "ce.defined-css", "ce.not-defined-css", "shadow.shown", "shadow.host-styled", "shadow.style-own", "shadow.changed-shown", "shadow.fallback-shown", "shadow.unassigned-hidden", "shadow.adopted-shown", "dom.template-hidden"] : [];
@@ -475,6 +494,11 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
         if (!framesSeen.b && "frames.srcdoc-rewritten" in got) { await sleep(700); framesSeen.b = colours(id); }
       }
       if (page === "webfonts.html" && early < 0 && "webfonts.block-early" in got) early = colours(id).get(0xd02020) ?? 0;
+      // (media.html: the video's picture paused near its start, and after a seek two seconds on)
+      if (page === "media.html") {
+        if (!mediaSeen.a && "media.frame-a" in got) mediaSeen.a = videoColour(id);
+        if (!mediaSeen.b && "media.frame-b" in got) mediaSeen.b = videoColour(id);
+      }
       if (want.every((w) => w in got)) break;
       await sleep(200);
     }
@@ -512,6 +536,12 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       results["frames.srcdoc-changed-drawn"] = { ok: at(0x40c040) > 3000 && at(0x8040c0) === 0, info: `${at(0x40c040)} new, ${at(0x8040c0)} old pixels` };
       results["frames.written-drawn"] = { ok: has(framesSeen.a, 0x40c0c0) > 3000 && at(0x40c0c0) > 3000, info: `${has(framesSeen.a, 0x40c0c0)} pixels` };
       results["frames.dom-drawn"] = { ok: has(framesSeen.a, 0xc0c040) > 3000 && at(0xc0c040) > 3000, info: `${has(framesSeen.a, 0xc0c040)} pixels` };
+    } else if (page === "media.html") {
+      // (the clip's hue turns 120 degrees a second: red at the start, about blue two seconds on)
+      const [a, b] = [mediaSeen.a ?? [], mediaSeen.b ?? []];
+      const sat = (c: number[]) => c.length === 3 && Math.max(...c) - Math.min(...c) > 100;
+      const diff = a.length && b.length ? Math.abs(a[0]! - b[0]!) + Math.abs(a[1]! - b[1]!) + Math.abs(a[2]! - b[2]!) : 0;
+      results["media.frame-changed"] = { ok: sat(a) && sat(b) && diff > 150, info: `${a.join(",")} then ${b.join(",")}` };
     } else if (page === "frameset.html") {
       await sleep(1000);
       const seen = colours(id);

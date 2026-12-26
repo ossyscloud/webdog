@@ -1,0 +1,22 @@
+# Clips for WebDog's media tests
+
+Tiny clips made for the tests (`ports/webdog/test/pages/media.html`, served by `ports/webdog/test/run.ts` at `/media/`, and
+`tests/webdog.spec.ts`), by the image's own `/usr/bin/ffmpeg` (the `ossys-lgpl` component's FFmpeg 9.1) from its generated sources:
+nothing in them was fetched or recorded. They are made so, in the dev container, from the checkout:
+
+```sh
+M=$PWD/components/webdog/tests/media
+f() { node packages/cli/src/main.ts run --mount "$M:/m" /usr/bin/ffmpeg -hide_banner -loglevel error -y "$@"; }
+# 64 by 48, 3 s at 10 frames a second, its hue turning 120 degrees a second (red, green, blue), and a 440 Hz tone
+f -f lavfi -i "color=c=red:s=64x48:r=10:d=3,hue=h=t*120" -f lavfi -i "sine=f=440:r=22050:d=3" \
+  -c:v mpeg4 -q:v 5 -c:a aac -b:a 24k -ac 1 -movflags +faststart /m/clip.mp4
+# 2 s, no sound, its index (moov) at the end of the file
+f -f lavfi -i "color=c=blue:s=64x48:r=10:d=2,hue=h=t*120" -c:v mpeg4 -q:v 5 /m/late.mp4
+f -f lavfi -i "color=c=green:s=64x48:r=10:d=2" -c:v mpeg4 -q:v 5 /m/clip.mkv
+# 1 s of a 440 Hz tone: WAV, Ogg Vorbis, WebM Opus
+f -f lavfi -i "sine=f=440:r=22050:d=1" -c:a pcm_s16le /m/tone.wav
+f -f lavfi -i "sine=f=440:r=22050:d=1" -c:a libvorbis -q:a 0 /m/tone.ogg
+f -f lavfi -i "sine=f=440:r=48000:d=1" -c:a opus -strict -2 -b:a 24k /m/tone.webm
+```
+
+They are WebDog's tests' own, under the component's licence (GPL-2.0-only), as its other test files are.

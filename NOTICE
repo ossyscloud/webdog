@@ -36,14 +36,21 @@ Files under a program's licence, by recipe
 ports/webdog
     NetSurf's, GPL-2.0-only (with NetSurf's permission to link OpenSSL):
     the patches to NetSurf itself (patches/ but for those below), and the
-    files compiled into WebDog: css/, input/, intl/, quickjs/, shadow/, as
-    their headers say. MIT, as the libraries they change: the patches to
+    files compiled into WebDog: css/, input/, intl/, media/, quickjs/,
+    shadow/, as their headers say. MIT, as the libraries they change: the patches to
     NetSurf's libraries (patches/libcss-*, libdom-*, libsvgtiny-*) and
     nsfb-sdl2.c (part of libnsfb); each library's licence, with its
     copyright lines as the NetSurf 3.11 release gives them, is in
     LICENSES/MIT-libcss.txt, MIT-libdom.txt, MIT-libsvgtiny.txt and
     MIT-libnsfb.txt. Edits made in place by build.sh are
-    NetSurf's licence. resources/, libs.sh, the wait-path list and the tests
+    NetSurf's licence. WebDog links in FFmpeg 9.1's libraries (libavformat,
+    libavcodec, libswscale, libswresample, libavutil), unmodified and
+    configured without their GPL, version 3 and non-free parts, so under the
+    LGPL-2.1-or-later; the LGPL-2.1's section 3 allows a copy of such a
+    library to be used under the GPL-2.0, which is how WebDog, linked with
+    them statically, uses them: the whole is under the GPL-2.0-only. Their
+    source is FFmpeg's release, which build.sh fetches by URL and SHA-256;
+    their licence is installed in WebDog's doc/libraries. resources/, libs.sh, the wait-path list and the tests
     are OSSys's own, under GPL-2.0-only.
 ports/elinks/patches/gnutls.patch, quickjs-ng-interrupt.patch
     ELinks, GPL-2.0-only; and ELinks's edits made in place by build.sh.
@@ -57,4 +64,4 @@ another's). The base's licences recipe reads this list into
 it stops that recipe.
 
     elinks            GPL-2.0-only; GnuTLS and libtasn1 LGPL-2.1-or-later; Nettle and GMP LGPL-3.0-or-later OR GPL-2.0-or-later
-    webdog            GPL-2.0-only with NetSurf's OpenSSL exception; NetSurf's libraries, QuickJS-ng, Expat, HarfBuzz, LunaSVG and Brotli MIT; libcurl curl; libjpeg IJG; libpng libpng-2.0; FreeType FTL; libwebp BSD-3-Clause; zlib Zlib; DejaVu fonts Bitstream-Vera; bison, flex and gperf used only while building
+    webdog            GPL-2.0-only with NetSurf's OpenSSL exception; NetSurf's libraries, QuickJS-ng, Expat, HarfBuzz, LunaSVG and Brotli MIT; FFmpeg's libraries LGPL-2.1-or-later (used under the GPL-2.0, as its section 3 allows); libcurl curl; libjpeg IJG; libpng libpng-2.0; FreeType FTL; libwebp BSD-3-Clause; zlib Zlib; DejaVu fonts Bitstream-Vera; bison, flex and gperf used only while building

@@ -38,8 +38,9 @@
  * flexible tracks against a definite or an indefinite size, stretching auto
  * tracks); gaps; justify-content and align-content; justify-self,
  * align-self and their -items, auto margins; the container's own intrinsic
- * widths. Not done: subgrid, masonry, baseline alignment (as start),
- * writing modes.
+ * widths; subgrid, one level deep (see "subgrids" below). Not done:
+ * nested subgrids, a subgrid's own line names, masonry, baseline alignment
+ * (as start), writing modes.
  */
 
 #include <assert.h>
@@ -111,6 +112,7 @@ struct axis {
 	int n_auto;
 	int gap;
 	int avail;	/* definite size, or AUTO */
+	bool subgrid;	/* grid-template-*: subgrid */
 };
 
 struct item {
@@ -121,6 +123,13 @@ struct item {
 	int min_c[2], max_c[2];		/* contributions, outer */
 	int order;
 	int index;
+	/* (a subgrid's item, standing in its parent's grid for track sizing
+	 * only: sub is the subgrid's item's index; counts, in each axis,
+	 * whether the subgrid is one in it, so that the item's size counts) */
+	bool virt, counts[2];
+	int sub;
+	/* (a subgrid: which axes) */
+	bool subgrid[2];
 };
 
 struct grid {
@@ -134,7 +143,74 @@ struct grid {
 	/* areas */
 	const char *areas;
 	int area_rows, area_cols;
+	int pushed;	/* subgrids' entries this grid made */
 };
+
+/* ---- subgrids ------------------------------------------------------------------
+ *
+ * A grid item whose grid-template-columns or -rows is subgrid has in that axis
+ * the tracks of its parent that it spans. The parent places it, then places
+ * the subgrid's items in it and stands them in its own grid at those tracks,
+ * so that their sizes count in its track sizing (a subgrid's margin, border
+ * and padding added to those at its edges); the subgrid itself counts
+ * nothing in that axis. When its columns are sized the parent gives them to
+ * the subgrid, which lays itself out with them (its first and last made
+ * smaller by its own edges); then its items' heights count in the parent's
+ * rows, and when those are sized it is laid out again with them. One level:
+ * a subgrid in a subgrid has its own tracks. Line names of a subgrid's own
+ * are not kept, and the parent's gaps are used (as uniform). */
+
+struct sub_entry {
+	struct box *box;
+	int n[2];		/* tracks spanned */
+	bool set[2];		/* sizes known */
+	int gap[2];
+	int *size[2];
+};
+#define MOST_SUBS 64
+static struct sub_entry subs[MOST_SUBS];
+static int n_subs;
+
+static struct sub_entry *sub_find(const struct box *b)
+{
+	for (int i = n_subs - 1; i >= 0; i--)
+		if (subs[i].box == b)
+			return &subs[i];
+	return NULL;
+}
+
+static void subs_pop(int count)
+{
+	while (count-- > 0 && n_subs > 0) {
+		n_subs--;
+		free(subs[n_subs].size[0]);
+		free(subs[n_subs].size[1]);
+		memset(&subs[n_subs], 0, sizeof subs[n_subs]);
+	}
+}
+
+/* A box's margin, border and padding at its start (end false) or end of an
+ * axis (an auto margin as 0). */
+static int edge_of(const struct box *b, int k, bool end)
+{
+	int side = k == 0 ? (end ? RIGHT : LEFT) : (end ? BOTTOM : TOP);
+	int m = b->margin[side] == AUTO ? 0 : b->margin[side];
+	return m + b->border[side].width + b->padding[side];
+}
+
+/* Whether a box is a grid whose template is subgrid in an axis. */
+static bool is_subgrid(const struct box *b, int k)
+{
+	lwc_string *text = NULL;
+	if (b->style == NULL || !lh__box_is_grid((struct box *) b))
+		return false;
+	if (k == 0)
+		css_computed_grid_template_columns(b->style, &text);
+	else
+		css_computed_grid_template_rows(b->style, &text);
+	return text != NULL && lwc_string_length(text) == 1 &&
+		lwc_string_data(text)[0] == 's';
+}
 
 /* ---- reading libcss's text ------------------------------------------------ */
 
@@ -306,6 +382,10 @@ static bool read_template(struct grid *g, struct axis *a, lwc_string *text)
 		return true;
 	s = lwc_string_data(text);
 	e = s + lwc_string_length(text);
+	if (e - s == 1 && *s == 's') {
+		a->subgrid = true;
+		return true;
+	}
 	while (s < e) {
 		struct sizing_fn min, max;
 		if (*s == ' ') {
@@ -1292,6 +1372,123 @@ static int gap_of(struct grid *g, int k, int of)
 	return px;
 }
 
+static bool grid_start(struct grid *g, struct box *box, html_content *content,
+		int width, int height);
+static void grid_end(struct grid *g);
+
+/* The items of this grid's subgrids stood in it (one level). */
+static bool stand_subgrids(struct grid *g)
+{
+	int n = g->n_items;
+	for (int i = 0; i < n; i++) {
+		struct item *it = &g->items[i];
+		struct sub_entry *se;
+		struct grid sg;
+		it->subgrid[0] = is_subgrid(it->box, 0);
+		it->subgrid[1] = is_subgrid(it->box, 1);
+		if (!it->subgrid[0] && !it->subgrid[1])
+			continue;
+		if (n_subs >= MOST_SUBS) {
+			it->subgrid[0] = it->subgrid[1] = false;
+			continue;
+		}
+		se = &subs[n_subs++];
+		memset(se, 0, sizeof *se);
+		g->pushed++;
+		se->box = it->box;
+		for (int k = 0; k < 2; k++) {
+			se->n[k] = it->subgrid[k] ? it->span[k] : 0;
+			se->gap[k] = g->ax[k].gap;
+		}
+		/* (where its items go in it: placed as it would place them) */
+		if (grid_start(&sg, it->box, g->content, AUTO, AUTO)) {
+			struct item *more = sg.n_items > 0 ? realloc(g->items,
+					(g->n_items + sg.n_items) * sizeof *more) : g->items;
+			if (more == NULL) {
+				grid_end(&sg);
+				return false;
+			}
+			g->items = more;
+			it = &g->items[i];
+			for (int j = 0; j < sg.n_items; j++) {
+				struct item *v = &g->items[g->n_items], *c = &sg.items[j];
+				if (c->virt)
+					continue;
+				memset(v, 0, sizeof *v);
+				v->box = c->box;
+				v->virt = true;
+				v->sub = i;
+				v->index = g->n_items;
+				for (int k = 0; k < 2; k++) {
+					v->definite[k] = true;
+					v->counts[k] = it->subgrid[k];
+					if (it->subgrid[k]) {
+						v->start[k] = it->start[k] + c->start[k];
+						v->span[k] = c->span[k];
+						if (v->start[k] + v->span[k] > it->start[k] + it->span[k])
+							v->span[k] = max(it->start[k] + it->span[k] - v->start[k], 1);
+					} else {
+						v->start[k] = it->start[k];
+						v->span[k] = it->span[k];
+					}
+				}
+				g->n_items++;
+			}
+		}
+		grid_end(&sg);
+	}
+	return true;
+}
+
+/* A subgrid's item's size in an axis, with the subgrid's edges it is at. */
+static int virt_size(const struct grid *g, const struct item *v, int k, int size)
+{
+	const struct item *s = &g->items[v->sub];
+	if (v->start[k] == s->start[k])
+		size += edge_of(s->box, k, false);
+	if (v->start[k] + v->span[k] == s->start[k] + s->span[k])
+		size += edge_of(s->box, k, true);
+	return size;
+}
+
+/* The column contributions: each item's intrinsic widths; a subgrid's in its
+ * subgridded axis none, its items' instead. */
+static void column_contributions(struct grid *g)
+{
+	for (int i = 0; i < g->n_items; i++) {
+		struct item *it = &g->items[i];
+		if (it->virt) {
+			it->min_c[0] = it->counts[0] ? virt_size(g, it, 0, it->box->min_width) : 0;
+			it->max_c[0] = it->counts[0] ? virt_size(g, it, 0, it->box->max_width) : 0;
+		} else if (it->subgrid[0]) {
+			it->min_c[0] = it->max_c[0] = 0;
+		} else {
+			it->min_c[0] = it->box->min_width;
+			it->max_c[0] = it->box->max_width;
+		}
+	}
+}
+
+/* A subgrid's tracks in an axis, from this grid's, given to it. */
+static void give_tracks(struct grid *g, int k)
+{
+	for (int i = 0; i < g->n_items; i++) {
+		struct item *it = &g->items[i];
+		struct sub_entry *se;
+		if (it->virt || !it->subgrid[k] || (se = sub_find(it->box)) == NULL)
+			continue;
+		free(se->size[k]);
+		se->size[k] = calloc(it->span[k], sizeof *se->size[k]);
+		if (se->size[k] == NULL)
+			continue;
+		se->n[k] = it->span[k];
+		for (int j = 0; j < it->span[k]; j++)
+			se->size[k][j] = g->ax[k].t[it->start[k] + j].base;
+		se->gap[k] = g->ax[k].gap;
+		se->set[k] = true;
+	}
+}
+
 /* Reads the container's templates and gathers its items. */
 static bool grid_start(struct grid *g, struct box *box, html_content *content,
 		int width, int height)
@@ -1333,6 +1530,36 @@ static bool grid_start(struct grid *g, struct box *box, html_content *content,
 	css_computed_grid_template_rows(box->style, &text);
 	if (!read_template(g, &g->ax[1], text))
 		g->ax[1].n = 0;
+	/* a subgrid: its parent's tracks, or (not a grid's item) none */
+	for (int k = 0; k < 2; k++) {
+		struct sub_entry *se;
+		struct axis *a = &g->ax[k];
+		if (!a->subgrid)
+			continue;
+		se = sub_find(box);
+		if (se == NULL || se->n[k] <= 0) {
+			a->subgrid = false;
+			continue;
+		}
+		a->gap = se->gap[k];
+		for (int j = 0; j < se->n[k]; j++) {
+			struct sizing_fn f;
+			memset(&f, 0, sizeof f);
+			f.kind = SZ_AUTO;
+			if (se->set[k]) {
+				/* (the first and last less the subgrid's edges) */
+				int v = se->size[k][j];
+				if (j == 0)
+					v -= edge_of(box, k, false);
+				if (j == se->n[k] - 1)
+					v -= edge_of(box, k, true);
+				f.kind = SZ_FIXED;
+				f.val = v > 0 ? v : 0;
+			}
+			if (!add_track(a, &f, &f, false))
+				break;
+		}
+	}
 	/* the areas make the explicit grid at least as large as they are */
 	for (int k = 0; k < 2; k++) {
 		struct axis *a = &g->ax[k];
@@ -1372,6 +1599,25 @@ static bool grid_start(struct grid *g, struct box *box, html_content *content,
 	qsort(g->items, g->n_items, sizeof *g->items, compare_order);
 	if (!place_items(g))
 		return false;
+	/* (a subgrid's axis has no implicit tracks: its items kept within) */
+	for (int k = 0; k < 2; k++) {
+		struct axis *a = &g->ax[k];
+		if (!a->subgrid)
+			continue;
+		for (int i = 0; i < g->n_items; i++) {
+			struct item *it = &g->items[i];
+			it->start[k] -= a->offset;
+			if (it->span[k] > a->explicit_n)
+				it->span[k] = a->explicit_n;
+			if (it->start[k] < 0)
+				it->start[k] = 0;
+			if (it->start[k] + it->span[k] > a->explicit_n)
+				it->start[k] = a->explicit_n - it->span[k];
+		}
+		a->offset = 0;
+	}
+	if (!stand_subgrids(g))
+		return false;
 	return make_tracks(g);
 }
 
@@ -1380,6 +1626,8 @@ static void grid_end(struct grid *g)
 	free(g->ax[0].t);
 	free(g->ax[1].t);
 	free(g->items);
+	subs_pop(g->pushed);
+	g->pushed = 0;
 }
 
 /* Lays out an item at its width. */
@@ -1443,14 +1691,22 @@ bool layout_grid(struct box *box, int available_width, html_content *content)
 	if (!grid_start(&g, box, content, box->width, height))
 		goto done;
 
-	/* Columns, from the items' intrinsic widths. */
+	/* Columns, from the items' intrinsic widths (a subgrid's edges first,
+	 * which its items' count with) */
 	for (int i = 0; i < g.n_items; i++) {
-		struct item *it = &g.items[i];
-		it->min_c[0] = it->box->min_width;
-		it->max_c[0] = it->box->max_width;
+		struct box *b = g.items[i].box;
+		if (!g.items[i].virt && (g.items[i].subgrid[0] || g.items[i].subgrid[1])) {
+			b->float_container = box;
+			layout_find_dimensions(g.ctx, box->width, -1, b, b->style,
+					NULL, NULL, NULL, NULL, NULL, NULL,
+					b->margin, b->padding, b->border);
+			b->float_container = NULL;
+		}
 	}
+	column_contributions(&g);
 	size_tracks(&g, 0, box->width, M_LAYOUT);
 	position_tracks(&g, 0, box->width);
+	give_tracks(&g, 0);
 
 	/* Each item at its area's width (or its own), laid out for its
 	 * height. */
@@ -1459,6 +1715,8 @@ bool layout_grid(struct box *box, int available_width, html_content *content)
 		struct box *b = it->box;
 		int area_w = area_size(&g, it, 0);
 		int max_w, min_w, max_h, min_h;
+		if (it->virt)
+			continue;
 		/* (measured with no height of ours until stretched) */
 		b->flags &= ~STRETCHED_H;
 		b->float_container = box;
@@ -1487,12 +1745,33 @@ bool layout_grid(struct box *box, int available_width, html_content *content)
 		}
 		if (!layout_item(&g, b, b->width))
 			goto done;
-		it->min_c[1] = it->max_c[1] = b->height + lh__delta_outer_height(b);
+		it->min_c[1] = it->max_c[1] = it->subgrid[1] ? 0 :
+			b->height + lh__delta_outer_height(b);
+	}
+	/* (a subgrid's items, laid out with it: their heights) */
+	for (int i = 0; i < g.n_items; i++) {
+		struct item *it = &g.items[i];
+		if (it->virt)
+			it->min_c[1] = it->max_c[1] = it->counts[1] ? virt_size(&g, it, 1,
+					it->box->height + lh__delta_outer_height(it->box)) : 0;
 	}
 
 	/* Rows, from the items' heights. */
 	size_tracks(&g, 1, height, M_LAYOUT);
 	position_tracks(&g, 1, height);
+	/* (a subgrid of rows laid out again with them) */
+	give_tracks(&g, 1);
+	for (int i = 0; i < g.n_items; i++) {
+		struct item *it = &g.items[i];
+		if (!it->virt && it->subgrid[1]) {
+			struct box *b = it->box;
+			b->height = AUTO;
+			b->float_container = box;
+			if (!layout_item(&g, b, b->width))
+				goto done;
+			b->float_container = NULL;
+		}
+	}
 
 	/* The container's height. */
 	if (box->height == AUTO) {
@@ -1516,7 +1795,11 @@ bool layout_grid(struct box *box, int available_width, html_content *content)
 	for (int i = 0; i < g.n_items; i++) {
 		struct item *it = &g.items[i];
 		struct box *b = it->box;
-		int area_w = area_size(&g, it, 0), area_h = area_size(&g, it, 1);
+		int area_w, area_h;
+		if (it->virt)
+			continue;
+		area_w = area_size(&g, it, 0);
+		area_h = area_size(&g, it, 1);
 		int x0 = g.ax[0].t[it->start[0]].pos;
 		int y0 = g.ax[1].t[it->start[1]].pos;
 		int outer_w = b->width + lh__delta_outer_width(b);
@@ -1621,11 +1904,7 @@ void layout_grid_minmax(struct box *box, html_content *content,
 		grid_end(&g);
 		return;
 	}
-	for (int i = 0; i < g.n_items; i++) {
-		struct item *it = &g.items[i];
-		it->min_c[0] = it->box->min_width;
-		it->max_c[0] = it->box->max_width;
-	}
+	column_contributions(&g);
 	size_tracks(&g, 0, AUTO, M_MIN);
 	for (int i = 0; i < g.ax[0].n; i++)
 		lo += g.ax[0].t[i].base;

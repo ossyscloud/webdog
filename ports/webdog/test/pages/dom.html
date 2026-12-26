@@ -107,7 +107,7 @@ T("dom.form-elements-named", function () {
 });
 T("dom.video-refuses", function () {
   var v = document.createElement("video");
-  if (typeof v.play !== "function" || v.canPlayType("video/mp4") !== "" || v.paused !== true || typeof document.createElement("div").play !== "undefined") return "shape";
+  if (typeof v.play !== "function" || v.canPlayType("video/mp4") !== "maybe" || v.paused !== true || typeof document.createElement("div").play !== "undefined") return "shape";
   var r = v.play();
   r.then(function () { R("dom.video-rejects", false, "resolved"); }, function (e) { R("dom.video-rejects", e && e.name === "NotSupportedError", e && e.name); });
   return true;

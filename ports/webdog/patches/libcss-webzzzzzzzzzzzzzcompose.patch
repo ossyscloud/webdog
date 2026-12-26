@@ -1,0 +1,49 @@
+--- a/include/libcss/unit.h
++++ b/include/libcss/unit.h
+@@ -192,6 +192,15 @@
+ bool css_unit_calc_has_pct(const css_fixed calc);
+ 
+ /**
++ * (OSSys) The calc of a percentage plus CSS pixels (calc(pct% + px)), for
++ * values made by animations; false if it cannot be kept.
++ */
++bool css_unit_calc_from_linear(
++		css_fixed pct,
++		css_fixed css_px,
++		css_fixed *calc);
++
++/**
+  * (OSSys) A calc that is a sum (no min, max or clamp) as a percentage plus
+  * device pixels; false if it is not one.
+  */
+--- a/src/select/calc.c
++++ b/src/select/calc.c
+@@ -317,6 +317,28 @@
+ }
+ 
+ /* Exported function, documented in libcss/unit.h. */
++bool css_unit_calc_from_linear(
++		css_fixed pct,
++		css_fixed css_px,
++		css_fixed *calc)
++{
++	css_calc_op ops[3];
++	uint32_t id;
++	memset(ops, 0, sizeof(ops));
++	ops[0].op = CSS_CALC_PUSH;
++	ops[0].unit = CSS_UNIT_PCT;
++	ops[0].value = FIXTOFLT(pct);
++	ops[1].op = CSS_CALC_PUSH;
++	ops[1].unit = CSS_UNIT_PX;
++	ops[1].value = FIXTOFLT(css_px);
++	ops[2].op = CSS_CALC_ADD;
++	if (!css__calc_intern(ops, 3, &id))
++		return false;
++	*calc = (css_fixed) id;
++	return true;
++}
++
++/* Exported function, documented in libcss/unit.h. */
+ bool css_unit_calc_linear(
+ 		const css_computed_style *style,
+ 		const css_unit_ctx *ctx,

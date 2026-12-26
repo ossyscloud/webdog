@@ -360,8 +360,10 @@ def(G, "EventTarget", Target);
 /* ---- Element.animate (the Web Animations API): html/anim.c runs it as it runs CSS animations, from
  * keyframes written as a @keyframes rule's, at the animation's playback rate (any finite number; negative
  * plays it backwards, to finish at its start) from its iterationStart. What it animates is what CSS
- * animations do there (colours, lengths, opacity, transform, visibility). Its timeline is the document's;
- * composite is not read (every effect replaces); getAnimations() lists the script's animations alone. ---- */
+ * animations do there (colours, lengths, opacity, transform, visibility). Its timeline is the document's.
+ * composite (the effect's, or a keyframe's) and iterationComposite are html/anim.c's: the effects on an element
+ * are stacked in order, each given the value underneath; getAnimations() lists the script's animations alone. ---- */
+const COMPOSITES = ["replace", "add", "accumulate"];
 const scriptAnims = new Map(); /* number -> Animation */
 let animCount = 0;
 /* (property names as CSS's: kebab, with the style attribute's) */
@@ -377,6 +379,8 @@ function keyframesText(frames) {
 			const f = {};
 			for (const k of keys) { const v = frames[k]; const a = Array.isArray(v) ? v : [v]; if (i < a.length) f[k] = a.length === 1 && n > 1 ? (i === n - 1 ? a[0] : undefined) : a[i]; }
 			if (Array.isArray(frames.offset) && frames.offset[i] != null) f.offset = frames.offset[i];
+			if (Array.isArray(frames.composite) ? frames.composite[i] != null : frames.composite != null)
+				f.composite = Array.isArray(frames.composite) ? frames.composite[i % frames.composite.length] : frames.composite;
 			if (Array.isArray(frames.easing) ? frames.easing[i] : frames.easing) f.easing = Array.isArray(frames.easing) ? frames.easing[i] : frames.easing;
 			list.push(f);
 		}
@@ -396,7 +400,14 @@ function keyframesText(frames) {
 	return list.map((f, i) => {
 		const decls = [];
 		for (const k of Object.keys(f)) {
-			if (k === "offset" || k === "composite" || f[k] === undefined) continue;
+			if (k === "offset" || f[k] === undefined) continue;
+			if (k === "composite") {
+				if (f[k] !== "auto" && f[k] !== null) {
+					if (!COMPOSITES.includes(String(f[k]))) throw new TypeError(`The provided value '${f[k]}' is not a valid enum value of type CompositeOperationOrAuto.`);
+					decls.push("animation-composition: " + f[k]);
+				}
+				continue;
+			}
 			if (k === "easing") { decls.push("animation-timing-function: " + f[k]); continue; }
 			decls.push(kebab(k) + ": " + String(f[k]).replace(/[;{}]/g, ""));
 		}
@@ -425,6 +436,9 @@ class KeyframeEffect {
 		this._frames = frames;
 		this._props = keyframeProps(frames);
 		this._anim = null;
+		this._composite = "replace"; this._iterationComposite = "replace";
+		if (o.composite !== undefined) this.composite = o.composite;
+		if (o.iterationComposite !== undefined) this.iterationComposite = o.iterationComposite;
 		this._timing = {
 			duration: o.duration === "auto" || o.duration == null ? 0 : Number(o.duration),
 			delay: Number(o.delay || 0), endDelay: Number(o.endDelay || 0),
@@ -448,7 +462,18 @@ class KeyframeEffect {
 		const a = this._anim;
 		if (a && a._state !== "idle") { const ct = a.currentTime; if (a._state === "paused") { a._run(ct); N.anim("pause", this.target, a._n); } else if (a._state === "running") a._run(ct); }
 	}
-	getKeyframes() { return Array.isArray(this._frames) ? this._frames.map((f) => Object.assign({}, f)) : []; }
+	getKeyframes() { return Array.isArray(this._frames) ? this._frames.map((f) => Object.assign({ composite: "auto" }, f)) : []; }
+	get composite() { return this._composite; }
+	set composite(v) { v = String(v); if (!COMPOSITES.includes(v)) throw new TypeError(`The provided value '${v}' is not a valid enum value of type CompositeOperation.`); this._composite = v; this._again(); }
+	get iterationComposite() { return this._iterationComposite; }
+	set iterationComposite(v) { v = String(v); if (v !== "replace" && v !== "accumulate") throw new TypeError(`The provided value '${v}' is not a valid enum value of type IterationCompositeOperation.`); this._iterationComposite = v; this._again(); }
+	setKeyframes(frames) { this._text = keyframesText(frames); this._frames = frames; this._props = keyframeProps(frames); this._again(); }
+	/* (a running or paused animation takes the change from where it is) */
+	_again() {
+		const a = this._anim;
+		if (a && a._state !== "idle") { const ct = a.currentTime; a._run(ct); if (a._state === "paused") N.anim("pause", this.target, a._n); }
+	}
+	get _compositeCode() { return COMPOSITES.indexOf(this._composite) | (this._iterationComposite === "accumulate" ? 4 : 0); }
 }
 class Animation extends Target {
 	constructor(effect, timeline) {
@@ -517,7 +542,7 @@ class Animation extends Target {
 		scriptAnims.set(this._n, this);
 		this._base = from; this._started = performance.now();
 		if (!N.anim("play", e.target, this._n, e._text, t.easing, t.duration, t.delay, Number.isFinite(t.iterations) ? t.iterations : -1,
-			Math.max(0, dirs.indexOf(t.direction)), this._fill(), from, this._rate, t.iterationStart)) {
+			Math.max(0, dirs.indexOf(t.direction)), this._fill(), from, this._rate, t.iterationStart, e._compositeCode)) {
 			/* (no box: nothing to see; it runs to its end in time all the same) */
 			const r = this._rate, left = r > 0 ? (this._end - from) / r : r < 0 ? from / -r : Infinity;
 			if (Number.isFinite(left)) { const n = this._started; setTimeout(() => { if (this._state === "running" && this._started === n) this._finish(); }, Math.max(0, left)); }
@@ -3483,6 +3508,50 @@ let selectQuiet = 0;
 		Object.defineProperty(P, name, { get: d.get, set(v) { d.set.call(this, v); if (!selectQuiet) S("changed", this, bits); }, configurable: true, enumerable: true });
 	};
 	const InputP = protoOf("HTMLInputElement");
+	/* (An input's value as HTML's value sanitization algorithm makes it, read and set: a date, time, number or colour
+	 * that is not a valid one is "" (a colour #000000, a range its default, clamped), a colour is lower case, a
+	 * datetime-local is written with "T", and a text's line breaks are taken out. What libdom keeps is left as it
+	 * was given; this is what scripts and forms see.) */
+	if (InputP) {
+		const days = (y, m) => [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1];
+		const isDate = (v) => { const m = /^(\d{4,})-(\d\d)-(\d\d)$/.exec(v); return !!m && +m[1] > 0 && +m[2] >= 1 && +m[2] <= 12 && +m[3] >= 1 && +m[3] <= days(+m[1], +m[2]); };
+		const isTime = (v) => /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?$/.test(v);
+		const weeks = (y) => { const d = new Date(Date.UTC(y, 0, 1)).getUTCDay(), leap = days(y, 2) === 29; return d === 4 || (leap && d === 3) ? 53 : 52; };
+		const num = /^-?(\d+(\.\d+)?|\.\d+)([eE][-+]?\d+)?$/;
+		const sanitize = {
+			date: (v) => isDate(v) ? v : "",
+			time: (v) => isTime(v) ? v : "",
+			month: (v) => { const m = /^(\d{4,})-(\d\d)$/.exec(v); return m && +m[1] > 0 && +m[2] >= 1 && +m[2] <= 12 ? v : ""; },
+			week: (v) => { const m = /^(\d{4,})-W(\d\d)$/.exec(v); return m && +m[1] > 0 && +m[2] >= 1 && +m[2] <= weeks(+m[1]) ? v : ""; },
+			"datetime-local": (v) => {
+				const m = /^(\d{4,}-\d\d-\d\d)[T ](.*)$/.exec(v);
+				if (!m || !isDate(m[1]) || !isTime(m[2])) return "";
+				let t = m[2].replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
+				if (t.length === 8 && t.endsWith(":00")) t = t.slice(0, 5);
+				return m[1] + "T" + t;
+			},
+			number: (v) => num.test(v) && isFinite(+v) ? v : "",
+			color: (v) => /^#[0-9a-fA-F]{6}$/.test(v) ? v.toLowerCase() : "#000000",
+			email: (v) => v.replace(/[\r\n]/g, "").trim(),
+			url: (v) => v.replace(/[\r\n]/g, "").trim(),
+			range: function (v) {
+				const a = this.getAttribute("min") || "", b = this.getAttribute("max") || "";
+				const lo = num.test(a) ? +a : 0, hi0 = num.test(b) ? +b : 100, hi = hi0 < lo ? lo : hi0;
+				let n = num.test(v) ? +v : lo + (hi - lo) / 2;
+				if (n < lo) n = lo;
+				if (n > hi) n = hi;
+				return String(n);
+			},
+		};
+		for (const t of ["text", "search", "tel", "password"]) sanitize[t] = (v) => v.replace(/[\r\n]/g, "");
+		let o = InputP, d;
+		while (o && !(d = Object.getOwnPropertyDescriptor(o, "value"))) o = Object.getPrototypeOf(o);
+		if (d && d.get && d.set) {
+			const clean = (e, v) => { const f = sanitize[e.type]; return f && typeof v === "string" ? f.call(e, v) : v; };
+			Object.defineProperty(InputP, "value", { get() { return clean(this, d.get.call(this)); },
+				set(v) { d.set.call(this, v === null ? "" : clean(this, String(v))); }, configurable: true, enumerable: true });
+		}
+	}
 	/* (and :valid, :invalid: 0x8000) */
 	after(InputP, "checked", 0x8040);
 	after(InputP, "value", 0x8100);
@@ -3996,23 +4065,138 @@ if (HCP && N.canvas) {
 		return e.defaultPrevented;
 	});
 
-	/* Media elements (the bindings make them plain HTMLElements, so these are on HTMLElement, and only a video or audio
-	 * element has them): nothing is played here. play() is refused as a browser refuses what it cannot decode, and no
-	 * type is supported. */
-	const isMedia = (e) => e.localName === "video" || e.localName === "audio";
-	const playFails = function play() { return Promise.reject(new DOMException("The media could not be played: no media is supported.", "NotSupportedError")); };
-	const nothing = function () { };
-	const notSupported = function canPlayType() { return ""; };
-	for (const [k, v] of Object.entries({ play: playFails, pause: nothing, load: nothing, canPlayType: notSupported, paused: true, ended: false, seeking: false, readyState: 0, networkState: 3,
-		currentTime: 0, duration: NaN, error: null, volume: 1, playbackRate: 1, defaultPlaybackRate: 1, buffered: null, played: null, seekable: null }))
-		if (!(k in HTMLElementP)) getter(HTMLElementP, k, function () { return isMedia(this) ? v : undefined; }, function (x) { Object.defineProperty(this, k, { value: x, writable: true, configurable: true, enumerable: true }); });
-	for (const k of ["autoplay", "loop", "controls", "muted", "defaultMuted"]) {
-		const a = k === "defaultMuted" ? "muted" : k;
-		if (!(k in HTMLElementP)) getter(HTMLElementP, k, function () { return isMedia(this) ? this.hasAttribute(a) : undefined; },
-			function (v) { if (isMedia(this)) { if (v) this.setAttribute(a, ""); else this.removeAttribute(a); } else Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); });
+	/* Media elements (html/media.c, over N.media; ADR 0120). The bindings make video and audio elements plain
+	 * HTMLElements, so these are on HTMLElement (and on HTMLMediaElement's prototype, if the bindings made one), and
+	 * only a video or audio element has them. Everything is the C side's: its state is asked for each time, and its
+	 * events are fired there. play()'s promise is settled here, by the events. */
+	const isMedia = (e) => e && (e.localName === "video" || e.localName === "audio");
+	const MI = (e) => N.media(0, e) || { networkState: 0, readyState: 0, paused: true, ended: false, seeking: false, currentTime: 0, duration: NaN, videoWidth: 0, videoHeight: 0, error: 0, currentSrc: "", volume: 1, muted: false };
+	class MediaError {
+		constructor(code) { def(this, "code", code); def(this, "message", ["", "aborted", "the media could not be fetched", "the media could not be decoded", "the media's format is not supported"][code] || ""); }
+	}
+	for (const [k, v] of Object.entries({ MEDIA_ERR_ABORTED: 1, MEDIA_ERR_NETWORK: 2, MEDIA_ERR_DECODE: 3, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 })) { def(MediaError, k, v); def(MediaError.prototype, k, v); }
+	if (!G.MediaError) def(G, "MediaError", MediaError);
+	class TimeRanges {
+		constructor(r) { def(this, "_r", r); }
+		get length() { return this._r.length; }
+		start(i) { if (!(i >= 0 && i < this._r.length)) throw new DOMException("no such range", "IndexSizeError"); return this._r[i][0]; }
+		end(i) { if (!(i >= 0 && i < this._r.length)) throw new DOMException("no such range", "IndexSizeError"); return this._r[i][1]; }
+	}
+	if (!G.TimeRanges) def(G, "TimeRanges", TimeRanges);
+	const mediaWaits = new WeakMap(), mediaHeard = new WeakSet(), mediaErrors = new WeakMap(), mediaRates = new WeakMap();
+	const settleMedia = (e, how, error) => {
+		const w = mediaWaits.get(e);
+		if (!w || !w.length) return;
+		mediaWaits.delete(e);
+		for (const p of w) if (how) p.resolve(); else p.reject(error);
+	};
+	const hearMedia = (e) => {
+		if (mediaHeard.has(e)) return;
+		mediaHeard.add(e);
+		e.addEventListener("playing", () => settleMedia(e, true));
+		e.addEventListener("pause", () => settleMedia(e, false, new DOMException("The play() request was interrupted by a call to pause().", "AbortError")));
+		e.addEventListener("emptied", () => settleMedia(e, false, new DOMException("The play() request was interrupted by a new load request.", "AbortError")));
+		e.addEventListener("error", (ev) => { if (ev.target === e) settleMedia(e, false, new DOMException("The media could not be played.", "NotSupportedError")); });
+	};
+	const mediaProps = {
+		networkState: [function () { return MI(this).networkState; }],
+		readyState: [function () { return MI(this).readyState; }],
+		paused: [function () { return MI(this).paused; }],
+		ended: [function () { return MI(this).ended; }],
+		seeking: [function () { return MI(this).seeking; }],
+		duration: [function () { return MI(this).duration; }],
+		currentSrc: [function () { return MI(this).currentSrc; }],
+		videoWidth: [function () { return this.localName === "video" ? MI(this).videoWidth : undefined; }],
+		videoHeight: [function () { return this.localName === "video" ? MI(this).videoHeight : undefined; }],
+		error: [function () {
+			const c = MI(this).error;
+			if (!c) return null;
+			const k = mediaErrors.get(this);
+			if (k && k.code === c) return k;
+			const m = new MediaError(c);
+			mediaErrors.set(this, m);
+			return m;
+		}],
+		currentTime: [function () { return MI(this).currentTime; }, function (v) { v = Number(v); if (!isFinite(v)) throw new TypeError("currentTime must be a finite number"); N.media(4, this, v); }],
+		volume: [function () { return MI(this).volume; }, function (v) {
+			v = Number(v);
+			if (!(v >= 0 && v <= 1)) throw new DOMException(`The volume provided (${v}) is outside the range [0, 1].`, "IndexSizeError");
+			N.media(5, this, v, MI(this).muted);
+		}],
+		muted: [function () { return MI(this).muted; }, function (v) { N.media(5, this, MI(this).volume, !!v); }],
+		src: [function () { const h = this.getAttribute("src"); if (h === null) return ""; try { return new URL(h, document.baseURI).href; } catch (e) { return h; } },
+			function (v) { this.setAttribute("src", String(v)); }],
+		poster: [function () { if (this.localName !== "video") return undefined; const h = this.getAttribute("poster"); if (!h) return ""; try { return new URL(h, document.baseURI).href; } catch (e) { return h; } },
+			function (v) { this.setAttribute("poster", String(v)); }],
+		preload: [function () { const p = (this.getAttribute("preload") || "auto").toLowerCase(); return p === "none" || p === "metadata" ? p : "auto"; }, function (v) { this.setAttribute("preload", String(v)); }],
+		crossOrigin: [function () { const c = this.getAttribute("crossorigin"); return c === null ? null : c === "use-credentials" ? c : "anonymous"; },
+			function (v) { if (v === null) this.removeAttribute("crossorigin"); else this.setAttribute("crossorigin", String(v)); }],
+		playbackRate: [function () { return mediaRates.get(this) || 1; }, function (v) { mediaRates.set(this, Number(v) || 1); this.dispatchEvent(new Event("ratechange")); }],
+		defaultPlaybackRate: [function () { return 1; }, function () { }],
+		buffered: [function () { const i = MI(this); return new TimeRanges(i.readyState > 0 && isFinite(i.duration) ? [[0, i.duration]] : []); }],
+		seekable: [function () { const i = MI(this); return new TimeRanges(i.readyState > 0 && isFinite(i.duration) ? [[0, i.duration]] : []); }],
+		played: [function () { return new TimeRanges([]); }],
+		textTracks: [function () { return []; }],
+		play: [undefined, undefined, function play() {
+			const e = this;
+			return new Promise((resolve, reject) => {
+				const before = MI(e);
+				if (N.media(2, e) === 1) {
+					setTimeout(() => reject(new DOMException("The element has no supported sources.", "NotSupportedError")), 0);
+					return;
+				}
+				if (!before.paused && before.readyState >= 3 && !before.seeking) { setTimeout(resolve, 0); return; }
+				hearMedia(e);
+				const w = mediaWaits.get(e) || [];
+				w.push({ resolve, reject });
+				mediaWaits.set(e, w);
+			});
+		}],
+		pause: [undefined, undefined, function pause() { N.media(3, this); }],
+		load: [undefined, undefined, function load() { N.media(1, this); }],
+		fastSeek: [undefined, undefined, function fastSeek(t) { this.currentTime = t; }],
+		canPlayType: [undefined, undefined, function canPlayType(t) { return N.media(6, null, String(t)); }],
+		addTextTrack: [undefined, undefined, function addTextTrack() { throw new DOMException("text tracks are not supported", "NotSupportedError"); }],
+	};
+	const mediaProtos = [HTMLElementP, protoOf("HTMLMediaElement"), protoOf("HTMLVideoElement"), protoOf("HTMLAudioElement")].filter(Boolean);
+	for (const P of mediaProtos) {
+		for (const [k, [get, set, fn]] of Object.entries(mediaProps)) {
+			if (P === HTMLElementP && k in HTMLElementP && !["src"].includes(k)) continue;
+			if (fn) {
+				Object.defineProperty(fn, "name", { value: k });
+				/* (on HTMLElement, a getter: another element has no such method) */
+				if (P === HTMLElementP) getter(P, k, function () { return isMedia(this) ? fn : undefined; },
+					function (v) { Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); });
+				else if (!(k in P)) def(P, k, fn);
+				continue;
+			}
+			if (P === HTMLElementP && k === "src") continue; /* (img and script have their own) */
+			getter(P, k, function () { return isMedia(this) ? get.call(this) : undefined; },
+				function (v) { if (isMedia(this)) { if (set) set.call(this, v); } else Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); });
+		}
+		for (const k of ["autoplay", "loop", "controls", "defaultMuted", "playsInline", "disableRemotePlayback"]) {
+			const a = k === "defaultMuted" ? "muted" : k.toLowerCase();
+			if (P === HTMLElementP && k in HTMLElementP) continue;
+			getter(P, k, function () { return isMedia(this) ? this.hasAttribute(a) : undefined; },
+				function (v) { if (isMedia(this)) { if (v) this.setAttribute(a, ""); else this.removeAttribute(a); } else Object.defineProperty(this, k, { value: v, writable: true, configurable: true, enumerable: true }); });
+		}
+		for (const [k, v] of Object.entries({ NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3, HAVE_NOTHING: 0, HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 }))
+			if (P !== HTMLElementP && !(k in P)) def(P, k, v);
+	}
+	/* (src on a media element: HTMLElement's prototype holds no src, so a media element's own is found here) */
+	if (!("src" in HTMLElementP)) getter(HTMLElementP, "src", function () { return isMedia(this) ? mediaProps.src[0].call(this) : undefined; },
+		function (v) { if (isMedia(this)) mediaProps.src[1].call(this, v); else Object.defineProperty(this, "src", { value: v, writable: true, configurable: true, enumerable: true }); });
+	/* (a media element's src set, or a source child added, starts its loading again, as a box rebuilt does for one
+	 * that has a box; the record of what was loaded keeps the two from loading it twice) */
+	{
+		const setAttr = HTMLElementP.setAttribute;
+		def(HTMLElementP, "setAttribute", function setAttribute(n, v) {
+			setAttr.call(this, n, v);
+			if ((n === "src" || String(n).toLowerCase() === "src") && isMedia(this)) N.media(1, this);
+		});
 	}
 	if (!G.Audio) {
-		const A = function Audio(src) { const a = document.createElement("audio"); if (src !== undefined) a.setAttribute("src", String(src)); return a; };
+		const A = function Audio(src) { const a = document.createElement("audio"); a.setAttribute("preload", "auto"); if (src !== undefined) a.setAttribute("src", String(src)); return a; };
 		if (protoOf("HTMLAudioElement")) A.prototype = protoOf("HTMLAudioElement");
 		def(G, "Audio", A);
 	}

@@ -3777,7 +3777,7 @@ static duk_ret_t n_anim(duk_context *ctx)
 		duk_push_boolean(ctx, html_anim_script_play(c, n, id, duk_safe_to_string(ctx, 3), duk_safe_to_string(ctx, 4),
 				duk_get_number(ctx, 5), duk_get_number(ctx, 6), duk_get_number(ctx, 7), duk_to_int(ctx, 8),
 				duk_to_int(ctx, 9), duk_get_number(ctx, 10), duk_is_number(ctx, 11) ? duk_get_number(ctx, 11) : 1,
-				duk_is_number(ctx, 12) ? duk_get_number(ctx, 12) : 0));
+				duk_is_number(ctx, 12) ? duk_get_number(ctx, 12) : 0, duk_is_number(ctx, 13) ? duk_to_int(ctx, 13) : 0));
 	} else if (strcmp(what, "cancel") == 0) {
 		html_anim_script_cancel(c, n, id);
 		duk_push_boolean(ctx, true);
@@ -3997,6 +3997,7 @@ static duk_ret_t n_state(duk_context *ctx)
 
 duk_ret_t canvas2d_native(duk_context *ctx);
 duk_ret_t image_native(duk_context *ctx);	/* (OSSys images, paint/image_load.c) */
+duk_ret_t media_native(duk_context *ctx);	/* (OSSys media, html/media.c) */
 
 /* The element a script's object stands for (canvas2d.c draws images and patterns from elements). */
 struct dom_node *ossys_native_node_arg(duk_context *ctx, duk_idx_t idx)
@@ -4254,6 +4255,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "state", n_state, 3 },	/* (OSSys element state) */
 		{ "canvas", canvas2d_native, DUK_VARARGS },	/* (OSSys canvas) */
 		{ "image", image_native, DUK_VARARGS },	/* (OSSys images) */
+		{ "media", media_native, DUK_VARARGS },	/* (OSSys media) */
 		{ "worker", n_worker, DUK_VARARGS },	/* (OSSys workers) */
 		{ "formSubmit", n_form_submit, 1 }, { "mutationInfo", n_mutation_info, 1 },	/* (OSSys platform) */
 		{ "fonts", n_fonts, DUK_VARARGS },	/* (OSSys platform: document.fonts) */

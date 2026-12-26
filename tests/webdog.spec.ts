@@ -1,5 +1,6 @@
 // WebDog on the desktop. Moved from the base's tests/e2e/sdl.spec.ts with the split.
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { boot, openTerminal, sh } from "@ossys/test-kit/e2e";
 
 // WebDog, our browser based on NetSurf (components/webdog/ports/webdog), /apps/Internet/!WebDog: NetSurf's framebuffer
@@ -66,4 +67,66 @@ test.describe("on a dense screen", () => {
     await win.locator(".close").click();
     await expect(win).toHaveCount(0, { timeout: 20_000 });
   });
+});
+
+// Video and audio (media/media.c, ADR 0120): the clips of tests/media (README.md there) written through a Terminal, and a page
+// that plays them. The video's hue turns as it plays, so its picture is seen red, then green, then blue; its time moves and
+// it ends (the page's script turns its strip green then, red on an error). The audio's sound reaches the Audio module: one of
+// its streams took frames, and they were not silence. (Headless Firefox runs no AudioContext here, as the base's audio spec
+// says: the sound is not measured there.)
+test("WebDog plays a video, and an audio file whose sound reaches the sound device", async ({ page, browserName }) => {
+  test.setTimeout(240_000);
+  await boot(page);
+  await page.locator("#iconbar").click({ position: { x: 5, y: 5 } }); // (the user's gesture, for the page's AudioContext)
+  const term = await openTerminal(page);
+  const put = async (path: string, file: string) => {
+    const b64 = readFileSync(new URL(`media/${file}`, import.meta.url)).toString("base64");
+    await sh(page, term, `: > ${path}.b64`);
+    for (let i = 0; i < b64.length; i += 2000) await sh(page, term, `printf %s '${b64.slice(i, i + 2000)}' >> ${path}.b64`);
+    expect(await sh(page, term, `base64 -d ${path}.b64 > ${path} && rm ${path}.b64 && echo ok`)).toBe("ok\n");
+  };
+  await put("/home/v.mp4", "late.mp4");
+  await put("/home/a.ogg", "tone.ogg");
+  await sh(page, term, `printf '%s\\n' '<html><body style="margin:0;background:#fff"><video id=v src=v.mp4 width=128 height=96></video><div id=s style="width:200px;height:40px;background:#888"></div>' '<script>var v = document.getElementById("v"), s = document.getElementById("s"); v.addEventListener("canplay", function () { v.play(); }, { once: true }); v.addEventListener("ended", function () { s.style.background = v.currentTime > 1.5 ? "#00a000" : "#a000a0"; }); v.addEventListener("error", function () { s.style.background = "#c00000"; }); var a = new Audio("a.ogg"); a.loop = true; a.play();</script></body></html>' > /home/m.html`);
+  await sh(page, term, "'/apps/Internet/!WebDog/!Run' file:///home/m.html &");
+  const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
+  await expect(win).toBeVisible({ timeout: 60_000 });
+  const canvas = win.locator("canvas");
+  // (how many of the canvas's pixels are strongly red, green and blue, and how many are the strip's colour)
+  const census = () => canvas.evaluate((c) => {
+    const cv = c as HTMLCanvasElement;
+    const d = cv.getContext("2d")!.getImageData(0, 0, cv.width, cv.height).data;
+    const n = { r: 0, g: 0, b: 0, done: 0, wrong: 0 };
+    for (let i = 0; i < d.length; i += 4) {
+      const [r, g, b] = [d[i]!, d[i + 1]!, d[i + 2]!];
+      if (r === 0 && g === 160 && b === 0) n.done++;
+      else if ((r === 160 && g === 0 && b === 160) || (r === 192 && g === 0 && b === 0)) n.wrong++;
+      else if (r > 170 && g < 90 && b < 90) n.r++;
+      else if (g > 170 && r < 90 && b < 90) n.g++;
+      else if (b > 170 && r < 90 && g < 90) n.b++;
+    }
+    return n;
+  });
+  const seen = new Set<string>();
+  let last = { r: 0, g: 0, b: 0, done: 0, wrong: 0 };
+  await expect.poll(async () => {
+    last = await census();
+    for (const k of ["r", "g", "b"] as const) if (last[k] > 128 * 96 * 0.5) seen.add(k);
+    return last.done > 0 || last.wrong > 0;
+  }, { timeout: 60_000, intervals: [100] }).toBe(true);
+  expect(last.wrong).toBe(0);
+  expect(last.done).toBeGreaterThan(200 * 40 * 0.8);
+  // (the strip turns green only if the video ended past 1.5 s; on the way its picture was at least two of the three colours)
+  expect(seen.size, [...seen].join()).toBeGreaterThanOrEqual(2);
+  if (browserName !== "firefox") {
+    type Probe = { state(): string; streams(): { framesTaken: number; peak: number }[]; finished(): { framesTaken: number; peak: number }[] };
+    const state = await page.evaluate(() => (window as unknown as { __ossysAudio: Probe }).__ossysAudio.state());
+    test.skip(state !== "running", `no AudioContext here (state "${state}")`);
+    await expect.poll(() => page.evaluate(() => {
+      const a = (window as unknown as { __ossysAudio: Probe }).__ossysAudio;
+      return [...a.streams(), ...a.finished()].some((s) => s.framesTaken > 20_000 && s.peak > 0.05);
+    }), { timeout: 30_000 }).toBe(true);
+  }
+  await win.locator(".close").click();
+  await expect(win).toHaveCount(0, { timeout: 20_000 });
 });
