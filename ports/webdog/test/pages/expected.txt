@@ -1179,6 +1179,15 @@ media.audio-webm
 media.unknown-length
 media.audio-ended
 media.audio-play
+media.av1-webm
+media.av1-mp4
+media.autoplay-sound-waits
+media.play-not-allowed
+media.unmute-pauses
+media.range-seek
+media.range-moov-at-end
+media.range-ignored
+frames.text-plain-load
 composite.add
 composite.accumulate
 composite.stack

@@ -4140,9 +4140,14 @@ if (HCP && N.canvas) {
 		play: [undefined, undefined, function play() {
 			const e = this;
 			return new Promise((resolve, reject) => {
-				const before = MI(e);
-				if (N.media(2, e) === 1) {
+				const before = MI(e), r = N.media(2, e);
+				if (r === 1) {
 					setTimeout(() => reject(new DOMException("The element has no supported sources.", "NotSupportedError")), 0);
+					return;
+				}
+				/* (the autoplay choice: sound, or with "never" any playing, waits for the user to act on the page) */
+				if (r === 2) {
+					setTimeout(() => reject(new DOMException("play() failed because the user didn't interact with the document first.", "NotAllowedError")), 0);
 					return;
 				}
 				if (!before.paused && before.readyState >= 3 && !before.seeking) { setTimeout(resolve, 0); return; }

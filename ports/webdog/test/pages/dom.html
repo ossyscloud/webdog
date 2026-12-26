@@ -108,6 +108,8 @@ T("dom.form-elements-named", function () {
 T("dom.video-refuses", function () {
   var v = document.createElement("video");
   if (typeof v.play !== "function" || v.canPlayType("video/mp4") !== "maybe" || v.paused !== true || typeof document.createElement("div").play !== "undefined") return "shape";
+  /* (muted, which autoplay allows before the user has acted: unmuted, play() would be refused for that first) */
+  v.muted = true;
   var r = v.play();
   r.then(function () { R("dom.video-rejects", false, "resolved"); }, function (e) { R("dom.video-rejects", e && e.name === "NotSupportedError", e && e.name); });
   return true;

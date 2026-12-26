@@ -1,0 +1,14 @@
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -127,6 +127,11 @@
+  * if set, no-preference otherwise */
+ NSOPTION_BOOL(prefers_reduced_motion, false)
+ 
++/** (OSSys) Which video and audio may play before the user acts on their page
++ * (a click or a key in it): "muted" (only muted), "always" (with sound too)
++ * or "never" (none) */
++NSOPTION_STRING(autoplay, "muted")
++
+ /** Whether to allow Author level CSS. */
+ NSOPTION_BOOL(author_level_css, true)
+ 

@@ -19,4 +19,16 @@ f -f lavfi -i "sine=f=440:r=22050:d=1" -c:a libvorbis -q:a 0 /m/tone.ogg
 f -f lavfi -i "sine=f=440:r=48000:d=1" -c:a opus -strict -2 -b:a 24k /m/tone.webm
 ```
 
+The two AV1 clips (`av1.webm`, `av1.mp4`: 64 by 48, 2 s at 10 frames a second, the hue turning as above, no sound) need an
+AV1 encoder, which neither the image nor WebDog has: they were made with libaom 3.15.3's `aomenc` built for the build
+machine in `.cache` for the purpose (`cmake -DAOM_TARGET_CPU=generic -DCONFIG_AV1_DECODER=0`, then `ninja aomenc`; it is
+not kept), and put in their containers by the image's ffmpeg without decoding:
+
+```sh
+f -f lavfi -i "color=c=red:s=64x48:r=10:d=2,hue=h=t*120" -pix_fmt yuv420p -f yuv4mpegpipe /m/src.y4m
+aomenc --ivf --cpu-used=8 --end-usage=q --cq-level=40 --kf-max-dist=10 -o "$M/av1.ivf" "$M/src.y4m"
+f -i /m/av1.ivf -c copy /m/av1.webm
+f -i /m/av1.ivf -c copy -movflags +faststart /m/av1.mp4
+```
+
 They are WebDog's tests' own, under the component's licence (GPL-2.0-only), as its other test files are.

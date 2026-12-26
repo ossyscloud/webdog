@@ -3476,6 +3476,16 @@ void ossys_native_user_activation(struct html_content *c)
 	if (p != NULL) nsu_getmonotonic_ms(&p->activated);
 }
 
+bool ossys_native_user_acted(struct html_content *c)
+{
+	struct page *p = page_of_htmlc(c);
+	for (struct page *q = p; q != NULL; q = q->win != NULL && q->win->parent != NULL ? page_of_bw(q->win->parent) : NULL) {
+		if (q != p && !same_origin(p, q)) break;
+		if (q->activated != 0) return true;
+	}
+	return false;
+}
+
 /* Whether a frame element's sandbox attribute (if it has one) has a token. *sandboxed says whether it has one. */
 static bool sandbox_allows(struct dom_node *el, const char *token, bool *sandboxed)
 {
@@ -3687,10 +3697,16 @@ struct framed {
 };
 static struct framed *framed, **framed_end = &framed;
 
-/* Whether a window shows a page (1), is still making it ready (0), or has neither (-1). */
-static int framed_state(struct browser_window *bw, struct html_content *child)
+/* Whether a window shows a page (1), is still making it ready (0), or has neither (-1). (A frame that shows what is
+ * not an HTML page has no page of ours: it is known by being still one of its parent's frames, the parent known.) */
+static int framed_state(struct browser_window *bw, struct html_content *child, struct browser_window *parent)
 {
-	if (!bw_known(bw)) return -1;
+	if (!bw_known(bw)) {
+		struct browser_window *kids[256];
+		int n = bw_known(parent) ? children_of(parent, kids, 256) : 0, i;
+		for (i = 0; i < n && kids[i] != bw; i++);
+		if (i == n) return -1;
+	}
 	if (bw->current_content != NULL && (struct html_content *)hlcache_handle_get_content(bw->current_content) == child) return 1;
 	if (bw->loading_content != NULL && (struct html_content *)hlcache_handle_get_content(bw->loading_content) == child) return 0;
 	return -1;
@@ -3704,7 +3720,7 @@ static void framed_deliver(void *pw)
 	framed_end = &framed;
 	while (f != NULL) {
 		struct framed *next = f->next;
-		int state = framed_state(f->from, f->child);
+		int state = framed_state(f->from, f->child, f->to);
 		if (state == 0 && ++f->tries <= 500) {
 			/* (not yet its window's page: again in 10 ms, for 5 s at most) */
 			f->next = NULL;
@@ -3736,6 +3752,25 @@ static void framed_deliver(void *pw)
 		framed = later;
 		if (idle) guit->misc->schedule(10, framed_deliver, NULL);
 	}
+}
+
+/* A frame's or an iframe's window shows what is not an HTML page (text/plain, a picture: desktop/browser_window.c), which
+ * has no script to call frameLoaded: its element hears of its load all the same, as a task, as a page's is told. */
+void ossys_native_frame_done(struct browser_window *bw)
+{
+	struct page *up = bw != NULL && bw->parent != NULL ? page_of_bw(bw->parent) : NULL;
+	if (up == NULL || bw->iframe_node == NULL || bw->current_content == NULL) return;
+	struct framed *f = calloc(1, sizeof *f);
+	if (f == NULL) return;
+	f->to = bw->parent;
+	f->page = up->htmlc;
+	f->node = dom_node_ref(bw->iframe_node);
+	f->from = bw;
+	/* (not an html_content: framed_state only compares it with the window's content) */
+	f->child = (struct html_content *)hlcache_handle_get_content(bw->current_content);
+	if (framed == NULL) guit->misc->schedule(0, framed_deliver, NULL);
+	*framed_end = f;
+	framed_end = &f->next;
 }
 
 /* frameLoaded(): this page, a frame's or an iframe's, has loaded: the element in the page above hears (frameLoad). */

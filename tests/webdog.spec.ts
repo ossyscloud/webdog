@@ -70,7 +70,8 @@ test.describe("on a dense screen", () => {
 });
 
 // Video and audio (media/media.c, ADR 0120): the clips of tests/media (README.md there) written through a Terminal, and a page
-// that plays them. The video's hue turns as it plays, so its picture is seen red, then green, then blue; its time moves and
+// that plays them when it is clicked (they are not muted: WebDog's autoplay choice lets them play with sound only once the
+// user has acted on the page; before the click play() is refused, and the strip says so if it was not). The video's hue turns as it plays, so its picture is seen red, then green, then blue; its time moves and
 // it ends (the page's script turns its strip green then, red on an error). The audio's sound reaches the Audio module: one of
 // its streams took frames, and they were not silence. (Headless Firefox runs no AudioContext here, as the base's audio spec
 // says: the sound is not measured there.)
@@ -87,11 +88,14 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   };
   await put("/home/v.mp4", "late.mp4");
   await put("/home/a.ogg", "tone.ogg");
-  await sh(page, term, `printf '%s\\n' '<html><body style="margin:0;background:#fff"><video id=v src=v.mp4 width=128 height=96></video><div id=s style="width:200px;height:40px;background:#888"></div>' '<script>var v = document.getElementById("v"), s = document.getElementById("s"); v.addEventListener("canplay", function () { v.play(); }, { once: true }); v.addEventListener("ended", function () { s.style.background = v.currentTime > 1.5 ? "#00a000" : "#a000a0"; }); v.addEventListener("error", function () { s.style.background = "#c00000"; }); var a = new Audio("a.ogg"); a.loop = true; a.play();</script></body></html>' > /home/m.html`);
+  await sh(page, term, `printf '%s\\n' '<html><body style="margin:0;background:#fff"><video id=v src=v.mp4 width=128 height=96></video><div id=s style="width:200px;height:40px;background:#888"></div>' '<script>var v = document.getElementById("v"), s = document.getElementById("s"); var a = new Audio("a.ogg"), early = 0; a.loop = true; v.play().then(function () { early++; }, function () { }); v.addEventListener("ended", function () { s.style.background = v.currentTime > 1.5 && !early ? "#00a000" : "#a000a0"; }); v.addEventListener("error", function () { s.style.background = "#c00000"; }); document.addEventListener("click", function () { v.play(); a.play(); }, { once: true });</script></body></html>' > /home/m.html`);
   await sh(page, term, "'/apps/Internet/!WebDog/!Run' file:///home/m.html &");
   const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
   await expect(win).toBeVisible({ timeout: 60_000 });
   const canvas = win.locator("canvas");
+  // (the user's click in the page, once it has had time to load: what lets its media play with sound)
+  await page.waitForTimeout(3000);
+  await canvas.click({ position: { x: 400, y: 300 } });
   // (how many of the canvas's pixels are strongly red, green and blue, and how many are the strip's colour)
   const census = () => canvas.evaluate((c) => {
     const cv = c as HTMLCanvasElement;

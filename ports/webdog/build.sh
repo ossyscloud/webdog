@@ -316,23 +316,46 @@ lw="$(ns_unpack https://storage.googleapis.com/downloads.webmproject.org/release
    "$CC" -O2 -pthread -ossys-sjlj -I. -Isrc -c "$f" -o "obj/$(basename "$(dirname "$f")")_$(basename "$f" .c).o" || exit 1
  done && "$AR" rcs "$deps/lib/libwebp.a" obj/*.o \
  && mkdir -p "$deps/include/webp" && install -m 644 src/webp/decode.h src/webp/types.h src/webp/format_constants.h "$deps/include/webp/") || exit 1
+# dav1d 1.6.0 (VideoLAN's AV1 decoder; BSD-2-Clause), for AV1 video through FFmpeg's libdav1d decoder: its library's
+# C sources compiled here as libwebp's are (no Meson), the bit-depth templates once for 8 and once for 16 bits (10- and
+# 12-bit video), no assembly (wasm has none of its own), no logging, its DSP functions trimmed as a release build has
+# them; threads as pthreads, though media.c gives it one. config.h is what dav1d's Meson would write for this machine.
+d1s="$(ns_unpack https://downloads.videolan.org/pub/videolan/dav1d/1.6.0/dav1d-1.6.0.tar.xz bf6e056c1260cd0de03bacc41a49c738809750c7c3544ec2629070dc512562b7 dav1d)"
+(cd "$d1s" && mkdir -p obj && {
+   for d in ARCH_AARCH64 ARCH_ARM ARCH_LOONGARCH ARCH_LOONGARCH32 ARCH_LOONGARCH64 ARCH_PPC64LE ARCH_RISCV ARCH_RV32 ARCH_RV64 \
+       ARCH_X86 ARCH_X86_32 ARCH_X86_64 CONFIG_ASM_DEBUG CONFIG_LOG ENDIANNESS_BIG HAVE_ASM HAVE_AS_FUNC HAVE_DLSYM HAVE_ELF_AUX_INFO \
+       HAVE_GETAUXVAL HAVE_IO_H HAVE_MEMALIGN HAVE_PTHREAD_GETAFFINITY_NP HAVE_PTHREAD_NP_H HAVE_PTHREAD_SETAFFINITY_NP \
+       HAVE_PTHREAD_SETNAME_NP HAVE_PTHREAD_SET_NAME_NP HAVE_SIGACTION; do echo "#define $d 0"; done
+   for d in CONFIG_8BPC CONFIG_16BPC HAVE_ALIGNED_ALLOC HAVE_C11_GENERIC HAVE_CLOCK_GETTIME HAVE_POSIX_MEMALIGN HAVE_SYS_TYPES_H \
+       HAVE_UNISTD_H TRIM_DSP_FUNCTIONS; do echo "#define $d 1"; done; } > config.h \
+ && printf '#define DAV1D_VERSION "1.6.0"\n' > include/vcs_version.h \
+ && dflags="-O2 -pthread -std=c99 -D_GNU_SOURCE -I. -Iinclude/dav1d -Iinclude" \
+ && for f in cdf cpu ctx data decode dequant_tables getbits intra_edge itx_1d lf_mask lib log mem msac obu pal picture qm ref \
+      refmvs scan tables thread_task warpmv wedge; do "$CC" $dflags -c "src/$f.c" -o "obj/$f.o" || exit 1; done \
+ && for b in 8 16; do for f in cdef_apply cdef fg_apply filmgrain ipred_prepare ipred itx lf_apply loopfilter looprestoration \
+      lr_apply mc recon; do "$CC" $dflags -DBITDEPTH=$b -c "src/${f}_tmpl.c" -o "obj/${f}_$b.o" || exit 1; done; done \
+ && "$AR" rcs "$deps/lib/libdav1d.a" obj/*.o \
+ && mkdir -p "$deps/include/dav1d" && install -m 644 include/dav1d/*.h "$deps/include/dav1d/" \
+ && printf 'prefix=%s\nName: dav1d\nDescription: AV1 decoder\nVersion: 1.6.0\nLibs: -L%s/lib -ldav1d -pthread\nCflags: -I%s/include\n' \
+      "$deps" "$deps" "$deps" > "$deps/lib/pkgconfig/dav1d.pc") || exit 1
 # FFmpeg 9.1's libraries (the tarball of toolchains/ports/ffmpeg; LGPL-2.1-or-later: no --enable-gpl, version3 or
 # nonfree), for the video and audio elements (media/media.c): only what pages' media need, decoders (H.264, MPEG-4
-# Part 2, VP8, VP9, Theora; AAC, MP3, Vorbis, Opus, FLAC, PCM), demuxers (MP4/QuickTime, Matroska/WebM, Ogg, MP3, WAV,
-# FLAC, ADTS AAC), their parsers, swscale and swresample; no programs, devices, filters, network, encoders, assembly or
-# libraries of others. Threaded, as WebDog is; the codecs are given one thread each (media.c). ADR 0120.
+# Part 2, VP8, VP9, Theora, and AV1 by dav1d above; AAC, MP3, Vorbis, Opus, FLAC, PCM), demuxers (MP4/QuickTime,
+# Matroska/WebM, Ogg, MP3, WAV, FLAC, ADTS AAC), their parsers, swscale and swresample; no programs, devices, filters,
+# network, encoders, assembly or libraries of others but dav1d (found by pkg-config in $deps alone). Threaded, as
+# WebDog is; the codecs are given one thread each (media.c). ADR 0120.
 ffs="$(ns_unpack https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 ffmpeg)"
-(cd "$ffs" && quietly configure.log ./configure --prefix="$deps" --enable-cross-compile --target-os=linux --arch=wasm32 --cpu=generic \
-    --cc="$CC" --ar="$AR" --ranlib="$RANLIB" --nm="$WASI_SDK_PATH/bin/llvm-nm" --strip=true --host-cc=gcc \
+(cd "$ffs" && PKG_CONFIG_LIBDIR="$deps/lib/pkgconfig" PKG_CONFIG_PATH= quietly configure.log ./configure --prefix="$deps" --enable-cross-compile --target-os=linux --arch=wasm32 --cpu=generic \
+    --cc="$CC" --ar="$AR" --ranlib="$RANLIB" --nm="$WASI_SDK_PATH/bin/llvm-nm" --strip=true --host-cc=gcc --pkg-config=/usr/bin/pkg-config \
     --extra-cflags="-pthread" --optflags=-O2 --extra-ldflags="-pthread" \
     --disable-asm --disable-inline-asm --disable-x86asm --disable-runtime-cpudetect --disable-debug --disable-doc \
     --disable-autodetect --disable-programs --disable-avdevice --disable-avfilter --disable-network --enable-pthreads \
     --disable-iconv --disable-zlib --disable-lzma --disable-bzlib --disable-everything \
-    --enable-decoder=h264,mpeg4,vp8,vp9,theora,aac,mp3float,mp3,vorbis,opus,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw \
+    --enable-libdav1d --enable-decoder=h264,mpeg4,vp8,vp9,theora,libdav1d,aac,mp3float,mp3,vorbis,opus,flac,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw \
     --enable-demuxer=mov,matroska,mp3,ogg,wav,flac,aac \
-    --enable-parser=h264,mpeg4video,vp8,vp9,aac,mpegaudio,opus,vorbis,flac \
+    --enable-parser=h264,mpeg4video,vp8,vp9,av1,aac,mpegaudio,opus,vorbis,flac \
     --enable-bsf=vp9_superframe_split,aac_adtstoasc --enable-swscale --enable-swresample \
-  && for define in 'CONFIG_GPL 0' 'CONFIG_NONFREE 0' 'CONFIG_VERSION3 0' 'CONFIG_H264_DECODER 1' 'CONFIG_VP9_DECODER 1' 'CONFIG_MATROSKA_DEMUXER 1'; do
+  && for define in 'CONFIG_GPL 0' 'CONFIG_NONFREE 0' 'CONFIG_VERSION3 0' 'CONFIG_H264_DECODER 1' 'CONFIG_VP9_DECODER 1' 'CONFIG_LIBDAV1D_DECODER 1' 'CONFIG_MATROSKA_DEMUXER 1'; do
        grep -q "^#define $define\$" config.h config_components.h || { echo "port: webdog: FFmpeg's configure did not give $define" >&2; exit 1; }
      done \
   && quietly build.log nice make -j"$(nproc)" && quietly install.log make install) || exit 1
@@ -520,7 +543,7 @@ exec $CC -pthread -ossys-sjlj "\$@"
 EOT
 chmod +x "$work/cc"
 # (CFLAGS and LDFLAGS from the environment, which NetSurf's Makefile adds to its own.)
-CFLAGS="-I$deps/include -I$repo/packages/c/include ${WEBDOG_VALIDATE:+-DWEBDOG_VALIDATE=1}" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o $work/paint_svg.o $work/wd_text.o $work/harfbuzz.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lavformat -lavcodec -lswscale -lswresample -lavutil -lSDL2 -llunasvg -lplutovg -licui18n -licuuc -lc++ -lc++abi" \
+CFLAGS="-I$deps/include -I$repo/packages/c/include ${WEBDOG_VALIDATE:+-DWEBDOG_VALIDATE=1}" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o $work/paint_svg.o $work/wd_text.o $work/harfbuzz.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lavformat -lavcodec -ldav1d -lswscale -lswresample -lavutil -lSDL2 -llunasvg -lplutovg -licui18n -licuuc -lc++ -lc++abi" \
 quietly "$work/netsurf.log" nice make -j"$(nproc)" TARGET=framebuffer CC="$work/cc" BUILD_CC=gcc \
   BUILD_CFLAGS="-O2 -w -I$ns_host/include" BUILD_LDFLAGS="-L$ns_host/lib" BUILD_LIBPNG_LDFLAGS="-lpng16 -lz -lm" \
   PKG_CONFIG="$work/pkg-config" QJSC="$qjsc" Q= V=1
@@ -629,6 +652,7 @@ install -m 644 "$lsrc/LICENSE" "$doc/libraries/lunasvg.LICENSE"
 install -m 644 "$hbs/COPYING" "$doc/libraries/harfbuzz.COPYING"
 install -m 644 "$ffs/COPYING.LGPLv2.1" "$doc/libraries/ffmpeg.COPYING.LGPLv2.1"
 install -m 644 "$ffs/LICENSE.md" "$doc/libraries/ffmpeg.LICENSE.md"
+install -m 644 "$d1s/COPYING" "$doc/libraries/dav1d.COPYING"
 install -m 644 "$lsrc/plutovg/LICENSE" "$doc/libraries/plutovg.LICENSE"
 install -m 644 "$lsrc/plutovg/source/FTL.TXT" "$doc/libraries/plutovg.FTL.TXT"
 install -m 644 "$dev/share/doc/icu/LICENSE" "$doc/libraries/icu.LICENSE"
@@ -827,6 +851,10 @@ its libraries are under the MIT licence (libraries/). You may have the complete 
                       1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433). The
                       LGPL-2.1's section 3 lets them be used under the GPL-2.0, as here: they
                       are linked into WebDog statically, and the whole is under the GPL-2.0.
+                      AV1 is decoded by dav1d 1.6.0's library (BSD-2-Clause, libraries/
+                      dav1d.COPYING), unmodified, through FFmpeg's libdav1d decoder:
+                      https://downloads.videolan.org/pub/videolan/dav1d/1.6.0/dav1d-1.6.0.tar.xz,
+                      SHA-256 bf6e056c1260cd0de03bacc41a49c738809750c7c3544ec2629070dc512562b7.
                       This software is based in part on the work of the Independent JPEG Group.
 EOT
 # GPL-2.0 section 2a: which files were changed, by whom and when (each patch names its files; the files

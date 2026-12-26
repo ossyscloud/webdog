@@ -4,12 +4,16 @@
 </head>
 <body style="margin: 0; background: #ffffff">
 <!-- (the clips are components/webdog/tests/media's: made by the image's ffmpeg, as README.md there says) -->
-<video id="v" src="/media/clip.mp4" width="128" height="96" style="position: absolute; left: 0; top: 0"></video>
+<video id="v" muted src="/media/clip.mp4" width="128" height="96" style="position: absolute; left: 0; top: 0"></video>
 <video id="s" style="position: absolute; left: 0; top: 200px; width: 64px"><source src="/media/none.xyz" type="video/x-nothing"><source src="/media/missing.mkv"><source src="/media/clip.mkv" type="video/x-matroska"></video>
 <video id="late" preload="metadata" src="/media/late.mp4" style="position: absolute; left: 200px; top: 200px"></video>
 <video id="auto" autoplay muted loop controls poster="/img/00c000.png?w=64&amp;h=48" src="/media/late.mp4" style="position: absolute; left: 200px; top: 0; width: 160px"></video>
 <audio id="bar" controls src="/media/tone.ogg" style="position: absolute; left: 400px; top: 0"></audio>
 <video id="bad" src="/media/missing.mp4" style="position: absolute; left: 400px; top: 200px; width: 32px"></video>
+<!-- (AV1: a source chosen by its type, and a file of MP4; autoplay with sound, which waits for the user) -->
+<video id="av1w" muted style="position: absolute; left: 0; top: 300px; width: 32px"><source src="/media/av1.webm" type='video/webm; codecs="av01.0.00M.08"'></video>
+<video id="av1m" muted src="/media/av1.mp4" style="position: absolute; left: 40px; top: 300px; width: 32px"></video>
+<video id="loud" autoplay src="/media/late.mp4" style="position: absolute; left: 80px; top: 300px; width: 32px"></video>
 <script>
 var v = document.getElementById("v"), seen = [], times = [];
 ["loadstart", "durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough", "play", "playing", "pause", "seeking", "seeked", "ended", "timeupdate", "volumechange"].forEach(function (t) {
@@ -17,11 +21,12 @@ var v = document.getElementById("v"), seen = [], times = [];
 });
 T("media.can-play-type", function () {
   return v.canPlayType("video/mp4") === "maybe" && v.canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') === "probably" &&
-    v.canPlayType('video/webm; codecs="vp9, opus"') === "probably" && v.canPlayType('video/webm; codecs="av01.0.05M.08"') === "" &&
+    v.canPlayType('video/webm; codecs="vp9, opus"') === "probably" && v.canPlayType('video/webm; codecs="av01.0.05M.08"') === "probably" &&
+    v.canPlayType('video/mp4; codecs="av01.0.05M.08, mp4a.40.2"') === "probably" && v.canPlayType('video/ogg; codecs="av01.0.05M.08"') === "" &&
     v.canPlayType("video/x-nothing") === "" && new Audio().canPlayType("audio/mpeg") === "maybe" || v.canPlayType("video/mp4") + " " + v.canPlayType('video/webm; codecs="av01.0.05M.08"');
 });
 T("media.initial-state", function () {
-  return v.paused === true && v.ended === false && v.readyState === 0 && isNaN(v.duration) && v.currentTime === 0 && v.volume === 1 && v.muted === false &&
+  return v.paused === true && v.ended === false && v.readyState === 0 && isNaN(v.duration) && v.currentTime === 0 && v.volume === 1 && v.muted === true &&
     v.error === null || (v.paused + " " + v.readyState + " " + v.duration);
 });
 v.addEventListener("loadedmetadata", function () {
@@ -105,5 +110,61 @@ var a2 = new Audio("/media/tone.wav");
 a2.muted = true;
 a2.addEventListener("ended", function () { R("media.audio-ended", a2.ended && a2.currentTime > 0.9, String(a2.currentTime)); });
 a2.play().then(function () { R("media.audio-play", !a2.paused, String(a2.paused)); }, function (e) { R("media.audio-play", false, String(e)); });
+// (AV1 in WebM, chosen by its source's type, and in MP4: decoded to their ends)
+[["av1w", "media.av1-webm"], ["av1m", "media.av1-mp4"]].forEach(function (pair) {
+  var e = document.getElementById(pair[0]), name = pair[1]; // (R("media.av1-webm"), R("media.av1-mp4"))
+  e.addEventListener("loadedmetadata", function () {
+    e.addEventListener("ended", function () { R(name, Math.abs(e.duration - 2) < 0.15 && e.videoWidth === 64 && e.currentTime > 1.8, e.duration + " " + e.videoWidth + " " + e.currentTime); });
+    e.play();
+  }, { once: true });
+  e.addEventListener("error", function () { R(name, false, "error " + (e.error && e.error.code)); });
+});
+// (autoplay: with sound it waits for the user (the choice "muted", the default); play() with sound is refused; a
+// muted element that plays is paused when a script unmutes it)
+var loud = document.getElementById("loud");
+loud.addEventListener("canplaythrough", function () {
+  setTimeout(function () {
+    R("media.autoplay-sound-waits", loud.paused && loud.readyState === 4, loud.paused + " " + loud.readyState);
+    loud.play().then(function () { R("media.play-not-allowed", false, "played"); },
+      function (e) { R("media.play-not-allowed", e.name === "NotAllowedError" && loud.paused, e.name + " " + loud.paused); });
+  }, 600);
+}, { once: true });
+var hush = new Audio("/media/tone.wav");
+hush.muted = true;
+hush.play().then(function () {
+  hush.muted = false;
+  setTimeout(function () { R("media.unmute-pauses", hush.paused && !hush.muted, hush.paused + " " + hush.muted); }, 100);
+}, function (e) { R("media.unmute-pauses", false, "rejected " + e); });
+// (range requests, ADR 0121: from a server that takes them, slowly, a seek past what has come asks for that part, and
+// seeks long before the whole would have come (long.wav, 441 kB at 20 kB a second); an index far from the start (late.mp4
+// with 100 kB more in its mdat, at 3 kB a second) is read by a range; a server that says it takes ranges and sends the
+// whole is still played, from what comes)
+var rg = new Audio("/media/long.wav?ranges&rate=20000&key=seek");
+rg.muted = true;
+rg.addEventListener("loadedmetadata", function () {
+  var t0 = Date.now();
+  rg.addEventListener("seeked", function () {
+    var took = Date.now() - t0;
+    fetch("/media-ranges?key=seek").then(function (r) { return r.text(); }).then(function (t) {
+      R("media.range-seek", took < 4000 && Math.abs(rg.currentTime - 8) < 0.05 && /bytes=[1-9][0-9]*-/.test(t), took + " ms, " + rg.currentTime + ", " + t.replace(/\n/g, " "));
+    });
+  }, { once: true });
+  rg.currentTime = 8;
+}, { once: true });
+var rl = document.createElement("video"), rl0 = Date.now();
+rl.muted = true;
+rl.src = "/media/late.mp4?ranges&rate=3000&pad=100000&key=late";
+rl.addEventListener("loadedmetadata", function () {
+  var took = Date.now() - rl0;
+  fetch("/media-ranges?key=late").then(function (r) { return r.text(); }).then(function (t) {
+    R("media.range-moov-at-end", took < 8000 && Math.abs(rl.duration - 2) < 0.15 && /bytes=[1-9][0-9]*-/.test(t), took + " ms, " + rl.duration + ", " + t.replace(/\n/g, " "));
+  });
+});
+var ri = new Audio("/media/long.wav?ranges=ignored&rate=200000");
+ri.muted = true;
+ri.addEventListener("loadedmetadata", function () {
+  ri.addEventListener("seeked", function () { R("media.range-ignored", Math.abs(ri.currentTime - 8) < 0.05, String(ri.currentTime)); }, { once: true });
+  ri.currentTime = 8;
+}, { once: true });
 </script>
 </body></html>

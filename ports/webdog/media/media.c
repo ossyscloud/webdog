@@ -23,7 +23,9 @@
  * Each element a script or the box tree asks about has a record (the node's
  * user data, freed with the node). Its source (the src attribute, else the
  * first source child of a type it can play) is fetched with NetSurf's
- * fetchers into memory, in order, as it comes; a thread of the record's own
+ * fetchers into memory, in order, as it comes, and from a server that takes
+ * range requests also from where a seek wants it (runs of bytes held, ADR
+ * 0121); a thread of the record's own
  * reads it through an AVIOContext (waiting for bytes not yet come), demuxes
  * and decodes with FFmpeg's libraries, converts pictures to the painter's
  * pixels in four slots and writes sound to /dev/dsp (non-blocking, so the
@@ -63,6 +65,7 @@
 #include "utils/log.h"
 #include "utils/corestrings.h"
 #include "utils/nsurl.h"
+#include "utils/nsoption.h"
 #include "netsurf/misc.h"
 #include "netsurf/content.h"
 #include "netsurf/plotters.h"
@@ -80,9 +83,15 @@
 #include "html/private.h"
 #include "html/relayout.h"
 #include "html/media.h"
+#include "javascript/duktape/ossys_scripts.h"
 
 /* The most bytes of a source kept (in memory): larger ones fail. */
 #define MEDIA_MAX_BYTES (512u * 1024 * 1024)
+/* Before the fetch going on has a rate (its first quarter second), bytes
+ * wanted further ahead of it than this are asked for by a range at once. */
+#define MEDIA_NEAR_BYTES (256 * 1024)
+/* With a rate, bytes it would take longer than this to reach are asked for. */
+#define MEDIA_NEAR_SECONDS 2.0
 /* The largest picture converted (larger ones are scaled down to it). */
 #define MEDIA_MAX_W 1920
 #define MEDIA_MAX_H 1080
@@ -109,6 +118,14 @@ struct pktq {
 	int n, cap;
 };
 
+/* Bytes of the source held, from byte `at`: runs are kept in order and apart
+ * (two that meet become one). */
+struct run {
+	int64_t at;
+	uint8_t *data;
+	size_t len, cap;
+};
+
 /* What the element's thread shares with the main thread (under lock), and
  * its own. */
 struct dec {
@@ -116,11 +133,15 @@ struct dec {
 	bool started;
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
-	/* the source's bytes, as they come (the main thread appends) */
-	uint8_t *data;
-	size_t len, cap;
-	int64_t total;		/* the length the server gave, or -1 */
-	bool complete, failed, quit;
+	/* the source's bytes, as they come (the main thread writes) */
+	struct run *runs;
+	int nruns, capruns;
+	size_t held;		/* the bytes the runs hold */
+	int64_t total;		/* the source's length (the server's, or where its whole ended), or -1 */
+	bool failed, quit;
+	bool ranges;		/* the server takes range requests (ADR 0121) */
+	int64_t fpos;		/* where the fetch going on puts its next byte, or -1: none */
+	int64_t want;		/* a byte the thread waits for that is not held, or -1 */
 	/* asked of the thread */
 	bool playing, muted;
 	double volume;
@@ -169,10 +190,25 @@ struct media {
 	nsurl *url;
 	struct fetch *fetch;
 	int redirects;
+	/* the fetch going on (ADR 0121) */
+	int64_t fetch_at;	/* the byte it began at (above 0: asked for by a range) */
+	bool fetch_ranged;	/* it asked for a range */
+	bool fetch_settled;	/* its answer's headers were looked at (at its first byte) */
+	bool fetch_dropped;	/* what it brings is not wanted: it is stopped, by next_fetch */
+	bool answered;		/* a 2xx answer came for the source: its length and the server's ways are known */
+	bool ranges_refused;	/* a range request failed: none is asked for again */
+	double fetch_t0;	/* when its first byte came, and how many came since */
+	size_t fetch_got;
+	int64_t next_at;	/* where next_fetch starts the next fetch, or -1: none */
+	/* what its headers said */
+	int h_status;
+	int64_t h_length, h_range_at, h_range_total;
+	bool h_accept, h_encoded;
 	struct dec *d;
 	int network, ready, error;
 	bool paused, ended, seeking, played, autoplayed, pending_playing, had_data;
 	bool muted, muted_set;
+	bool user_played;	/* the user played or paused it by its controls */
 	double volume;
 	int seek_serial;
 	double current;		/* currentTime when not playing, and the last told */
@@ -203,25 +239,132 @@ static double now(void)
 
 /* --- the bytes ------------------------------------------------------------- */
 
+/* The run holding byte pos, or -1 (under the lock). */
+static int run_at(struct dec *d, int64_t pos)
+{
+	int i;
+	for (i = 0; i < d->nruns && d->runs[i].at <= pos; i++)
+		if (pos < d->runs[i].at + (int64_t) d->runs[i].len)
+			return i;
+	return -1;
+}
+
+/* Bytes that came, for the source from byte at (under the lock): what is held already is passed over, a run is
+ * grown or begun, and runs that come to meet are made one. False if they cannot be kept. */
+static bool store(struct dec *d, int64_t at, const uint8_t *buf, size_t n)
+{
+	while (n > 0) {
+		int i = 0;
+		struct run *r;
+		size_t take = n;
+		int64_t limit;
+		while (i < d->nruns && d->runs[i].at + (int64_t) d->runs[i].len < at)
+			i++;
+		if (i < d->nruns && d->runs[i].at <= at) {
+			int64_t end = d->runs[i].at + (int64_t) d->runs[i].len;
+			if (end > at) {
+				size_t skip = (size_t) (end - at) < n ? (size_t) (end - at) : n;
+				at += skip;
+				buf += skip;
+				n -= skip;
+				continue;
+			}
+		} else {
+			if (d->nruns == d->capruns) {
+				int cap = d->capruns ? d->capruns * 2 : 4;
+				struct run *nr = realloc(d->runs, cap * sizeof *nr);
+				if (nr == NULL)
+					return false;
+				d->runs = nr;
+				d->capruns = cap;
+			}
+			memmove(d->runs + i + 1, d->runs + i, (d->nruns - i) * sizeof *d->runs);
+			d->nruns++;
+			d->runs[i].at = at;
+			d->runs[i].data = NULL;
+			d->runs[i].len = d->runs[i].cap = 0;
+		}
+		r = &d->runs[i];
+		/* (up to the next run) */
+		if (i + 1 < d->nruns && d->runs[i + 1].at - at < (int64_t) take)
+			take = (size_t) (d->runs[i + 1].at - at);
+		if (d->held + take > MEDIA_MAX_BYTES)
+			return false;
+		if (r->len + take > r->cap) {
+			size_t cap = r->cap ? r->cap : 65536;
+			uint8_t *nd;
+			while (cap < r->len + take)
+				cap *= 2;
+			/* (no more room than the bytes up to the next run, or the end, when that is known) */
+			limit = i + 1 < d->nruns ? d->runs[i + 1].at : d->total;
+			if (limit > 0 && limit - r->at >= (int64_t) (r->len + take) && limit - r->at < (int64_t) cap)
+				cap = (size_t) (limit - r->at);
+			nd = realloc(r->data, cap);
+			if (nd == NULL)
+				return false;
+			r->data = nd;
+			r->cap = cap;
+		}
+		memcpy(r->data + r->len, buf, take);
+		r->len += take;
+		d->held += take;
+		at += take;
+		buf += take;
+		n -= take;
+		if (i + 1 < d->nruns && r->at + (int64_t) r->len == d->runs[i + 1].at) {
+			struct run *q = &d->runs[i + 1];
+			if (r->len + q->len > r->cap) {
+				uint8_t *nd = realloc(r->data, r->len + q->len);
+				if (nd == NULL)
+					return false;
+				r->data = nd;
+				r->cap = r->len + q->len;
+			}
+			memcpy(r->data + r->len, q->data, q->len);
+			r->len += q->len;
+			free(q->data);
+			memmove(q, q + 1, (d->nruns - i - 2) * sizeof *q);
+			d->nruns--;
+		}
+	}
+	return true;
+}
+
 static int bytes_read(void *opaque, uint8_t *buf, int size)
 {
 	struct dec *d = opaque;
-	int n;
+	struct run *r;
+	int n, i;
 	pthread_mutex_lock(&d->lock);
-	while (!d->quit && !d->failed && !d->complete &&
-			(size_t) d->pos >= d->len && d->seek_serial == d->cur_serial)
+	for (;;) {
+		if (d->quit) {
+			d->want = -1;
+			pthread_mutex_unlock(&d->lock);
+			return AVERROR_EXIT;
+		}
+		if ((i = run_at(d, d->pos)) >= 0)
+			break;
+		/* (the end; or a seek was asked meanwhile: the demuxer sees an end, and the seek is made; or no fetch going
+		 * on will bring the bytes, and none will be made for them) */
+		if ((d->total >= 0 && d->pos >= d->total) || d->seek_serial != d->cur_serial ||
+				(d->fpos < 0 && !d->ranges && !d->failed)) {
+			d->want = -1;
+			pthread_mutex_unlock(&d->lock);
+			return AVERROR_EOF;
+		}
+		if (d->failed) {
+			d->want = -1;
+			pthread_mutex_unlock(&d->lock);
+			return AVERROR_EXIT;
+		}
+		/* (the main thread looks at what is wanted, and may ask the server for it by a range) */
+		d->want = d->pos;
 		pthread_cond_wait(&d->cond, &d->lock);
-	if (d->quit || (d->failed && (size_t) d->pos >= d->len)) {
-		pthread_mutex_unlock(&d->lock);
-		return AVERROR_EXIT;
 	}
-	if ((size_t) d->pos >= d->len) {
-		/* (complete, or a seek was asked meanwhile: the demuxer sees an end, and the seek is made) */
-		pthread_mutex_unlock(&d->lock);
-		return AVERROR_EOF;
-	}
-	n = (int) ((size_t) size < d->len - d->pos ? (size_t) size : d->len - d->pos);
-	memcpy(buf, d->data + d->pos, n);
+	d->want = -1;
+	r = &d->runs[i];
+	n = (int) ((int64_t) size < r->at + (int64_t) r->len - d->pos ? (int64_t) size : r->at + (int64_t) r->len - d->pos);
+	memcpy(buf, r->data + (d->pos - r->at), n);
 	d->pos += n;
 	pthread_mutex_unlock(&d->lock);
 	return n;
@@ -232,7 +375,7 @@ static int64_t bytes_seek(void *opaque, int64_t offset, int whence)
 	struct dec *d = opaque;
 	int64_t size, to;
 	pthread_mutex_lock(&d->lock);
-	size = d->complete ? (int64_t) d->len : d->total;
+	size = d->total;
 	pthread_mutex_unlock(&d->lock);
 	whence &= ~AVSEEK_FORCE;
 	if (whence == AVSEEK_SIZE)
@@ -825,11 +968,17 @@ static void *dec_thread(void *p)
 static struct dec *dec_create(void)
 {
 	struct dec *d = calloc(1, sizeof *d);
+	/* FFmpeg says nothing on the standard error: its warnings (a damaged packet, a slow colour conversion) are not
+	 * the user's business, and a program's output opens a console for it. (With them on, WebDog at times never quit
+	 * in the page tests, every thread's output stopping in the middle of one of them: ADR 0121.) */
+	av_log_set_level(AV_LOG_QUIET);
 	if (d == NULL)
 		return NULL;
 	pthread_mutex_init(&d->lock, NULL);
 	pthread_cond_init(&d->cond, NULL);
 	d->total = -1;
+	d->fpos = -1;
+	d->want = -1;
 	d->volume = 1;
 	d->duration = NAN;
 	d->vs = d->as = -1;
@@ -884,7 +1033,9 @@ static void dec_destroy(struct dec *d)
 		free(d->slots[i].buf);
 	}
 	free(d->pcm);
-	free(d->data);
+	for (i = 0; i < d->nruns; i++)
+		free(d->runs[i].data);
+	free(d->runs);
 	pthread_mutex_destroy(&d->lock);
 	pthread_cond_destroy(&d->cond);
 	free(d);
@@ -1038,6 +1189,7 @@ static struct media *make(struct dom_node *node, struct html_content *c)
 	m->duration = NAN;
 	m->shown = -1;
 	m->source_index = -1;
+	m->next_at = -1;
 	if (dom_node_get_node_name(node, &name) == DOM_NO_ERR && name != NULL) {
 		m->video = strcasecmp(dom_string_data(name), "video") == 0;
 		dom_string_unref(name);
@@ -1056,7 +1208,7 @@ static struct media *make(struct dom_node *node, struct html_content *c)
 
 static bool codec_known(const char *c, size_t n)
 {
-	static const char *const known[] = { "avc1", "avc3", "mp4v", "mp4a", "vp8", "vp9", "vp08", "vp09", "vorbis",
+	static const char *const known[] = { "avc1", "avc3", "mp4v", "mp4a", "vp8", "vp9", "vp08", "vp09", "av01", "vorbis",
 		"opus", "flac", "mp3", "theora", "1", "Opus", "fLaC", ".mp3", "mp4a.40", "mp4a.69", "mp4a.6B" };
 	size_t i, base = 0;
 	while (base < n && c[base] != '.')
@@ -1078,13 +1230,16 @@ static const char *can_play(const char *type)
 		"audio/flac", "audio/x-flac", "audio/aac", "audio/x-aac", "video/x-matroska", "audio/x-matroska", "audio/opus" };
 	const char *semi = strchr(type, ';'), *codecs;
 	size_t tl = semi ? (size_t) (semi - type) : strlen(type), i;
-	bool known = false;
+	bool known = false, av1_box;
 	while (tl > 0 && type[tl - 1] == ' ')
 		tl--;
 	for (i = 0; i < sizeof types / sizeof types[0] && !known; i++)
 		known = strlen(types[i]) == tl && strncasecmp(type, types[i], tl) == 0;
 	if (!known)
 		return "";
+	/* (AV1 is played from MP4 and WebM (Matroska) alone) */
+	av1_box = (tl == 9 && strncasecmp(type, "video/mp4", 9) == 0) || (tl == 10 && strncasecmp(type, "video/webm", 10) == 0) ||
+		(tl == 16 && strncasecmp(type, "video/x-matroska", 16) == 0);
 	codecs = semi ? strcasestr(semi, "codecs=") : NULL;
 	if (codecs == NULL)
 		return "maybe";
@@ -1099,7 +1254,7 @@ static const char *can_play(const char *type)
 			n++;
 		while (n > 0 && codecs[n - 1] == ' ')
 			n--;
-		if (n > 0 && !codec_known(codecs, n))
+		if (n > 0 && (!codec_known(codecs, n) || (!av1_box && n >= 4 && strncasecmp(codecs, "av01", 4) == 0)))
 			return "";
 		codecs += n;
 		while (*codecs == ' ')
@@ -1175,17 +1330,103 @@ static char *choose(struct media *m, int from, int *index, struct dom_node **sou
 
 /* --- fetching -------------------------------------------------------------------- */
 
-static nserror fetch_begin(struct media *m);
+/* The media's fetches are its own, made with fetch_start as an image's request would be (its Sec-Fetch headers,
+ * cookies, the origin and the relay as for any fetch); a range request only adds "Range: bytes=N-" to them, and
+ * only once the server said it takes them (ADR 0121). */
 
-static void restart(void *p)
+static nserror fetch_begin(struct media *m, int64_t at);
+
+static void fail(struct media *m)
+{
+	struct dec *d = m->d;
+	pthread_mutex_lock(&d->lock);
+	d->failed = true;
+	d->fpos = -1;
+	pthread_cond_broadcast(&d->cond);
+	pthread_mutex_unlock(&d->lock);
+}
+
+/* (Scheduled, never from inside a fetch's own callback:) the fetch going on is stopped, and the next one begun. */
+static void next_fetch(void *p)
 {
 	struct media *m = p;
-	if (m->d != NULL && fetch_begin(m) != NSERROR_OK) {
+	int64_t at = m->next_at;
+	if (m->d == NULL)
+		return;
+	m->next_at = -1;
+	if (m->fetch != NULL) {
+		fetch_abort(m->fetch);
+		m->fetch = NULL;
+	}
+	if (at < 0) {
 		pthread_mutex_lock(&m->d->lock);
-		m->d->failed = true;
+		m->d->fpos = -1;
 		pthread_cond_broadcast(&m->d->cond);
 		pthread_mutex_unlock(&m->d->lock);
+		return;
 	}
+	if (fetch_begin(m, at) != NSERROR_OK)
+		fail(m);
+}
+
+static void fetch_next(struct media *m, int64_t at)
+{
+	m->fetch_dropped = true;
+	m->next_at = at;
+	guit->misc->schedule(0, next_fetch, m);
+}
+
+/* A header's value (after the name and spaces), or NULL if the line is not that header. */
+static const char *header(const char *b, size_t l, const char *name)
+{
+	size_t n = strlen(name);
+	if (l <= n || strncasecmp(b, name, n) != 0)
+		return NULL;
+	b += n;
+	while (*b == ' ' || *b == '\t')
+		b++;
+	return b;
+}
+
+/* The fetch's first byte came: what its answer said is looked at. False if what it brings is not wanted. */
+static bool settle(struct media *m)
+{
+	struct dec *d = m->d;
+	m->fetch_settled = true;
+	if (m->fetch_ranged) {
+		if (m->h_status == 206 && m->h_range_at == m->fetch_at && !m->h_encoded) {
+			pthread_mutex_lock(&d->lock);
+			if (m->h_range_total > 0)
+				d->total = m->h_range_total;
+			pthread_mutex_unlock(&d->lock);
+			return true;
+		}
+		/* (the range was not heeded, and the whole comes: kept from its start, and no range is asked for again;
+		 * else (416, a range not the one asked for, another answer): fetched again whole, as from a server that
+		 * takes no ranges, what is held passed over) */
+		pthread_mutex_lock(&d->lock);
+		d->ranges = false;
+		if (m->h_status == 200)
+			d->fpos = 0;
+		pthread_mutex_unlock(&d->lock);
+		m->fetch_ranged = false;
+		m->ranges_refused = true;
+		if (m->h_status == 200) {
+			m->fetch_at = 0;
+			return true;
+		}
+		fetch_next(m, 0);
+		return false;
+	}
+	if (m->h_status >= 200 && m->h_status < 300) {
+		/* (a length given for bytes that came encoded is not the length of what they decode to) */
+		pthread_mutex_lock(&d->lock);
+		d->total = m->h_length > 0 && !m->h_encoded ? m->h_length : -1;
+		d->ranges = m->h_status == 200 && m->h_accept && d->total > 0 && !m->h_encoded && !m->ranges_refused;
+		pthread_mutex_unlock(&d->lock);
+		m->answered = true;
+	}
+	return true;
 }
 
 static void fetch_cb(const fetch_msg *msg, void *pw)
@@ -1194,55 +1435,89 @@ static void fetch_cb(const fetch_msg *msg, void *pw)
 	struct dec *d = m->d;
 	if (d == NULL)
 		return;
+	if (m->fetch_dropped) {
+		/* (it is being stopped) */
+		if (msg->type == FETCH_FINISHED || msg->type == FETCH_REDIRECT || msg->type == FETCH_ERROR ||
+				msg->type == FETCH_TIMEDOUT || msg->type == FETCH_AUTH || msg->type == FETCH_CERT_ERR ||
+				msg->type == FETCH_SSL_ERR)
+			m->fetch = NULL;
+		return;
+	}
 	switch (msg->type) {
 	case FETCH_HEADER: {
-		const char *b = (const char *) msg->data.header_or_data.buf;
+		const char *b = (const char *) msg->data.header_or_data.buf, *v;
 		size_t l = msg->data.header_or_data.len;
-		if (l > 15 && strncasecmp(b, "Content-Length:", 15) == 0) {
-			long long v = strtoll(b + 15, NULL, 10);
-			pthread_mutex_lock(&d->lock);
-			d->total = v > 0 ? v : -1;
-			pthread_mutex_unlock(&d->lock);
+		if (l > 9 && strncmp(b, "HTTP/", 5) == 0) {
+			/* (a status line: a new answer) */
+			const char *sp = memchr(b, ' ', l);
+			m->h_status = sp != NULL ? atoi(sp + 1) : 0;
+			m->h_length = m->h_range_at = m->h_range_total = -1;
+			m->h_accept = m->h_encoded = false;
+		} else if ((v = header(b, l, "Content-Length:")) != NULL) {
+			m->h_length = strtoll(v, NULL, 10);
+		} else if ((v = header(b, l, "Content-Range:")) != NULL) {
+			/* (bytes first-last/total) */
+			const char *slash;
+			if (strncasecmp(v, "bytes ", 6) == 0 && (m->h_range_at = strtoll(v + 6, NULL, 10)) >= 0 &&
+					(slash = memchr(v, '/', l - (size_t) (v - b))) != NULL && slash[1] != '*')
+				m->h_range_total = strtoll(slash + 1, NULL, 10);
+		} else if ((v = header(b, l, "Accept-Ranges:")) != NULL) {
+			m->h_accept = strncasecmp(v, "bytes", 5) == 0;
+		} else if ((v = header(b, l, "Content-Encoding:")) != NULL) {
+			m->h_encoded = strncasecmp(v, "identity", 8) != 0 && *v != '\r' && *v != '\n' && *v != 0;
 		}
 		break;
 	}
 	case FETCH_DATA: {
 		size_t l = msg->data.header_or_data.len;
+		bool ok, into_held = false;
+		int64_t run_end = -1;
+		if (!m->fetch_settled && !settle(m))
+			break;
+		if (m->fetch_t0 == 0)
+			m->fetch_t0 = now();
+		m->fetch_got += l;
 		pthread_mutex_lock(&d->lock);
-		if (d->len + l > MEDIA_MAX_BYTES) {
-			d->failed = true;
-		} else {
-			if (d->len + l > d->cap) {
-				size_t cap = d->cap ? d->cap : 65536;
-				uint8_t *nd;
-				while (cap < d->len + l) cap *= 2;
-				if (d->total > 0 && (size_t) d->total >= d->len + l && (size_t) d->total < cap)
-					cap = (size_t) d->total;
-				nd = realloc(d->data, cap);
-				if (nd == NULL) {
-					d->failed = true;
-					pthread_cond_broadcast(&d->cond);
-					pthread_mutex_unlock(&d->lock);
-					break;
-				}
-				d->data = nd;
-				d->cap = cap;
+		ok = store(d, d->fpos, msg->data.header_or_data.buf, l);
+		if (ok) {
+			int i;
+			d->fpos += (int64_t) l;
+			/* (come to bytes held already, more than a little of them, from a server that takes ranges: the
+			 * fetch goes on from their end, or stops if that is the end) */
+			if (d->ranges && (i = run_at(d, d->fpos)) >= 0 &&
+					d->runs[i].at + (int64_t) d->runs[i].len - d->fpos > 65536) {
+				into_held = true;
+				run_end = d->runs[i].at + (int64_t) d->runs[i].len;
+				if (d->total >= 0 && run_end >= d->total)
+					run_end = -1;
 			}
-			memcpy(d->data + d->len, msg->data.header_or_data.buf, l);
-			d->len += l;
+		} else {
+			d->failed = true;
 		}
 		pthread_cond_broadcast(&d->cond);
 		pthread_mutex_unlock(&d->lock);
+		if (!ok)
+			fetch_next(m, -1);
+		else if (into_held)
+			fetch_next(m, run_end);
 		break;
 	}
 	case FETCH_FINISHED: {
 		long status = fetch_http_code(m->fetch);
+		bool from_start;
 		m->fetch = NULL;
+		/* (nothing came: an answer with no body; or a range refused, and the whole asked for again) */
+		if (!m->fetch_settled && !settle(m))
+			break;
+		from_start = !m->fetch_ranged;
 		pthread_mutex_lock(&d->lock);
-		if (status >= 400)
+		if (status >= 400) {
 			d->failed = true;
-		else
-			d->complete = true;
+		} else if (from_start && d->fpos >= 0) {
+			/* (the whole came: its length is where it ended) */
+			d->total = d->fpos;
+		}
+		d->fpos = -1;
 		pthread_cond_broadcast(&d->cond);
 		pthread_mutex_unlock(&d->lock);
 		break;
@@ -1251,19 +1526,14 @@ static void fetch_cb(const fetch_msg *msg, void *pw)
 		nsurl *to = NULL;
 		m->fetch = NULL;
 		if (++m->redirects > 10 || nsurl_join(m->url, msg->data.redirect, &to) != NSERROR_OK) {
-			pthread_mutex_lock(&d->lock);
-			d->failed = true;
-			pthread_cond_broadcast(&d->cond);
-			pthread_mutex_unlock(&d->lock);
+			fail(m);
 			break;
 		}
 		nsurl_unref(m->url);
 		m->url = to;
-		pthread_mutex_lock(&d->lock);
-		d->len = 0;
-		d->total = -1;
-		pthread_mutex_unlock(&d->lock);
-		guit->misc->schedule(0, restart, m);
+		/* (the same bytes asked of the new address) */
+		m->next_at = m->fetch_at;
+		guit->misc->schedule(0, next_fetch, m);
 		break;
 	}
 	case FETCH_ERROR:
@@ -1272,38 +1542,111 @@ static void fetch_cb(const fetch_msg *msg, void *pw)
 	case FETCH_CERT_ERR:
 	case FETCH_SSL_ERR:
 		m->fetch = NULL;
-		pthread_mutex_lock(&d->lock);
-		d->failed = true;
-		pthread_cond_broadcast(&d->cond);
-		pthread_mutex_unlock(&d->lock);
+		if (m->fetch_ranged && m->answered) {
+			/* (a range that failed: the whole fetched again, as from a server that takes none) */
+			pthread_mutex_lock(&d->lock);
+			d->ranges = false;
+			pthread_mutex_unlock(&d->lock);
+			m->ranges_refused = true;
+			m->fetch_dropped = true;
+			m->next_at = 0;
+			guit->misc->schedule(0, next_fetch, m);
+			break;
+		}
+		fail(m);
 		break;
 	default:
 		break;
 	}
 }
 
-static nserror fetch_begin(struct media *m)
+/* A fetch of the source from byte at (0: the whole, as any fetch; above 0: a range). */
+static nserror fetch_begin(struct media *m, int64_t at)
 {
 	nsurl *ref = m->html != NULL ? content_get_url(&m->html->base) : NULL;
 	const char *h[8];
 	char *meta[4];
+	char range[48];
 	int nmeta, k = 0, i;
 	nserror e;
 	nmeta = llcache_fetch_metadata(m->url, ref, 0, m->video ? "video" : "audio", "no-cors", false, meta);
 	for (i = 0; i < nmeta && k < 6; i++)
 		h[k++] = meta[i];
+	if (at > 0) {
+		snprintf(range, sizeof range, "Range: bytes=%lld-", (long long) at);
+		h[k++] = range;
+	}
 	h[k] = NULL;
+	m->fetch_at = at;
+	m->fetch_ranged = at > 0;
+	m->fetch_settled = false;
+	m->fetch_dropped = false;
+	m->fetch_t0 = 0;
+	m->fetch_got = 0;
+	m->h_status = 0;
+	m->h_length = m->h_range_at = m->h_range_total = -1;
+	m->h_accept = m->h_encoded = false;
+	pthread_mutex_lock(&m->d->lock);
+	m->d->fpos = at;
+	pthread_cond_broadcast(&m->d->cond);
+	pthread_mutex_unlock(&m->d->lock);
 	e = fetch_start(m->url, ref, fetch_cb, m, false, NULL, NULL, true, false, h, &m->fetch);
 	for (i = 0; i < nmeta; i++)
 		free(meta[i]);
+	if (e != NSERROR_OK) {
+		m->fetch = NULL;
+		pthread_mutex_lock(&m->d->lock);
+		m->d->fpos = -1;
+		pthread_mutex_unlock(&m->d->lock);
+	}
+	if (at > 0 && m->network == NET_IDLE) {
+		/* (fetching again) */
+		m->network = NET_LOADING;
+		m->last_progress = now();
+	}
 	return e;
+}
+
+/* (The main thread, while the media is busy:) bytes the thread waits for, from a server that takes ranges, that the
+ * fetch going on will not bring soon (behind it, or further ahead than it brings in MEDIA_NEAR_SECONDS), are asked for
+ * by a range: the fetch going on is stopped, as a browser's is. */
+static void want_bytes(struct media *m)
+{
+	struct dec *d = m->d;
+	int64_t want, fpos;
+	bool ranges, far = false;
+	pthread_mutex_lock(&d->lock);
+	want = d->want;
+	fpos = d->fpos;
+	ranges = d->ranges && !d->failed;
+	if (want >= 0 && run_at(d, want) >= 0)
+		want = -1;
+	pthread_mutex_unlock(&d->lock);
+	if (want < 0 || !ranges || m->next_at >= 0 || (m->fetch_dropped && m->fetch != NULL))
+		return;
+	if (fpos < 0 || m->fetch == NULL || want < m->fetch_at || want < fpos) {
+		far = true;
+	} else {
+		double t = now() - m->fetch_t0;
+		if (m->fetch_t0 > 0 && t >= 0.25 && m->fetch_got > 0)
+			far = (double) (want - fpos) > m->fetch_got / t * MEDIA_NEAR_SECONDS;
+		else
+			far = want - fpos > MEDIA_NEAR_BYTES;
+	}
+	if (far) {
+		m->next_at = want;
+		m->fetch_dropped = true;
+		guit->misc->schedule(-1, next_fetch, m);
+		next_fetch(m);
+	}
 }
 
 /* --- loading and stopping ---------------------------------------------------- */
 
 static void stop(struct media *m)
 {
-	guit->misc->schedule(-1, restart, m);
+	guit->misc->schedule(-1, next_fetch, m);
+	m->next_at = -1;
 	if (m->fetch != NULL) {
 		fetch_abort(m->fetch);
 		m->fetch = NULL;
@@ -1343,7 +1686,9 @@ static bool load_from(struct media *m, int from)
 	}
 	m->d->volume = m->volume;
 	m->d->muted = m->muted;
-	if (fetch_begin(m) != NSERROR_OK)
+	m->answered = m->ranges_refused = false;
+	m->next_at = -1;
+	if (fetch_begin(m, 0) != NSERROR_OK)
 		m->d->failed = true;
 	dec_start(m->d);
 	queue_event(m, "loadstart");
@@ -1445,6 +1790,23 @@ static void seek(struct media *m, double t)
 	queue_event(m, "seeking");
 	queue_event(m, "timeupdate");
 	schedule_tick(m);
+}
+
+/* --- autoplay ------------------------------------------------------------------- */
+
+/* Whether the media may play now with no act of the user's asking for it (the option autoplay, in WebDog's Choices):
+ * "muted" (the default, as browsers have it) lets it play muted, and with sound once the user has acted on its page (a
+ * click or a key in it, or in a page of its origin above it, or on its own controls); "always" lets it play with sound
+ * from the start; "never" lets nothing play before the user has acted on the page, muted or not. */
+static bool may_play(struct media *m)
+{
+	const char *choice = nsoption_charp(autoplay);
+	bool acted = m->user_played || (m->html != NULL && ossys_native_user_acted(m->html));
+	if (choice != NULL && strcasecmp(choice, "always") == 0)
+		return true;
+	if (choice != NULL && strcasecmp(choice, "never") == 0)
+		return acted;
+	return m->muted || acted;
 }
 
 /* play(): false if there is no source at all. */
@@ -1564,17 +1926,16 @@ static void tick_body(struct media *m)
 		bool meta, ready, drained, has_video;
 		int vw, vh, error, done;
 		double duration, end;
-		size_t len;
-		int64_t total;
-		bool complete, failed;
+		bool fetching, failed, waiting;
 		pthread_mutex_lock(&d->lock);
 		meta = d->meta; ready = d->ready; drained = d->drained; has_video = d->has_video;
 		vw = d->vw; vh = d->vh; error = d->error; done = d->done_serial;
 		duration = d->duration; end = d->end_time;
-		len = d->len; total = d->total; complete = d->complete; failed = d->failed;
+		fetching = d->fpos >= 0; failed = d->failed; waiting = d->want >= 0 && d->ranges;
 		pthread_mutex_unlock(&d->lock);
-		(void) total;
-		(void) len;
+		if (!failed)
+			want_bytes(m);
+		fetching = fetching || m->fetch != NULL || m->next_at >= 0;
 		if (error != 0 || (failed && !meta)) {
 			struct dom_node *source = m->source;
 			int index = m->source_index;
@@ -1616,7 +1977,7 @@ static void tick_body(struct media *m)
 				seek(m, at);
 			}
 		}
-		if (m->network == NET_LOADING && (complete || failed)) {
+		if (m->network == NET_LOADING && (!fetching || failed)) {
 			m->network = NET_IDLE;
 			queue_event(m, "progress");
 			queue_event(m, "suspend");
@@ -1647,7 +2008,9 @@ static void tick_body(struct media *m)
 			queue_event(m, "canplaythrough");
 			if (!m->autoplayed && m->paused && has_attr(node, "autoplay")) {
 				m->autoplayed = true;
-				play(m);
+				/* (as the autoplay choice allows: else it waits for play() or the user) */
+				if (may_play(m))
+					play(m);
 			}
 		}
 		/* the picture due */
@@ -1704,7 +2067,7 @@ static void tick_body(struct media *m)
 			queue_event(m, "timeupdate");
 			told_time = true;
 		}
-		busy = !m->paused || m->seeking || m->network == NET_LOADING || m->ready < HAVE_ENOUGH_DATA;
+		busy = !m->paused || m->seeking || m->network == NET_LOADING || m->ready < HAVE_ENOUGH_DATA || waiting;
 	}
 	if (changed || (told_time && (has_attr(node, "controls") || !m->video)))
 		redraw(m);
@@ -1954,6 +2317,7 @@ bool media_clicked(struct html_content *c, struct dom_node *node, int x, int y)
 		int pad = 8, icon = BAR - 16;
 		int x0 = cx + 2 * pad + icon, x1 = cx + w - pad;
 		if (x < cx + 2 * pad + icon) {
+			m->user_played = true;
 			if (m->paused) play(m); else pause_(m);
 		} else if (x1 > x0 && isfinite(m->duration) && m->duration > 0) {
 			/* (the track ends before the time's text: near enough, for a click) */
@@ -1964,6 +2328,7 @@ bool media_clicked(struct html_content *c, struct dom_node *node, int x, int y)
 		return true;
 	}
 	if (m->video) {
+		m->user_played = true;
 		if (m->paused) play(m); else pause_(m);
 		redraw(m);
 		return true;
@@ -2039,7 +2404,8 @@ duk_ret_t media_native(duk_context *ctx)
 		load(m);
 		return 0;
 	case OP_PLAY:
-		duk_push_int(ctx, play(m) ? 0 : 1);
+		/* (2: not allowed, as the autoplay choice has it, until the user acts on the page) */
+		duk_push_int(ctx, !may_play(m) ? 2 : play(m) ? 0 : 1);
 		return 1;
 	case OP_PAUSE:
 		pause_(m);
@@ -2060,6 +2426,9 @@ duk_ret_t media_native(duk_context *ctx)
 				pthread_mutex_unlock(&m->d->lock);
 			}
 			queue_event(m, "volumechange");
+			/* (unmuted by a script while it may play only muted: paused, as browsers do) */
+			if (!muted && !m->paused && !may_play(m))
+				pause_(m);
 		}
 		return 0;
 	}

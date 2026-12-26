@@ -61,5 +61,8 @@ bool ossys_native_activate(struct html_content *c, struct dom_node *node);
 /* The user's activation of a page (a click, a key): a frame of another origin may then navigate the top window for a
  * while (n_navigate_window). */
 void ossys_native_user_activation(struct html_content *c);
+/* Whether the user has ever acted on a page (a click, a key), or on a page of its origin above it (html/media.c: media
+ * with sound may then start without being asked for by the user just then). */
+bool ossys_native_user_acted(struct html_content *c);
 
 #endif

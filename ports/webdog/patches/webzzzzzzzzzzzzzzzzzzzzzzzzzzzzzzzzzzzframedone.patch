@@ -1,0 +1,23 @@
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -53,6 +53,8 @@
+ #include "javascript/js.h"
+ 
+ #include "desktop/browser_private.h"
++/* (OSSys) javascript/duktape/ossys_native.c */
++void ossys_native_frame_done(struct browser_window *bw);
+ #include "desktop/scrollbar.h"
+ #include "desktop/gui_internal.h"
+ #include "desktop/download.h"
+@@ -1540,6 +1542,11 @@
+ 		assert(bw->current_content == c);
+ 
+ 		res = browser_window_content_done(bw);
++		/* (OSSys: a frame showing what is not an HTML page (text, a
++		 * picture), which has no script to tell its element of its load
++		 * as a page does: its element hears of it, ossys_native.c) */
++		if (bw->parent != NULL && content_get_type(c) != CONTENT_HTML)
++			ossys_native_frame_done(bw);
+ 		break;
+ 
+ 	case CONTENT_MSG_ERROR:

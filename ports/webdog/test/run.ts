@@ -273,6 +273,29 @@ const preflights = new Map<string, number>();
 // (Fetch metadata, fetchmeta.html: /sfm/<key>.<ext> and /sfm-redirect?key=&to= keep the Sec-Fetch headers of the requests to them
 // ("dest mode site user", - for a header that was not sent) under their key (each different set once), and /sfm-seen?key= says what was kept.)
 const metaSeen = new Map<string, string[]>();
+// (media.html: the Range of each request for a clip asked for with ?key=, by key)
+const mediaRanges = new Map<string, string[]>();
+function longWav(): Buffer {
+  const rate = 22050, n = rate * 10, b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
+  b.write("data", 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(8000 * Math.sin(2 * Math.PI * 440 * i / rate)), 44 + i * 2);
+  return b;
+}
+function padMdat(mp4: Buffer, pad: number): Buffer {
+  for (let at = 0; at + 8 <= mp4.length;) {
+    const size = mp4.readUInt32BE(at), kind = mp4.toString("latin1", at + 4, at + 8);
+    if (size < 8) break;
+    if (kind === "mdat") {
+      const head = Buffer.from(mp4.subarray(at, at + 8));
+      head.writeUInt32BE(size + pad, 0);
+      return Buffer.concat([mp4.subarray(0, at), head, mp4.subarray(at + 8, at + size), Buffer.alloc(pad), mp4.subarray(at + size)]);
+    }
+    at += size;
+  }
+  return mp4;
+}
 const beacons = new Map<string, string>();
 const metaKept = (req: import("node:http").IncomingMessage, key: string) =>
   metaSeen.set(key, [...new Set([...(metaSeen.get(key) ?? []), ["dest", "mode", "site", "user"].map((n) => req.headers[`sec-fetch-${n}`] ?? "-").join(" ")])]);
@@ -347,11 +370,45 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
   if (url.pathname.startsWith("/media/")) {
     const file = new URL(`../../../tests/media/${url.pathname.slice(7).replace(/[^a-z0-9.-]/gi, "")}`, import.meta.url);
     const types: Record<string, string> = { mp4: "video/mp4", mkv: "video/x-matroska", wav: "audio/wav", ogg: "audio/ogg", webm: "audio/webm" };
-    if (!existsSync(file)) { res.writeHead(404, { "content-type": "text/plain" }); res.end("not found"); return; }
-    // (?chunked: no Content-Length, so a length guessed is no more than that)
-    const body = readFileSync(file), type = types[url.pathname.split(".").pop()!] ?? "application/octet-stream";
-    res.writeHead(200, url.searchParams.has("chunked") ? { "content-type": type } : { "content-type": type, "content-length": String(body.length) }); res.end(body); return;
+    // (long.wav is made here: 10 s of a 440 Hz tone, 22050 Hz, 16 bits, one channel: 441 kB, far more than FFmpeg reads
+    // through rather than seek)
+    const made = url.pathname === "/media/long.wav";
+    if (!made && !existsSync(file)) { res.writeHead(404, { "content-type": "text/plain" }); res.end("not found"); return; }
+    // (?chunked: no Content-Length, so a length guessed is no more than that. ?ranges: Accept-Ranges, and a Range of
+    // bytes=N- answered with 206 (?ranges=ignored: said, and the whole sent all the same). ?rate=N: N bytes a second, in
+    // tenths. ?key=K: each request's Range kept, for /media-ranges?key=K. ?pad=N: an MP4's mdat made N bytes longer at
+    // its end (nothing refers to them), so that its index after it is far from its start.)
+    let body = made ? longWav() : readFileSync(file);
+    const pad = Number(url.searchParams.get("pad") ?? 0);
+    if (pad > 0) body = padMdat(body, pad);
+    const type = types[url.pathname.split(".").pop()!] ?? "application/octet-stream";
+    const ranges = url.searchParams.get("ranges"), rate = Number(url.searchParams.get("rate") ?? 0), key = url.searchParams.get("key");
+    if (key) mediaRanges.set(key, [...(mediaRanges.get(key) ?? []), req.headers.range ?? "whole"]);
+    const headers: Record<string, string> = { "content-type": type };
+    let status = 200, start = 0;
+    if (ranges !== null) headers["accept-ranges"] = "bytes";
+    const asked = /^bytes=(\d+)-$/.exec(req.headers.range ?? "");
+    if (ranges === "" && asked) {
+      start = Number(asked[1]);
+      if (start >= body.length) { res.writeHead(416, { "content-range": `bytes */${body.length}` }); res.end(); return; }
+      status = 206;
+      headers["content-range"] = `bytes ${start}-${body.length - 1}/${body.length}`;
+    }
+    const part = body.subarray(start);
+    if (!url.searchParams.has("chunked")) headers["content-length"] = String(part.length);
+    res.writeHead(status, headers);
+    if (!(rate > 0)) { res.end(part); return; }
+    let at = 0;
+    const step = Math.max(1, Math.round(rate / 10));
+    const timer = setInterval(() => {
+      const n = part.subarray(at, at + step);
+      at += n.length;
+      if (at >= part.length) { clearInterval(timer); res.end(n); } else res.write(n);
+    }, 100);
+    res.on("close", () => clearInterval(timer));
+    return;
   }
+  if (url.pathname === "/media-ranges") { res.writeHead(200, { "content-type": "text/plain" }); res.end((mediaRanges.get(url.searchParams.get("key") ?? "") ?? []).join("\n")); return; }
   if (url.pathname === "/data.json") { res.writeHead(200, { "content-type": "application/json" }); res.end('{"hello":"world","n":3}'); return; }
   // (/beacon?key=: keeps what a POST brought, "<type> <body>"; /beacon-seen?key= says it, or "-")
   if (url.pathname === "/beacon" || url.pathname === "/beacon-seen") {

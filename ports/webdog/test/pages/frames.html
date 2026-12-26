@@ -120,6 +120,11 @@ setTimeout(function () {
   });
 }, 4000);
 </script>
+<!-- (A frame showing a text/plain document, which has no script of its own: its element hears load all the same.) -->
+<iframe id="plain" class="side" style="top: 200px; visibility: hidden" src="modplain.js"></iframe>
+<script>
+document.getElementById("plain").addEventListener("load", function () { R("frames.text-plain-load", true); });
+</script>
 <!-- (Frames that would nest without end: one that names its own page under a <base> elsewhere, two that name each
 other, and one that names itself with another query each time, which stops at eight deep. Each counts its loads.) -->
 <div style="display: none"><iframe src="framenest.html?self"></iframe><iframe src="framenest.html?loopa"></iframe><iframe src="framenest.html?deep=1"></iframe></div>
