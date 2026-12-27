@@ -5004,6 +5004,21 @@ if (N.trace) {
 	const said = new Set();
 	const once = (...a) => { const k = a.join(" "); if (!said.has(k)) { said.add(k); line(...a); } };
 	const callers = () => String(new Error().stack).split("\n").slice(2, 5).map((l) => l.trim().replace(/\?ray=\w+/, "").slice(0, 140)).join(" < ");
+	/* (The largest video, or a player's box, in this document, where and how big: "trace: media-box x y w h <page>",
+	 * when it changes, for the scoreboard's --click video. Not those in a shadow tree, which the selector does not
+	 * reach.) */
+	{
+		let last = "";
+		G.setInterval(() => {
+			let best = null, area = 0;
+			for (const e of document.querySelectorAll("video, .html5-video-player")) {
+				const r = e.getBoundingClientRect();
+				if (r.width * r.height > area) { area = r.width * r.height; best = r; }
+			}
+			const now = best ? [best.left, best.top, best.width, best.height].map(Math.round).join(" ") : "";
+			if (now && now !== last) { last = now; line("media-box", now, where()); }
+		}, 1000);
+	}
 	const fetch0 = N.fetch;
 	N.fetch = function (method, url, headers, body, done) {
 		line("request", method, String(url).slice(0, 200), body == null ? "" : `(${String(body).length} chars)`, "from", where());

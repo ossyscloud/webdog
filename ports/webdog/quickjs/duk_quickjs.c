@@ -147,17 +147,22 @@ struct objdata {
 
 /* A call into JavaScript begins or ends, on thread t. */
 static void enter_stack(JSRuntime *rt);
+/* (webzdiag.c: tasks' and scripts' time, with WEBDOG_TRACE) */
+static void wz_task(int begins);
+static uint64_t wz_clock(void);
+static void wz_timed(const char *what, const char *name, uint64_t since);
+static void wz_running(char *name, size_t size);
 static void js_enter(duk_context *t)
 {
 	struct heap *h = t->heap;
-	if (running == 0) { enter_stack(h->rt); running_heap = h; running_thread = t; task_count++; }
+	if (running == 0) { enter_stack(h->rt); running_heap = h; running_thread = t; task_count++; wz_task(1); }
 	running++;
 	h->depth++;
 }
 static void js_leave(struct heap *h)
 {
 	h->depth--;
-	if (--running == 0) { running_heap = NULL; running_thread = NULL; }
+	if (--running == 0) { running_heap = NULL; running_thread = NULL; wz_task(0); }
 }
 
 static void run_pending(struct heap *heap);
@@ -1184,9 +1189,12 @@ static bool call_on_stack(duk_context *ctx, duk_idx_t nargs, bool method, JSValu
 	/* (QuickJS measures its stack from where it was entered first; NetSurf enters it from
 	 * different depths of its own stack: measure from here.) */
 	js_enter(ctx);
+	char timed[160];
+	uint64_t since = wz_clock();
 	if (JS_VALUE_GET_TAG(fn) == JS_TAG_FUNCTION_BYTECODE || JS_VALUE_GET_TAG(fn) == JS_TAG_MODULE) {
 		/* Compiled source (duk_pcompile): run it as a script; its completion value is the result. */
 		bool module = JS_VALUE_GET_TAG(fn) == JS_TAG_MODULE;
+		wz_running(timed, sizeof timed);
 		r = JS_EvalFunction(ctx->qc, JS_DupValue(ctx->qc, fn));
 		/* (A module's evaluation is a promise: one that failed at once is thrown, as a script's
 		 * error is, not left as a rejection.) */
@@ -1197,6 +1205,7 @@ static bool call_on_stack(duk_context *ctx, duk_idx_t nargs, bool method, JSValu
 			JS_Throw(ctx->qc, reason);
 			r = JS_EXCEPTION;
 		}
+		wz_timed("run", timed, since);
 	} else {
 		r = JS_Call(ctx->qc, fn, this_val, nargs, argv);
 	}
@@ -1277,6 +1286,7 @@ static duk_int_t compile(duk_context *ctx, duk_uint_t flags, const char *src, si
 	JSValue r;
 	if (running == 0) enter_stack(ctx->heap->rt);
 	wz_script(name, src, len);
+	uint64_t since = wz_clock();
 	if (flags & DUK_COMPILE_FUNCTION) {
 		/* A function's source, "function (...) {...}": evaluated in parentheses, it is the function. */
 		char *wrapped = malloc(len + 3);
@@ -1297,6 +1307,7 @@ static duk_int_t compile(duk_context *ctx, duk_uint_t flags, const char *src, si
 		r = JS_Eval(ctx->qc, copy, len, module ? name + 7 : name, (module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL) | JS_EVAL_FLAG_COMPILE_ONLY);
 		free(copy);
 	}
+	wz_timed("compile", name, since);
 	free(name);
 	duk_pop(ctx);
 	if (JS_IsException(r)) {

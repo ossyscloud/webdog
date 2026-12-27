@@ -254,6 +254,8 @@ struct JSContext *duk_quickjs_context(duk_context *ctx);
 int duk_quickjs_depth(duk_context *ctx);
 int duk_quickjs_running_here(duk_context *ctx);
 uint64_t duk_quickjs_task_start(uint64_t now);
+/* The time in script so far, in milliseconds; 0 without WEBDOG_TRACE (webzdiag.c). */
+double duk_quickjs_script_ms(void);
 /* The thread whose call into JavaScript is the outermost now (the script that, browsers would say, is the
  * incumbent), or NULL when none is running. */
 duk_context *duk_quickjs_incumbent(void);

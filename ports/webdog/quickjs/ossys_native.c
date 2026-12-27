@@ -4256,6 +4256,13 @@ static duk_ret_t n_mutation_info(duk_context *ctx)
 /* (intl.c, OSSys's Intl on ICU: Intl, and the built-ins' locale methods, made when a page first uses them.) */
 void ossys_intl_install(JSContext *ctx);
 
+/* scriptMs(): the time in script so far, in milliseconds (WEBDOG_TRACE; webzdiag.c). */
+static duk_ret_t n_script_ms(duk_context *ctx)
+{
+	duk_push_number(ctx, duk_quickjs_script_ms());
+	return 1;
+}
+
 /* traceLine(text): a "trace:" line in the log (WEBDOG_TRACE; webzdiag.c). */
 static duk_ret_t n_trace_line(duk_context *ctx)
 {
@@ -4316,6 +4323,8 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 	duk_put_prop_string(ctx, -2, "trace");
 	duk_push_c_function(ctx, n_trace_line, 1);
 	duk_put_prop_string(ctx, -2, "traceLine");
+	duk_push_c_function(ctx, n_script_ms, 0);
+	duk_put_prop_string(ctx, -2, "scriptMs");
 	duk_def_prop(ctx, -3, DUK_DEFPROP_HAVE_VALUE | DUK_DEFPROP_HAVE_ENUMERABLE | DUK_DEFPROP_HAVE_WRITABLE |
 		     DUK_DEFPROP_HAVE_CONFIGURABLE | DUK_DEFPROP_CONFIGURABLE);
 	duk_pop(ctx);

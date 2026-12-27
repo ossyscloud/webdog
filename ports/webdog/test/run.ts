@@ -71,7 +71,7 @@ const opt = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? ar
 const listAfter = (name: string) => {
   const out: string[] = [];
   for (let i = argv.indexOf(name) + 1; i < argv.length; i++) {
-    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace"].includes(argv[i]!)) i++; continue; }
+    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace", "--click", "--after"].includes(argv[i]!)) i++; continue; }
     out.push(argv[i]!);
   }
   return out;
@@ -1162,7 +1162,11 @@ async function addressBar(id: number, out: () => string): Promise<void> {
  * pictures of the same pages and index.html (a row a site) and prints the summary. Options: --wait S (the longest
  * wait for a site to settle, 30), --save TAG (a suffix for the files), --dir NAME, --missing (sets WEBDOG_MISSING,
  * which a program with the hook, built from webzdiag, logs by), --trace N (sets WEBDOG_TRACE: webzdiag.c's "trace:"
- * lines), --no-report. A word that begins with / is a page of the suite's. */
+ * lines), --no-report, --click X,Y or --click video (once the page has settled and its first picture is taken, a
+ * click at that point of the page area, or at the middle of the largest video or player's box, which a program
+ * traced tells of in "trace: media-box" lines: so needs --trace), --after S (with or without --click: the page is
+ * then left S seconds more, 20 with --click alone, and a picture more is taken, <name>-after.png, in place of the
+ * scrolled ones: for a page that plays). A word that begins with / is a page of the suite's. */
 async function sites(urls: string[]): Promise<void> {
   // (The window's page area under the toolbar and beside the scroll bar; the wheel notches that scroll about a screen: 100 pixels each, so 600 and 1200 pixels down.)
   const PAGE = { x: 0, y: 30, w: 944, h: 592 }, SCREEN_NOTCHES = 6;
@@ -1181,7 +1185,7 @@ async function sites(urls: string[]): Promise<void> {
     const u = new URL(url);
     const name = (given.startsWith("/") ? given.slice(1) : u.hostname.replace(/^www\./, "") + (u.pathname === "/" ? "" : u.pathname)).replace(/\W+/g, "-").replace(/-$/, "");
     const t0 = performance.now();
-    let doneMs = -1, settled = false, crashed = false, begun = 0, ended = 0, pictures = 0, full = "", closedAt = 0;
+    let doneMs = -1, settled = false, crashed = false, begun = 0, ended = 0, pictures = 0, full = "", closedAt = 0, clicked = "";
     // (-v: its log, from which the fetches are counted; WEBDOG_ARGS: more of its options. WEBDOG_QUIET=1 leaves the log
     // out, which costs time of its own, for timings: the page is then given the whole of --wait.)
     const r = await webdog(`${process.env.WEBDOG_QUIET ? "" : "-v "}${process.env.WEBDOG_ARGS ?? ""} ${url}`.trim(), async (since, out) => {
@@ -1206,13 +1210,13 @@ async function sites(urls: string[]): Promise<void> {
         await sleep(200);
       }
       doneMs = Math.round(settled ? quiet - t1 : performance.now() - t1);
-      const shoot = async (n: number) => {
+      const shoot = async (n: number | string) => {
         const sf = surface(id);
         if (!sf) return;
         const px = new Uint8Array(PAGE.w * PAGE.h * 4);
         for (let y = 0; y < PAGE.h; y++) px.set(sf.pixels.subarray(((y + PAGE.y) * sf.width + PAGE.x) * 4, ((y + PAGE.y) * sf.width + PAGE.x + PAGE.w) * 4), y * PAGE.w * 4);
         writeFileSync(new URL(`${name}${tag}-${n}.png`, dir), png({ pixels: px, width: PAGE.w, height: PAGE.h }));
-        pictures = Math.max(pictures, n + 1);
+        if (typeof n === "number") pictures = Math.max(pictures, n + 1);
       };
       // (A page that has fetched everything may not have painted yet, and one being built again is blank for a
       // moment: a picture waits until the page area is not all one colour, for so long.)
@@ -1233,11 +1237,27 @@ async function sites(urls: string[]): Promise<void> {
         await painted(12000);
         await sleep(1000);
         await shoot(0);
+        const click = opt("--click");
         const act = async (kind: string, more: Record<string, unknown> = {}, ms = 120) => {
           s.host.user({ type: "input", id, kind, x: 0, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", ...more } as never);
           await sleep(ms);
         };
         await act("focus-in");
+        if (click || opt("--after")) {
+          // (The box the top document last told of, not a frame's, whose places are its own.)
+          const boxes = [...out().matchAll(/^trace: media-box (-?\d+) (-?\d+) (\d+) (\d+) (\S+)/gm)].filter((m) => new URL(m[5]!).host === new URL(url).host);
+          const box = boxes[boxes.length - 1];
+          const at = !click ? null : /^\d+,\d+$/.test(click) ? { x: Number(click.split(",")[0]), y: Number(click.split(",")[1]) } : box ? { x: Number(box[1]) + (Number(box[3]) >> 1), y: Number(box[2]) + (Number(box[4]) >> 1) } : null;
+          if (at && at.x >= 0 && at.x < PAGE.w && at.y >= 0 && at.y < PAGE.h) {
+            const p = { x: PAGE.x + at.x, y: PAGE.y + at.y };
+            clicked = `${at.x},${at.y}`;
+            await act("pointer-move", p);
+            await act("pointer-down", { ...p, button: 1, buttons: 1, clicks: 1 });
+            await act("pointer-up", { ...p, button: 1 });
+          } else if (click) clicked = "nowhere";
+          for (const until = performance.now() + Number(opt("--after") ?? 20) * 1000; performance.now() < until && !crashed; await sleep(500)) if (scan()) crashed = true;
+          if (!crashed) await shoot("after");
+        } else {
         await act("pointer-move", { x: PAGE.w >> 1, y: PAGE.y + (PAGE.h >> 1) });
         for (const n of [1, 2]) {
           for (let i = 0; i < SCREEN_NOTCHES; i++) await act("wheel", { x: PAGE.w >> 1, y: PAGE.y + (PAGE.h >> 1), dy: -1 }, 60);
@@ -1245,6 +1265,7 @@ async function sites(urls: string[]): Promise<void> {
           if (scan()) { crashed = true; break; }
           await painted(4000);
           await shoot(n);
+        }
         }
       }
       if (!crashed) { s.host.user({ type: "window-close-request", id }); closedAt = performance.now(); }
@@ -1260,9 +1281,9 @@ async function sites(urls: string[]): Promise<void> {
     const exit = /Return code (\d+)/.exec(out)?.[1];
     const status = crashed || (exit && exit !== "0" && r.problems.some((p) => /crash|fail/.test(p))) ? "crash" : doneMs < 0 ? "nowindow" : settled ? "done" : "fetching";
     results[name] = { url, name, status, exit: exit === undefined ? null : Number(exit), doneMs, started: begun, finished: ended, pictures,
-      errors: [...groups].map(([message, count]) => ({ message, count })).sort((a, b) => b.count - a.count), missing, ms: Math.round(performance.now() - t0), quitMs, tag };
+      errors: [...groups].map(([message, count]) => ({ message, count })).sort((a, b) => b.count - a.count), missing, ms: Math.round(performance.now() - t0), quitMs, tag, ...(clicked ? { clicked } : {}) };
     writeFileSync(resultsFile, JSON.stringify(results, null, 1));
-    console.log(`${name}: ${status}${status === "crash" ? ` (exit ${exit})` : ""}, settled in ${doneMs} ms (${begun} fetches begun, ${ended} finished); ${[...groups.values()].reduce((a, b) => a + b, 0)} script errors in ${groups.size} kinds; quit ${quitMs} ms after the close${missing.length ? `; ${missing.length} missing names` : ""}`);
+    console.log(`${name}: ${status}${status === "crash" ? ` (exit ${exit})` : ""}, settled in ${doneMs} ms (${begun} fetches begun, ${ended} finished); ${[...groups.values()].reduce((a, b) => a + b, 0)} script errors in ${groups.size} kinds; quit ${quitMs} ms after the close${missing.length ? `; ${missing.length} missing names` : ""}${clicked ? `; clicked at ${clicked}` : ""}`);
   }
   if (!argv.includes("--no-report")) {
     const { spawnSync } = await import("node:child_process");

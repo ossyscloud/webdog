@@ -5,6 +5,7 @@
  * costs one test of a null pointer more than it did. */
 
 #include <string.h>
+#include <time.h>
 
 #define WZ_BUCKETS 512
 
@@ -148,6 +149,56 @@ static void wz_throw(JSContext *ctx, JSValueConst obj)
 		fprintf(stderr, "trace: %s\n", line);
 	}
 	wz_busy = 0;
+}
+
+/* Scripts' time (with WEBDOG_TRACE; the clock is not read otherwise). "trace: script-time compile <name> <ms> ms" for
+ * each script compiled and "trace: script-time run <name> <ms> ms" for each run, the name being the script last
+ * compiled before the run began (a script is compiled and then run); "trace: task <ms> ms" for each task (an
+ * outermost call into JavaScript: a script, a timer, an event's listeners, a response) of 20 ms or more. Each line
+ * ends with the whole time in script so far, "(<ms> ms of script in <n> tasks)", so the script time between any two
+ * lines of the log is the difference; duk_quickjs_script_ms gives the same figure to ossys.js. Times are by the
+ * clock on the wall: on a busy machine they are longer than the work. */
+static uint64_t wz_task_since, wz_script_us, wz_tasks;
+static char wz_compiled[160];
+
+static uint64_t wz_clock(void)
+{
+	struct timespec t;
+	if (!wz_trace || clock_gettime(CLOCK_MONOTONIC, &t) != 0) return 0;
+	return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000;
+}
+
+static void wz_task(int begins)
+{
+	if (!wz_trace) return;
+	if (begins) { wz_task_since = wz_clock(); return; }
+	uint64_t us = wz_clock() - wz_task_since;
+	wz_script_us += us;
+	wz_tasks++;
+	if (us >= 20000) fprintf(stderr, "trace: task %llu ms (%llu ms of script in %llu tasks)\n", (unsigned long long)(us / 1000),
+		(unsigned long long)(wz_script_us / 1000), (unsigned long long)wz_tasks);
+}
+
+/* The script about to run: the one last compiled. */
+static void wz_running(char *name, size_t size)
+{
+	if (wz_trace) snprintf(name, size, "%s", wz_compiled);
+}
+
+static void wz_timed(const char *what, const char *name, uint64_t since)
+{
+	if (!wz_trace) return;
+	uint64_t now = wz_clock();
+	if (what[0] == 'c') snprintf(wz_compiled, sizeof wz_compiled, "%s", name);
+	fprintf(stderr, "trace: script-time %s %s %llu ms (%llu ms of script in %llu tasks)\n", what, name, (unsigned long long)((now - since) / 1000),
+		(unsigned long long)((wz_script_us + (running > 0 ? now - wz_task_since : 0)) / 1000), (unsigned long long)wz_tasks);
+}
+
+/* The time in script so far, in milliseconds (0 without WEBDOG_TRACE). */
+double duk_quickjs_script_ms(void)
+{
+	if (!wz_trace) return 0;
+	return (double)(wz_script_us + (running > 0 ? wz_clock() - wz_task_since : 0)) / 1000;
 }
 
 /* A script about to be compiled (duk_quickjs.c's compile). */
