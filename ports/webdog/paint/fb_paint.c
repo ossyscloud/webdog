@@ -1202,7 +1202,7 @@ static void svg(struct fbz_target *t, void *doc, const float m[6])
 }
 
 /* (OSSys canvas, paint/canvas2d.c) a canvas element's picture */
-static void canvas(struct fbz_target *t, plutovg_surface_t *picture, const float m[6])
+static void canvas(struct fbz_target *t, plutovg_surface_t *picture, const float m[6], bool opaque)
 {
 	struct fbz_layer tmp;
 	nsfb_bbox_t k;
@@ -1211,6 +1211,39 @@ static void canvas(struct fbz_target *t, plutovg_surface_t *picture, const float
 	plutovg_paint_t *paint;
 	if (picture == NULL || !clip_of(t, &k))
 		return;
+	if (opaque && m[0] == 1 && m[1] == 0 && m[2] == 0 && m[3] == 1 &&
+			m[4] == floorf(m[4]) && m[5] == floorf(m[5])) {
+		/* An opaque picture at its own size, on whole pixels (a
+		 * video's, converted for its box): its rows are copied, with
+		 * nothing to sample or blend. */
+		int px = (int) m[4], py = (int) m[5];
+		int w = plutovg_surface_get_width(picture), h = plutovg_surface_get_height(picture);
+		int stride = plutovg_surface_get_stride(picture);
+		const uint8_t *data = plutovg_surface_get_data(picture);
+		if (k.x0 < px) k.x0 = px;
+		if (k.y0 < py) k.y0 = py;
+		if (k.x1 > px + w) k.x1 = px + w;
+		if (k.y1 > py + h) k.y1 = py + h;
+		if (data == NULL || k.x0 >= k.x1 || k.y0 >= k.y1)
+			return;
+		for (int y = k.y0; y < k.y1; y++) {
+			const uint8_t *p = data + (size_t) (y - py) * stride + (size_t) (k.x0 - px) * 4;
+			uint8_t *q = at(t, k.x0, y);
+			int n = k.x1 - k.x0;
+			if (!red_first) {
+				memcpy(q, p, (size_t) n * 4);
+				continue;
+			}
+			/* (PlutoVG's order to the framebuffer's) */
+			for (int x = 0; x < n; x++) {
+				uint32_t v;
+				memcpy(&v, p + x * 4, 4);
+				v = (v & 0xff00ff00u) | ((v >> 16) & 0xffu) | ((v & 0xffu) << 16);
+				memcpy(q + x * 4, &v, 4);
+			}
+		}
+		return;
+	}
 	/* only as much as the picture covers */
 	plutovg_matrix_init(&mm, m[0], m[1], m[2], m[3], m[4], m[5]);
 	src = (plutovg_rect_t) { 0, 0, (float) plutovg_surface_get_width(picture),
@@ -1288,7 +1321,7 @@ nserror fbz_paint(nsfb_t *fb, const struct plot_paint_op *op)
 		svg(t, op->u.svg.document, op->u.svg.m);
 		break;
 	case PLOT_PAINT_CANVAS:
-		canvas(t, op->u.canvas.surface, op->u.canvas.m);
+		canvas(t, op->u.canvas.surface, op->u.canvas.m, op->u.canvas.opaque);
 		break;
 	default:
 		break;

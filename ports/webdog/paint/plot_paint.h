@@ -131,10 +131,13 @@ struct plot_paint_op {
 			float m[6];
 		} svg;
 		/** A canvas element's picture (a PlutoVG surface), through a
-		 * matrix from its own pixels. */
+		 * matrix from its own pixels. opaque: every pixel's alpha is
+		 * 255 (a video's picture), so that where the matrix only
+		 * moves it by whole pixels it can be copied as it is. */
 		struct {
 			void *surface;
 			float m[6];
+			bool opaque;
 		} canvas;
 	} u;
 };

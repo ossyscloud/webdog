@@ -211,8 +211,44 @@ static void present(nsfb_t *nsfb)
 	r.y = damage.y0;
 	r.w = damage.x1 - damage.x0;
 	r.h = damage.y1 - damage.y0;
-	if (r.w > 0 && r.h > 0)
+	if (r.w > 0 && r.h > 0) {
+		/* (WEBDOG_MEDIA_STATS=N, as media.c's stages: what presents cost, said about every N seconds while there
+		 * are any, on the standard error: how many, their mean and longest milliseconds (the copy to the window's
+		 * surface, and the wait for the frame before to be taken), and the pixels of each on average. Unset or 0,
+		 * one test of a number.) */
+		static int every = -1;
+		static unsigned n;
+		static double sum, max, px;
+		static Uint32 said;
+		Uint64 t0;
+		if (every < 0) {
+			const char *e = getenv("WEBDOG_MEDIA_STATS");
+			every = e != NULL && atoi(e) > 0 ? atoi(e) : 0;
+		}
+		if (every == 0) {
+			SDL_UpdateWindowSurfaceRects(window, &r, 1);
+			return;
+		}
+		t0 = SDL_GetPerformanceCounter();
 		SDL_UpdateWindowSurfaceRects(window, &r, 1);
+		{
+			double ms = (double)(SDL_GetPerformanceCounter() - t0) * 1e3 / (double)SDL_GetPerformanceFrequency();
+			Uint32 now = SDL_GetTicks();
+			n++;
+			sum += ms;
+			px += (double)r.w * r.h;
+			if (ms > max)
+				max = ms;
+			if (said == 0)
+				said = now;
+			if (now - said >= (Uint32)every * 1000) {
+				fprintf(stderr, "present-stats: presents=%u ms=%.2f/%.1f pixels=%.0f\n", n, sum / n, max, px / n);
+				n = 0;
+				sum = max = px = 0;
+				said = now;
+			}
+		}
+	}
 }
 
 /* A copy within the framebuffer (a scroll) is the software plotters' own, and damages where it lands. */

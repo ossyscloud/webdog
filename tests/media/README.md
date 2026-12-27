@@ -32,3 +32,7 @@ f -i /m/av1.ivf -c copy -movflags +faststart /m/av1.mp4
 ```
 
 They are WebDog's tests' own, under the component's licence (GPL-2.0-only), as its other test files are.
+
+The larger clips that playing is measured with (`ports/webdog/test/run.ts --media`, `tests/media-bench.spec.ts`) are
+not here: `ports/webdog/test/bench/clips.sh` makes them into `.cache/media-bench`, from the image's ffmpeg's generated
+pictures and the build machine's libx264.

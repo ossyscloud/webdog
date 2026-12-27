@@ -27,9 +27,10 @@
  * range requests also from where a seek wants it (runs of bytes held, ADR
  * 0121); a thread of the record's own
  * reads it through an AVIOContext (waiting for bytes not yet come), demuxes
- * and decodes with FFmpeg's libraries, converts pictures to the painter's
- * pixels in four slots and writes sound to /dev/dsp (non-blocking, so the
- * one thread does both). The clock is the sound's (what was written less
+ * and decodes with FFmpeg's libraries (a large picture's decoder with
+ * threads of its own: video_threads), converts pictures to the painter's
+ * pixels, at the size they are drawn at, in four slots and writes sound to
+ * /dev/dsp (non-blocking, so the one thread does both). The clock is the sound's (what was written less
  * what the device still holds), else the wall's. The main thread looks
  * every 15 ms while anything is going on (never for a page without media,
  * nor for media paused and loaded): it shows the latest picture due, and
@@ -105,6 +106,13 @@ enum { HAVE_NOTHING, HAVE_METADATA, HAVE_CURRENT_DATA, HAVE_FUTURE_DATA, HAVE_EN
 enum { ERR_ABORTED = 1, ERR_NETWORK, ERR_DECODE, ERR_SRC_NOT_SUPPORTED };
 enum { SLOT_FREE, SLOT_QUEUED, SLOT_SHOWN };
 
+/* What a stage of playing costs, counted only when asked for (WEBDOG_MEDIA_STATS, below): how often, the
+ * milliseconds in all and the longest. */
+struct stage {
+	unsigned n;
+	double sum, max;
+};
+
 struct slot {
 	uint8_t *buf;
 	plutovg_surface_t *surf;
@@ -161,6 +169,12 @@ struct dec {
 	struct slot slots[NSLOT];
 	double clock_pts, clock_t;
 	bool clock_running;
+	/* its stages' costs (WEBDOG_MEDIA_STATS): packets read, pictures decoded, pictures converted */
+	struct stage st_demux, st_decode, st_convert;
+	int st_threads, st_w, st_h;	/* the video decoder's threads, and the size last converted to */
+	/* the size the picture is drawn at, in the screen's pixels (the main thread's, at each redraw; 0 until the
+	 * first): pictures are converted to it, so that the painter has only to copy them */
+	int box_w, box_h;
 
 	/* the thread's own */
 	int64_t pos;
@@ -169,6 +183,9 @@ struct dec {
 	AVCodecContext *vc, *ac;
 	int vs, as;
 	struct SwsContext *sws;
+	uint8_t *pick;		/* a picture's planes sampled at the size drawn (put_picture), pick_w by pick_h */
+	int *pick_x;
+	int pick_w, pick_h;
 	int sws_w, sws_h, sws_fmt, sws_dw, sws_dh;
 	struct SwrContext *swr;
 	int rate, ch, bps;	/* the sound written: rate, channels, bytes a second */
@@ -182,6 +199,7 @@ struct dec {
 	bool eof, v_null, a_null, v_done, a_done;
 	int cur_serial;
 	double skip_until, v_end, a_end;
+	double st_pending;	/* milliseconds the video decoder has taken since its last picture */
 	AVFrame *frame;
 	AVPacket *pkt;
 };
@@ -228,6 +246,11 @@ struct media {
 	const char *events[24];
 	struct dom_node *event_at[24];
 	int nevents;
+	/* the main thread's stages (WEBDOG_MEDIA_STATS): pictures painted, the picture due chosen; pictures shown,
+	 * passed over unshown, and how long after its time each was shown (seconds) */
+	struct stage st_paint, st_pick;
+	unsigned st_shown, st_dropped, st_said;
+	double st_late, st_late_max, st_t, st_t0, st_load;
 	/* the poster */
 	struct hlcache_handle *poster;
 	char *poster_src;
@@ -242,6 +265,39 @@ static double now(void)
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+/* --- what playing costs -------------------------------------------------------- */
+
+/* WEBDOG_MEDIA_STATS=N in the environment: every N seconds while a video plays, and when it ends or is stopped, a
+ * line "media-stats: ..." on the standard error says what each stage has cost since the source was loaded (see
+ * stats_say). Read once, by the main thread, before any element's thread is made; unset or 0, nothing is timed: a
+ * stage then costs one test of this number. */
+static int stats_every = -1;
+/* WEBDOG_MEDIA_THREADS=N: the video decoder's threads (video_threads), read with it; 0, by the picture's size. */
+static int media_threads;
+
+static void stats_init(void)
+{
+	if (stats_every < 0) {
+		const char *e = getenv("WEBDOG_MEDIA_STATS"), *t = getenv("WEBDOG_MEDIA_THREADS");
+		stats_every = e != NULL ? atoi(e) : 0;
+		if (stats_every < 0)
+			stats_every = 0;
+		media_threads = t != NULL ? atoi(t) : 0;
+		if (media_threads < 0 || media_threads > 8)
+			media_threads = 0;
+	}
+}
+
+#define STAT_T0() (stats_every > 0 ? now() : 0.0)
+
+static void stage_add(struct stage *s, double ms)
+{
+	s->n++;
+	s->sum += ms;
+	if (ms > s->max)
+		s->max = ms;
 }
 
 /* --- the bytes ------------------------------------------------------------- */
@@ -455,6 +511,29 @@ static double ts_of(struct dec *d, int stream, int64_t ts)
 	return ts * av_q2d(d->fmt->streams[stream]->time_base);
 }
 
+/* How many threads a video's decoder is given, by the pixels it must decode in a second: one up to 1280 by 720 at
+ * 30 a second, which one decodes in good time (and whose first picture then comes no later than it did); two from
+ * there (1280 by 720 at 60, 1920 by 1080 at 30); four from twice that; but never more than the machine's
+ * processors less one, which is left to the page. Each is a thread of the program (a worker, with its stack) and
+ * holds a picture of its own while it decodes, and the first picture waits for them to start.
+ * WEBDOG_MEDIA_THREADS=N in the environment gives N (1 to 8) whatever the size, for measuring. (AV1 keeps one:
+ * dav1d's threads are its own, and are not tried.) */
+static int video_threads(int w, int h, AVRational rate)
+{
+	double fps = rate.num > 0 && rate.den > 0 ? av_q2d(rate) : 30, pixels;
+	long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+	int n;
+	if (media_threads > 0)
+		return media_threads;
+	if (fps < 1 || fps > 120)
+		fps = 30;
+	pixels = (double) w * h * fps;
+	n = pixels >= 100e6 ? 4 : pixels >= 48e6 ? 2 : 1;
+	if (cpus > 0 && n > cpus - 1)
+		n = cpus > 1 ? (int) cpus - 1 : 1;
+	return n;
+}
+
 static AVCodecContext *open_codec(struct dec *d, int stream)
 {
 	AVStream *st = d->fmt->streams[stream];
@@ -471,10 +550,17 @@ static AVCodecContext *open_codec(struct dec *d, int stream)
 	}
 	cc->pkt_timebase = st->time_base;
 	cc->thread_count = 1;
+	if (cc->codec_type == AVMEDIA_TYPE_VIDEO && codec->id != AV_CODEC_ID_AV1 &&
+			(codec->capabilities & (AV_CODEC_CAP_FRAME_THREADS | AV_CODEC_CAP_SLICE_THREADS))) {
+		cc->thread_count = video_threads(cc->width, cc->height, st->avg_frame_rate);
+		cc->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+	}
 	if (avcodec_open2(cc, codec, NULL) < 0) {
 		avcodec_free_context(&cc);
 		return NULL;
 	}
+	if (cc->codec_type == AVMEDIA_TYPE_VIDEO)
+		d->st_threads = cc->thread_count;
 	return cc;
 }
 
@@ -714,17 +800,48 @@ static int free_slot(struct dec *d)
 	return f;
 }
 
-/* A picture decoded: into a free slot, as the painter's pixels. */
+/* A plane of a picture at another size: each pixel the one of the source that its middle falls in, as the painter
+ * samples a picture it scales (so the picture drawn is as it was when the painter scaled it). xs: room for dw
+ * numbers. */
+static void pick_plane(uint8_t *dst, int dw, int dh, const uint8_t *src, int stride, int sw, int sh, int *xs)
+{
+	int x, y;
+	for (x = 0; x < dw; x++)
+		xs[x] = (int) (((int64_t) (2 * x + 1) * sw) / (2 * dw));
+	for (y = 0; y < dh; y++) {
+		const uint8_t *row = src + (size_t) (((int64_t) (2 * y + 1) * sh) / (2 * dh)) * stride;
+		for (x = 0; x < dw; x++)
+			dst[x] = row[xs[x]];
+		dst += dw;
+	}
+}
+
+/* A picture decoded: into a free slot, as the painter's pixels, at the size it is drawn at (its own until the box
+ * has been drawn once, and for a picture that is not 4:2:0 of 8 bits; never more than MEDIA_MAX_W by MEDIA_MAX_H:
+ * the painter scales what is left). */
 static void put_picture(struct dec *d, AVFrame *f, double pts)
 {
-	int i = free_slot(d), dw = f->width, dh = f->height;
+	int i = free_slot(d), dw = f->width, dh = f->height, bw, bh;
+	/* (the usual kind of picture, which pick_planes can make smaller or larger) */
+	bool planar = f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P;
 	struct slot *s;
 	uint8_t *dst[4];
-	int stride[4];
+	const uint8_t *src[4] = { f->data[0], f->data[1], f->data[2], f->data[3] };
+	int stride[4], sstride[4] = { f->linesize[0], f->linesize[1], f->linesize[2], f->linesize[3] };
+	int sw = f->width, sh = f->height;
+	double t0;
 	if (i < 0 || f->width <= 0 || f->height <= 0)
 		return;
 	if (d->vw > 0 && d->vh > 0 && d->vw != f->width)
 		dw = d->vw;		/* (non-square pixels) */
+	pthread_mutex_lock(&d->lock);
+	bw = d->box_w;
+	bh = d->box_h;
+	pthread_mutex_unlock(&d->lock);
+	if (bw > 0 && bh > 0 && planar) {
+		dw = bw;
+		dh = bh;
+	}
 	if (dw > MEDIA_MAX_W) { dh = (int) ((double) dh * MEDIA_MAX_W / dw); dw = MEDIA_MAX_W; }
 	if (dh > MEDIA_MAX_H) { dw = (int) ((double) dw * MEDIA_MAX_H / dh); dh = MEDIA_MAX_H; }
 	if (dw < 1) dw = 1;
@@ -744,14 +861,51 @@ static void put_picture(struct dec *d, AVFrame *f, double pts)
 		if (s->surf == NULL)
 			return;
 	}
-	d->sws = sws_getCachedContext(d->sws, f->width, f->height, f->format,
+	t0 = STAT_T0();
+	if (planar && (dw != sw || dh != sh)) {
+		/* To another size: its planes are sampled at that size first, so that the conversion, the costly part,
+		 * is of no more pixels than are drawn. */
+		int cw = (dw + 1) / 2, ch = (dh + 1) / 2;
+		if (d->pick == NULL || d->pick_w != dw || d->pick_h != dh) {
+			free(d->pick);
+			free(d->pick_x);
+			d->pick = malloc((size_t) dw * dh + 2 * (size_t) cw * ch);
+			d->pick_x = malloc(sizeof *d->pick_x * (size_t) dw);
+			d->pick_w = dw;
+			d->pick_h = dh;
+			if (d->pick == NULL || d->pick_x == NULL) {
+				free(d->pick);
+				free(d->pick_x);
+				d->pick = NULL;
+				d->pick_x = NULL;
+				return;
+			}
+		}
+		pick_plane(d->pick, dw, dh, src[0], sstride[0], sw, sh, d->pick_x);
+		pick_plane(d->pick + (size_t) dw * dh, cw, ch, src[1], sstride[1], (sw + 1) / 2, (sh + 1) / 2, d->pick_x);
+		pick_plane(d->pick + (size_t) dw * dh + (size_t) cw * ch, cw, ch, src[2], sstride[2], (sw + 1) / 2, (sh + 1) / 2,
+				d->pick_x);
+		src[0] = d->pick;
+		src[1] = d->pick + (size_t) dw * dh;
+		src[2] = src[1] + (size_t) cw * ch;
+		sstride[0] = dw;
+		sstride[1] = sstride[2] = cw;
+		sw = dw;
+		sh = dh;
+	}
+	d->sws = sws_getCachedContext(d->sws, sw, sh, f->format,
 			dw, dh, AV_PIX_FMT_BGRA, SWS_BILINEAR, NULL, NULL, NULL);
 	if (d->sws == NULL)
 		return;
 	dst[0] = s->buf; dst[1] = dst[2] = dst[3] = NULL;
 	stride[0] = dw * 4; stride[1] = stride[2] = stride[3] = 0;
-	sws_scale(d->sws, (const uint8_t *const *) f->data, f->linesize, 0, f->height, dst, stride);
+	sws_scale(d->sws, src, sstride, 0, sh, dst, stride);
 	pthread_mutex_lock(&d->lock);
+	if (stats_every > 0) {
+		stage_add(&d->st_convert, (now() - t0) * 1e3);
+		d->st_w = dw;
+		d->st_h = dh;
+	}
 	if (d->cur_serial == d->seek_serial) {
 		s->pts = pts;
 		s->state = SLOT_QUEUED;
@@ -789,8 +943,20 @@ static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *
 static bool decode_video(struct dec *d)
 {
 	AVFrame *f = d->frame;
-	double pts, dur;
-	if (!decode_one(d, d->vc, &d->vq, &d->v_null, &d->v_done))
+	double pts, dur, t0 = STAT_T0();
+	bool got = decode_one(d, d->vc, &d->vq, &d->v_null, &d->v_done);
+	if (stats_every > 0) {
+		/* (a picture's cost is all the decoder took since the one before: packets sent that gave none count
+		 * towards the next; with decoder threads it is the time this thread waited, not all their work) */
+		d->st_pending += (now() - t0) * 1e3;
+		if (got) {
+			pthread_mutex_lock(&d->lock);
+			stage_add(&d->st_decode, d->st_pending);
+			pthread_mutex_unlock(&d->lock);
+			d->st_pending = 0;
+		}
+	}
+	if (!got)
 		return false;
 	pts = ts_of(d, d->vs, f->best_effort_timestamp);
 	if (isnan(pts))
@@ -963,7 +1129,13 @@ static void *dec_thread(void *p)
 
 		/* packets, while a queue wants them */
 		if (!d->eof && ((d->vs >= 0 && d->vq.n < 8) || (d->as >= 0 && d->aq.n < 24))) {
+			double t0 = STAT_T0();
 			int r = av_read_frame(d->fmt, d->pkt);
+			if (stats_every > 0 && r >= 0 && d->pkt->stream_index == d->vs) {
+				pthread_mutex_lock(&d->lock);
+				stage_add(&d->st_demux, (now() - t0) * 1e3);
+				pthread_mutex_unlock(&d->lock);
+			}
 			if (r == AVERROR_EXIT)
 				break;
 			if (r < 0) {
@@ -1042,6 +1214,7 @@ static void *dec_thread(void *p)
 static struct dec *dec_create(void)
 {
 	struct dec *d = calloc(1, sizeof *d);
+	stats_init();
 	/* FFmpeg says nothing on the standard error: its warnings (a damaged packet, a slow colour conversion) are not
 	 * the user's business, and a program's output opens a console for it. (With them on, WebDog at times never quit
 	 * in the page tests, every thread's output stopping in the middle of one of them: ADR 0121.) */
@@ -1100,6 +1273,8 @@ static void dec_destroy(struct dec *d)
 		avio_context_free(&d->avio);
 	}
 	sws_freeContext(d->sws);
+	free(d->pick);
+	free(d->pick_x);
 	swr_free(&d->swr);
 	av_frame_free(&d->frame);
 	av_packet_free(&d->pkt);
@@ -1154,6 +1329,43 @@ static char *attr(struct dom_node *n, const char *name)
 
 static void tick(void *p);
 static void stop(struct media *m);
+
+/* The line WEBDOG_MEDIA_STATS asks for, of a video that has decoded pictures since the last: the picture's size and
+ * the size it is converted to, the decoder's threads, the seconds since the first picture was shown, pictures
+ * decoded, shown and dropped (decoded but passed over for a later one that was also due), pictures shown a second,
+ * the milliseconds from the source's load to its first picture shown,
+ * how long after its time a picture was shown (mean/longest, ms), and for each stage how often it ran and its
+ * mean/longest milliseconds: demux (a video packet read), decode (a picture out of the decoder), convert (to the
+ * painter's pixels), paint (the painter drawing it in the page) and pick (choosing the picture due). All since the
+ * source was loaded. */
+static void stats_say(struct media *m, const char *when)
+{
+	struct dec *d = m->d;
+	struct stage dm, dc, cv;
+	int threads, w, h;
+	double t = now(), span;
+	if (stats_every <= 0 || d == NULL || !m->video)
+		return;
+	pthread_mutex_lock(&d->lock);
+	dm = d->st_demux; dc = d->st_decode; cv = d->st_convert;
+	threads = d->st_threads; w = d->st_w; h = d->st_h;
+	pthread_mutex_unlock(&d->lock);
+	m->st_t = t;
+	if (dc.n == m->st_said)
+		return;
+	m->st_said = dc.n;
+	span = m->st_t0 > 0 ? t - m->st_t0 : 0;
+#define MEAN(s) ((s).n > 0 ? (s).sum / (s).n : 0.0)
+	fprintf(stderr, "media-stats: %s video=%dx%d as=%dx%d threads=%d played=%.2f decoded=%u shown=%u dropped=%u "
+		"fps=%.1f first=%.0f late=%.1f/%.1f demux=%u/%.2f/%.1f decode=%u/%.2f/%.1f convert=%u/%.2f/%.1f "
+		"paint=%u/%.2f/%.1f pick=%u/%.3f/%.2f\n",
+		when, m->vw, m->vh, w, h, threads, span, dc.n, m->st_shown, m->st_dropped,
+		span > 0 ? m->st_shown / span : 0.0, m->st_t0 > 0 ? (m->st_t0 - m->st_load) * 1e3 : 0.0,
+		m->st_shown > 0 ? m->st_late * 1e3 / m->st_shown : 0.0, m->st_late_max * 1e3,
+		dm.n, MEAN(dm), dm.max, dc.n, MEAN(dc), dc.max, cv.n, MEAN(cv), cv.max,
+		m->st_paint.n, MEAN(m->st_paint), m->st_paint.max, m->st_pick.n, MEAN(m->st_pick), m->st_pick.max);
+#undef MEAN
+}
 
 static void schedule_tick(struct media *m)
 {
@@ -1810,6 +2022,14 @@ static void stop(struct media *m)
 		fetch_abort(m->fetch);
 		m->fetch = NULL;
 	}
+	if (stats_every > 0) {
+		/* (what the source cost, said once more; the next is counted from nothing) */
+		stats_say(m, "stopped");
+		memset(&m->st_paint, 0, sizeof m->st_paint);
+		memset(&m->st_pick, 0, sizeof m->st_pick);
+		m->st_shown = m->st_dropped = m->st_said = 0;
+		m->st_late = m->st_late_max = m->st_t = m->st_t0 = 0;
+	}
 	dec_destroy(m->d);
 	m->d = NULL;
 	m->shown = -1;
@@ -1839,6 +2059,7 @@ static bool load_from(struct media *m, int from)
 	}
 	m->network = NET_LOADING;
 	m->d = dec_create();
+	m->st_load = STAT_T0();
 	if (m->d == NULL || nsurl_create(src, &m->url) != NSERROR_OK) {
 		m->network = NET_NO_SOURCE;
 		return false;
@@ -2181,7 +2402,7 @@ static void tick_body(struct media *m)
 		}
 		/* the picture due */
 		if (has_video && !m->seeking) {
-			double clock = current_time(m);
+			double clock = current_time(m), t0 = STAT_T0();
 			int best = -1, i, shown = -1;
 			pthread_mutex_lock(&d->lock);
 			for (i = 0; i < NSLOT; i++) {
@@ -2199,14 +2420,33 @@ static void tick_body(struct media *m)
 			if (best >= 0) {
 				for (i = 0; i < NSLOT; i++)
 					if (i != best && (d->slots[i].state == SLOT_SHOWN ||
-							(d->slots[i].state == SLOT_QUEUED && d->slots[i].pts < d->slots[best].pts)))
+							(d->slots[i].state == SLOT_QUEUED && d->slots[i].pts < d->slots[best].pts))) {
+						/* (a picture decoded and never shown: dropped) */
+						if (d->slots[i].state == SLOT_QUEUED)
+							m->st_dropped++;
 						d->slots[i].state = SLOT_FREE;
+					}
 				d->slots[best].state = SLOT_SHOWN;
 				m->shown = best;
 				changed = true;
 				pthread_cond_broadcast(&d->cond);
+				if (stats_every > 0) {
+					double late = !m->paused && m->ready >= HAVE_FUTURE_DATA ? clock - d->slots[best].pts : 0;
+					if (m->st_shown++ == 0)
+						m->st_t0 = t0;
+					if (late > 0) {
+						m->st_late += late;
+						if (late > m->st_late_max)
+							m->st_late_max = late;
+					}
+				}
 			}
 			pthread_mutex_unlock(&d->lock);
+			if (stats_every > 0) {
+				stage_add(&m->st_pick, (now() - t0) * 1e3);
+				if (t - m->st_t >= stats_every)
+					stats_say(m, "playing");
+			}
 		}
 		/* the end */
 		if (!m->paused && !m->seeking && m->ready >= HAVE_FUTURE_DATA && drained && clock_of(m) >= end - 0.02) {
@@ -2226,6 +2466,7 @@ static void tick_body(struct media *m)
 				queue_event(m, "pause");
 				queue_event(m, "ended");
 				told_time = true;
+				stats_say(m, "ended");
 			}
 		}
 		if (!m->paused && !m->seeking && m->ready >= HAVE_FUTURE_DATA && t - m->last_timeupdate >= 0.25) {
@@ -2386,16 +2627,47 @@ bool media_redraw(const struct redraw_context *ctx, struct dom_node *node,
 				m->d->slots[m->shown].surf != NULL) {
 			struct slot *s = &m->d->slots[m->shown];
 			struct plot_paint_op op;
-			double k = fmin((double) width / s->w, (double) height / s->h);
+			double k = fmin((double) width / s->w, (double) height / s->h), t0;
+			int tw = 0, th = 0;
+			/* The size the picture has here (contained in the box, its shape kept), which its thread
+			 * converts the next pictures to. */
+			if (m->vw > 0 && m->vh > 0) {
+				double f = fmin((double) width / m->vw, (double) height / m->vh);
+				tw = (int) (m->vw * f + 0.5);
+				th = (int) (m->vh * f + 0.5);
+				if (tw < 1) tw = 1;
+				if (th < 1) th = 1;
+				if (tw > width) tw = width;
+				if (th > height) th = height;
+				if (m->d->box_w != tw || m->d->box_h != th) {
+					pthread_mutex_lock(&m->d->lock);
+					m->d->box_w = tw;
+					m->d->box_h = th;
+					pthread_mutex_unlock(&m->d->lock);
+				}
+			}
 			memset(&op, 0, sizeof op);
 			op.kind = PLOT_PAINT_CANVAS;
 			op.u.canvas.surface = s->surf;
-			op.u.canvas.m[0] = (float) k;
-			op.u.canvas.m[3] = (float) k;
-			op.u.canvas.m[4] = (float) (x + (width - s->w * k) / 2);
-			op.u.canvas.m[5] = (float) (y + (height - s->h * k) / 2);
+			op.u.canvas.opaque = true;
+			if (s->w == tw && s->h == th) {
+				/* (converted for this box: copied as it is, on whole pixels) */
+				op.u.canvas.m[0] = 1;
+				op.u.canvas.m[3] = 1;
+				op.u.canvas.m[4] = (float) (x + (width - tw) / 2);
+				op.u.canvas.m[5] = (float) (y + (height - th) / 2);
+			} else {
+				/* (converted before the box had this size, or larger than is converted: scaled) */
+				op.u.canvas.m[0] = (float) k;
+				op.u.canvas.m[3] = (float) k;
+				op.u.canvas.m[4] = (float) (x + (width - s->w * k) / 2);
+				op.u.canvas.m[5] = (float) (y + (height - s->h * k) / 2);
+			}
+			t0 = STAT_T0();
 			if (ctx->plot->paint(ctx, &op) != NSERROR_OK)
 				return false;
+			if (stats_every > 0)
+				stage_add(&m->st_paint, (now() - t0) * 1e3);
 		}
 	}
 	if (controls) {

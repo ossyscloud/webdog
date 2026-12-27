@@ -122,8 +122,9 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   };
   await put("/home/v.mp4", "late.mp4");
   await put("/home/a.ogg", "tone.ogg");
-  await sh(page, term, `printf '%s\\n' '<html><body style="margin:0;background:#fff"><video id=v src=v.mp4 width=128 height=96></video><div id=s style="width:200px;height:40px;background:#888"></div>' '<script>var v = document.getElementById("v"), s = document.getElementById("s"); var a = new Audio("a.ogg"), early = 0; a.loop = true; v.play().then(function () { early++; }, function () { }); v.addEventListener("ended", function () { s.style.background = v.currentTime > 1.5 && !early ? "#00a000" : "#a000a0"; }); v.addEventListener("error", function () { s.style.background = "#c00000"; }); document.addEventListener("click", function () { v.play(); a.play(); }, { once: true });</script></body></html>' > /home/m.html`);
-  await sh(page, term, "'/apps/Internet/!WebDog/!Run' file:///home/m.html &");
+  await sh(page, term, `printf '%s\\n' '<html><body style="margin:0;background:#fff"><video id=v src=v.mp4 width=48 height=36></video><div id=s style="width:200px;height:40px;background:#888"></div>' '<script>var v = document.getElementById("v"), s = document.getElementById("s"); var a = new Audio("a.ogg"), early = 0; a.loop = true; v.play().then(function () { early++; }, function () { }); v.addEventListener("ended", function () { s.style.background = v.currentTime > 1.5 && !early ? "#00a000" : "#a000a0"; }); v.addEventListener("error", function () { s.style.background = "#c00000"; }); document.addEventListener("click", function () { v.play(); a.play(); }, { once: true });</script></body></html>' > /home/m.html`);
+  // (WEBDOG_MEDIA_STATS: what playing cost is said in its log, /tmp/WebDog.log)
+  await sh(page, term, "WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' file:///home/m.html &");
   const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
   await expect(win).toBeVisible({ timeout: 60_000 });
   const canvas = win.locator("canvas");
@@ -149,7 +150,7 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   let last = { r: 0, g: 0, b: 0, done: 0, wrong: 0 };
   await expect.poll(async () => {
     last = await census();
-    for (const k of ["r", "g", "b"] as const) if (last[k] > 128 * 96 * 0.5) seen.add(k);
+    for (const k of ["r", "g", "b"] as const) if (last[k] > 48 * 36 * 0.5) seen.add(k);
     return last.done > 0 || last.wrong > 0;
   }, { timeout: 60_000, intervals: [100] }).toBe(true);
   expect(last.wrong).toBe(0);
@@ -167,4 +168,7 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   }
   await win.locator(".close").click();
   await expect(win).toHaveCount(0, { timeout: 20_000 });
+  // (the picture, 64 by 48, was drawn in a box of 48 by 36: it was converted at that size, and the summary asked for says so)
+  await term.click({ position: { x: 80, y: 80 } }); // (the keyboard, back to the Terminal)
+  expect(await sh(page, term, "grep -c 'media-stats: ended video=64x48 as=48x36 ' /tmp/WebDog.log")).toMatch(/^1\n/);
 });

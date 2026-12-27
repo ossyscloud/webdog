@@ -334,7 +334,7 @@ lw="$(ns_unpack https://storage.googleapis.com/downloads.webmproject.org/release
 # dav1d 1.6.0 (VideoLAN's AV1 decoder; BSD-2-Clause), for AV1 video through FFmpeg's libdav1d decoder: its library's
 # C sources compiled here as libwebp's are (no Meson), the bit-depth templates once for 8 and once for 16 bits (10- and
 # 12-bit video), no assembly (wasm has none of its own), no logging, its DSP functions trimmed as a release build has
-# them; threads as pthreads, though media.c gives it one. config.h is what dav1d's Meson would write for this machine.
+# them; threads as pthreads, though media.c gives it one (FFmpeg's own video decoders get more for large pictures). config.h is what dav1d's Meson would write for this machine.
 d1s="$(ns_unpack https://downloads.videolan.org/pub/videolan/dav1d/1.6.0/dav1d-1.6.0.tar.xz bf6e056c1260cd0de03bacc41a49c738809750c7c3544ec2629070dc512562b7 dav1d)"
 (cd "$d1s" && mkdir -p obj && {
    for d in ARCH_AARCH64 ARCH_ARM ARCH_LOONGARCH ARCH_LOONGARCH32 ARCH_LOONGARCH64 ARCH_PPC64LE ARCH_RISCV ARCH_RV32 ARCH_RV64 \
@@ -358,7 +358,7 @@ d1s="$(ns_unpack https://downloads.videolan.org/pub/videolan/dav1d/1.6.0/dav1d-1
 # Part 2, VP8, VP9, Theora, and AV1 by dav1d above; AAC, MP3, Vorbis, Opus, FLAC, PCM), demuxers (MP4/QuickTime,
 # Matroska/WebM, Ogg, MP3, WAV, FLAC, ADTS AAC), their parsers, swscale and swresample; no programs, devices, filters,
 # network, encoders, assembly or libraries of others but dav1d (found by pkg-config in $deps alone). Threaded, as
-# WebDog is; the codecs are given one thread each (media.c). ADR 0120.
+# WebDog is; a video decoder is given one thread, or for a large picture two or four (media.c's video_threads). ADR 0120.
 ffs="$(ns_unpack https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433 ffmpeg)"
 (cd "$ffs" && PKG_CONFIG_LIBDIR="$deps/lib/pkgconfig" PKG_CONFIG_PATH= quietly configure.log ./configure --prefix="$deps" --enable-cross-compile --target-os=linux --arch=wasm32 --cpu=generic \
     --cc="$CC" --ar="$AR" --ranlib="$RANLIB" --nm="$WASI_SDK_PATH/bin/llvm-nm" --strip=true --host-cc=gcc --pkg-config=/usr/bin/pkg-config \

@@ -12,6 +12,7 @@
 //                                                              costs over 10 s (processor, presents, and for
 //                                                              ?mode=flag the time from each change to its paint;
 //                                                              --settle S waits S seconds first, 5 by default)
+//   node components/webdog/ports/webdog/test/run.ts --media clip.mp4...   what playing a video costs, stage by stage (see media())
 //   WEBDOG_PROGRAM=/path/to/program  runs that program in place of the application's !RunImage (for an A/B)
 //
 // The smoke test: WebDog opens its window (SDL's Wimp hop: a canvas showing a pixel surface) and shows a local
@@ -72,7 +73,7 @@ const opt = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? ar
 const listAfter = (name: string) => {
   const out: string[] = [];
   for (let i = argv.indexOf(name) + 1; i < argv.length; i++) {
-    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace", "--click", "--after", "--origin", "--steps"].includes(argv[i]!)) i++; continue; }
+    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace", "--click", "--after", "--origin", "--steps", "--box", "--threads"].includes(argv[i]!)) i++; continue; }
     out.push(argv[i]!);
   }
   return out;
@@ -444,6 +445,26 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
     }, Number(url.searchParams.get("delay") ?? 0));
     return;
   }
+  // (--media: /bench/<file>, a clip of .cache/media-bench (made for the measurement, never kept in the tree), and
+  // /bench-page?clip=<file>&w=&h=, a page that plays it muted in a box of that size and says when it began and ended.)
+  if (url.pathname.startsWith("/bench/")) {
+    const file = new URL(`.cache/media-bench/${url.pathname.slice(7).replace(/[^a-z0-9.-]/gi, "")}`, root);
+    if (!existsSync(file)) { res.writeHead(404, { "content-type": "text/plain" }); res.end("not found"); return; }
+    const body = readFileSync(file);
+    res.writeHead(200, { "content-type": "video/mp4", "content-length": String(body.length) }); res.end(body);
+    return;
+  }
+  if (url.pathname === "/bench-page") {
+    const q = url.searchParams;
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(`<!DOCTYPE html><html><body style="margin:0;background:#fff"><video id=v muted${Number(q.get("w")) > 0 ? ` width=${Number(q.get("w"))} height=${Number(q.get("h"))}` : ""}></video><script>
+var v = document.getElementById("v"), t0 = performance.now();
+["loadedmetadata", "playing", "ended"].forEach(function (n) { v.addEventListener(n, function () { console.log("BENCH " + n + " " + (performance.now() - t0).toFixed(0) + " " + v.currentTime.toFixed(2)); }); });
+v.src = "/bench/${(q.get("clip") ?? "").replace(/[^a-z0-9.-]/gi, "")}";
+v.play();
+</script></body></html>`);
+    return;
+  }
   res.writeHead(404, { "content-type": "text/plain" }); res.end("not found");
 };
 const server: Server = createServer(handler), otherServer: Server = createServer(handler);
@@ -459,6 +480,12 @@ const lanHost = lanAddress ? `${lanAddress}:${(lanServer.address() as { port: nu
 
 if (argv.includes("--idle")) {
   await idle(listAfter("--idle"));
+  server.close(); otherServer.close();
+  process.exit(0);
+}
+
+if (argv.includes("--media")) {
+  await media(listAfter("--media"));
   server.close(); otherServer.close();
   process.exit(0);
 }
@@ -1370,6 +1397,76 @@ async function sites(urls: string[]): Promise<void> {
     spawnSync(process.execPath, [new URL("sites-report.ts", import.meta.url).pathname, dir.pathname, ...(argv.includes("--no-ref") ? ["--no-ref"] : [])], { stdio: "inherit" });
   }
 }
+/** What playing a video costs (--media clip...): each clip of .cache/media-bench (a file's name there) played from
+ * its start to its end, muted, by a page that shows it in a box of --box WxH (896x504 if not given; "video" for the
+ * clip's own size), with WEBDOG_MEDIA_STATS set, so that WebDog says what each stage cost (media.c's stats_say): a
+ * row a clip, of its last "media-stats:" line, with the time from the page's script setting the source to `playing`,
+ * how long the play took against the clip's length, the window's presents, the processor time the whole system
+ * spent, and the most memory its programs had (their own memories: a thread's worker costs the host more). --threads N sets WEBDOG_MEDIA_THREADS (the video decoder's threads; 1 is as it was before they were used).
+ * Node has no sound device, so the clock is the wall's. The figures are the machine's at that moment: compare runs
+ * taken alternately. */
+async function media(clips: string[]): Promise<void> {
+  const [bw, bh] = (opt("--box") ?? "896x504").split("x").map(Number) as [number, number];
+  await s.run("*set WEBDOG_MEDIA_STATS 2");
+  if (opt("--threads")) await s.run(`*set WEBDOG_MEDIA_THREADS ${opt("--threads")}`);
+  const rows: string[][] = [["clip", "drawn", "thr", "decoded", "shown", "dropped", "a second", "late ms", "demux", "decode", "convert", "paint", "pick", "present", "first ms", "start ms", "took s", "presents", "cpu %", "MiB"]];
+  for (const clip of clips) {
+    const own = opt("--box") === "video";
+    let row: string[] = [clip, "no result"];
+    const r = await webdog(`${base}bench-page?clip=${clip}&w=${own ? 0 : bw}&h=${own ? 0 : bh}`.replace(/&w=0&h=0$/, ""), async (since, out) => {
+      const id = await windowOf(since);
+      if (id < 0) return ["no window was opened"];
+      const a = s.kernel.stats(), t0 = performance.now();
+      let seq0 = -1, seq1 = -1, memory = 0n;
+      // (The page's part: the stand-in screen takes no frames, and a present waits up to 50 ms for the one before it
+      // to be taken, which would hold WebDog to 20 a second. So frames are taken here as a page takes them, about
+      // 60 times a second (SEQ to TAKEN, and whoever waits woken); the page's own copy to its canvas is not made.)
+      const page = setInterval(() => {
+        const h = (surface(id) as { header?: Int32Array } | null)?.header;
+        if (!h || Atomics.load(h, 3) === Atomics.load(h, 4)) return;
+        if (Atomics.compareExchange(h, 6, 0, 1) === 0) { Atomics.store(h, 7, 0); Atomics.store(h, 8, 0); Atomics.store(h, 6, 0); }
+        Atomics.store(h, 4, Atomics.load(h, 3));
+        Atomics.add(h, 5, 1);
+        Atomics.notify(h, 4);
+      }, 16);
+      // (to the end of the play, or two minutes)
+      while (performance.now() - t0 < 120_000 && !/BENCH ended|Return code \d+/.test(out())) {
+        const sf = surface(id) as { header?: Int32Array } | null;
+        if (sf?.header) { if (seq0 < 0 && out().includes("BENCH playing")) seq0 = sf.header[3]!; seq1 = sf.header[3]!; }
+        // (the most memory all the programs' own memories came to: WebDog's but for a few MiB; its threads share one)
+        const m = s.kernel.stats().memory;
+        if (m > memory) memory = m;
+        await sleep(50);
+      }
+      await sleep(300);
+      clearInterval(page);
+      const b = s.kernel.stats(), ms = performance.now() - t0;
+      const text = out();
+      const line = [...text.matchAll(/^media-stats: (.*)$/gm)].pop()?.[1] ?? "";
+      const f = Object.fromEntries(line.split(" ").filter((w) => w.includes("=")).map((w) => w.split("=") as [string, string]));
+      const at = (n: string) => Number(new RegExp(`BENCH ${n} (\\d+) ([\\d.]+)`).exec(text)?.[1] ?? NaN);
+      const length = Number(/BENCH ended \d+ ([\d.]+)/.exec(text)?.[1] ?? NaN);
+      const stage = (v?: string) => v ? v.split("/").slice(1).join("/") : "-";
+      // (the presents while it played: the mean of the "present-stats:" lines' means, weighted, and the longest)
+      const ps = [...text.matchAll(/^present-stats: presents=(\d+) ms=([\d.]+)\/([\d.]+)/gm)].map((m) => [Number(m[1]), Number(m[2]), Number(m[3])] as [number, number, number]);
+      const pn = ps.reduce((x, p) => x + p[0], 0);
+      const present = pn ? `${(ps.reduce((x, p) => x + p[0] * p[1], 0) / pn).toFixed(2)}/${Math.max(...ps.map((p) => p[2])).toFixed(1)}` : "-";
+      const cpu = 100 * (Number(b.userTime - a.userTime) + Number(b.kernelTime - a.kernelTime)) / 1000 / ms;
+      if (line) row = [clip, `${f.video}>${f.as}`, f.threads ?? "", f.decoded ?? "", f.shown ?? "", f.dropped ?? "", f.fps ?? "", f.late ?? "", stage(f.demux), stage(f.decode), stage(f.convert), stage(f.paint), stage(f.pick), present, f.first ?? "",
+        String(at("playing")), `${((at("ended") - at("playing")) / 1000).toFixed(2)}/${length.toFixed(2)}`, String(seq1 - seq0), cpu.toFixed(0), (Number(memory) / 1048576).toFixed(0)];
+      mkdirSync(keep, { recursive: true });
+      writeFileSync(new URL(`media-${clip.replace(/\W/g, "-")}.log`, keep), text);
+      s.host.user({ type: "window-close-request", id });
+      return [];
+    });
+    if (r.problems.length) row.push(r.problems.join("; "));
+    rows.push(row);
+  }
+  console.log("(stages: mean/longest milliseconds each; late: how long after its time a picture was shown, mean/longest)");
+  const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => (r[i] ?? "").length)));
+  for (const r of rows) console.log(r.map((c, i) => c.padEnd(widths[i] ?? 0)).join("  "));
+}
+
 /** Idle pages: once a page has settled (5 s), the processor time the system spends and what is sent to
  * the screen over the next 10 s (a page on which nothing moves should cost neither). */
 async function idle(urls: string[]): Promise<void> {
