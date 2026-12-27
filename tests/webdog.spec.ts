@@ -171,4 +171,15 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   // (the picture, 64 by 48, was drawn in a box of 48 by 36: it was converted at that size, and the summary asked for says so)
   await term.click({ position: { x: 80, y: 80 } }); // (the keyboard, back to the Terminal)
   expect(await sh(page, term, "grep -c 'media-stats: ended video=64x48 as=48x36 ' /tmp/WebDog.log")).toMatch(/^1\n/);
+  // (A decoder too slow for the clip, WEBDOG_MEDIA_SLOW=400: each picture costs 400 ms more, so its 20 would take 8 s and
+  // the last be shown nearly 6 s after its time. Pictures are left out instead: the summary counts them, and the latest
+  // picture shown was far less late than that.)
+  await sh(page, term, "printf '%s\\n' '<video muted autoplay src=v.mp4></video>' > /home/k.html; WEBDOG_MEDIA_STATS=1 WEBDOG_MEDIA_SLOW=400 '/apps/Internet/!WebDog/!Run' file:///home/k.html &");
+  await expect(win).toBeVisible({ timeout: 60_000 });
+  await page.waitForTimeout(8000);
+  await win.locator(".close").click();
+  await expect(win).toHaveCount(0, { timeout: 20_000 });
+  await term.click({ position: { x: 80, y: 80 } });
+  const slow = /dropped=(\d+) .* late=[\d.]+\/([\d.]+) .* skipped=(\d+) /.exec(await sh(page, term, "grep 'media-stats: ended' /tmp/WebDog.log | tail -1")) ?? [];
+  expect([Number(slow[1]) + Number(slow[3]) > 0, Number(slow[2]) < 4000], slow[0]).toEqual([true, true]);
 });

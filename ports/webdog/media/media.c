@@ -171,6 +171,10 @@ struct dec {
 	bool clock_running;
 	/* its stages' costs (WEBDOG_MEDIA_STATS): packets read, pictures decoded, pictures converted */
 	struct stage st_demux, st_decode, st_convert;
+	/* video packets taken from the queue (those not decoded are skipped), late pictures not converted, the most
+	 * that was skipped (SKIP_*), and times the sound device was found empty with sound still to play */
+	unsigned st_packets, st_late_drop, st_gaps;
+	int st_skip;
 	int st_threads, st_w, st_h;	/* the video decoder's threads, and the size last converted to */
 	/* the size the picture is drawn at, in the screen's pixels (the main thread's, at each redraw; 0 until the
 	 * first): pictures are converted to it, so that the painter has only to copy them */
@@ -200,6 +204,11 @@ struct dec {
 	int cur_serial;
 	double skip_until, v_end, a_end;
 	double st_pending;	/* milliseconds the video decoder has taken since its last picture */
+	/* keeping up with the clock (keep_up): what is skipped now (SKIP_*) and what is wanted, when that last changed
+	 * and how late the decoder was then, since when it has been in time (0: it is not), how long it must be so
+	 * before more is decoded again, a picture's time, and when a picture was last converted */
+	int skip, skip_want;
+	double skip_t, skip_lag, ok_since, hold, v_frame, put_t;
 	AVFrame *frame;
 	AVPacket *pkt;
 };
@@ -250,6 +259,7 @@ struct media {
 	 * passed over unshown, and how long after its time each was shown (seconds) */
 	struct stage st_paint, st_pick;
 	unsigned st_shown, st_dropped, st_said;
+	bool st_final;		/* the line at its end or stop was written, and nothing decoded since */
 	double st_late, st_late_max, st_t, st_t0, st_load;
 	/* the poster */
 	struct hlcache_handle *poster;
@@ -276,11 +286,24 @@ static double now(void)
 static int stats_every = -1;
 /* WEBDOG_MEDIA_THREADS=N: the video decoder's threads (video_threads), read with it; 0, by the picture's size. */
 static int media_threads;
+/* WEBDOG_MEDIA_SLOW=N, for the tests: each picture decoded costs N milliseconds more (a sleep of the element's
+ * thread), as on a machine too slow for the clip; -N, the same with nothing skipped to keep up (keep_up), which
+ * shows what skipping is for. Read with them; 0, one test of this number a picture. */
+static int media_slow;
+static bool media_keep = true;
 
 static void stats_init(void)
 {
 	if (stats_every < 0) {
 		const char *e = getenv("WEBDOG_MEDIA_STATS"), *t = getenv("WEBDOG_MEDIA_THREADS");
+		const char *w = getenv("WEBDOG_MEDIA_SLOW");
+		media_slow = w != NULL ? atoi(w) : 0;
+		if (media_slow < 0) {
+			media_slow = -media_slow;
+			media_keep = false;
+		}
+		if (media_slow > 10000)
+			media_slow = 0;
 		stats_every = e != NULL ? atoi(e) : 0;
 		if (stats_every < 0)
 			stats_every = 0;
@@ -670,6 +693,8 @@ static bool dec_open(struct dec *d)
 		return false;
 	if (d->vs >= 0) {
 		AVRational sar = av_guess_sample_aspect_ratio(d->fmt, d->fmt->streams[d->vs], NULL);
+		AVRational fr = d->fmt->streams[d->vs]->avg_frame_rate;
+		d->v_frame = fr.num > 0 && fr.den > 0 ? av_q2d(av_inv_q(fr)) : 0.04;
 		vw = d->vc->width;
 		vh = d->vc->height;
 		if (sar.num > 0 && sar.den > 0 && sar.num != sar.den)
@@ -914,6 +939,84 @@ static void put_picture(struct dec *d, AVFrame *f, double pts)
 	pthread_mutex_unlock(&d->lock);
 }
 
+/* --- keeping up with the clock ---
+ *
+ * The clock is the sound's (ADR 0120) and never waits for the picture: when pictures are decoded slower than
+ * they are due, pictures are left out, never sound. Two measures. A picture that comes out of the decoder more than
+ * LATE_FRAMES pictures' time after it was due is not converted or shown (decode_video), but for one every
+ * SHOW_EVERY seconds, so that something moves: that spares the conversion and the painting. And when the packet going into the decoder is more than BEHIND
+ * seconds after its time, the decoder is told to do less, a step at a time while it does not gain: no loop filter
+ * for pictures nothing is predicted from, then those pictures not decoded at all, then only key pictures (the
+ * packets between are not given to it, so this holds for a decoder that skips nothing itself, as dav1d). A step is
+ * taken back once the decoder has been in time (under a picture's time late) for a while, so the steps do not
+ * flap: IN_TIME seconds from key pictures alone (and then at a key picture, since the others need what came before
+ * them), and from the milder steps a time that doubles, up to HOLD_MOST seconds, each time pictures had to be left
+ * out again, since a machine too slow for a clip stays so. A seek starts afresh. */
+#define LATE_FRAMES 2
+#define SHOW_EVERY 0.1
+#define BEHIND 0.5
+#define NO_GAIN 0.5
+#define IN_TIME 1.0
+#define HOLD_MOST 16.0
+enum { SKIP_NONE, SKIP_FILTER, SKIP_NONREF, SKIP_NONKEY };
+
+/* How long after media time t the clock is (negative: before it) and the time now; 0 while the clock is not
+ * running (paused, seeking, not yet playing): nothing is skipped then. */
+static double lateness(struct dec *d, double t, double *n)
+{
+	double late = 0;
+	pthread_mutex_lock(&d->lock);
+	*n = now();
+	if (d->playing && d->clock_running && d->cur_serial == d->seek_serial)
+		late = d->clock_pts + *n - d->clock_t - t;
+	pthread_mutex_unlock(&d->lock);
+	return late;
+}
+
+/* A video packet about to go to the decoder: false if it is to be skipped. */
+static bool keep_up(struct dec *d, AVPacket *p)
+{
+	double t = ts_of(d, d->vs, p->dts != AV_NOPTS_VALUE ? p->dts : p->pts), n, lag;
+	int want = d->skip_want;
+	d->st_packets++;
+	if (!media_keep)
+		return true;
+	if (isnan(t))
+		return d->skip < SKIP_NONKEY || (p->flags & AV_PKT_FLAG_KEY);
+	lag = lateness(d, t, &n);
+	if (lag >= d->v_frame)
+		d->ok_since = 0;
+	else if (d->ok_since == 0)
+		d->ok_since = n;
+	if (lag > BEHIND && want < SKIP_NONKEY && (want == SKIP_NONE || (n - d->skip_t >= NO_GAIN && lag >= d->skip_lag))) {
+		if (++want == SKIP_NONREF)
+			d->hold = d->hold < IN_TIME ? IN_TIME : d->hold * 2 > HOLD_MOST ? HOLD_MOST : d->hold * 2;
+		d->skip_t = n;
+		d->skip_lag = lag;
+	} else if (lag > BEHIND && n - d->skip_t >= NO_GAIN) {
+		d->skip_t = n;
+		d->skip_lag = lag;
+	} else if (want > SKIP_NONE && d->ok_since > 0 && n - d->ok_since >= (want == SKIP_NONKEY ? IN_TIME : d->hold)) {
+		want--;
+		d->ok_since = n;
+	}
+	d->skip_want = want;
+	if (want != d->skip && (d->skip < SKIP_NONKEY || (p->flags & AV_PKT_FLAG_KEY))) {
+		d->skip = want;
+		d->vc->skip_loop_filter = want >= SKIP_FILTER ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+		d->vc->skip_frame = want >= SKIP_NONREF ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+		if (want > d->st_skip)
+			d->st_skip = want;
+	}
+	if (d->skip > SKIP_NONE && p->pts != AV_NOPTS_VALUE) {
+		/* (the end is the packets' while pictures are left out: the last may be one of them) */
+		double end = ts_of(d, d->vs, p->pts) + (p->duration > 0 ? ts_of(d, d->vs, p->duration) : d->v_frame);
+		if (end > d->v_end)
+			d->v_end = end;
+	}
+	return d->skip < SKIP_NONKEY || (p->flags & AV_PKT_FLAG_KEY);
+}
+
 /* One step of a decoder: a frame out, else a packet in. True if a frame came. */
 static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *sent_null, bool *done)
 {
@@ -929,7 +1032,8 @@ static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *
 			return false;
 		if (q->n > 0) {
 			AVPacket *p = pq_pop(q);
-			avcodec_send_packet(cc, p);
+			if (cc != d->vc || keep_up(d, p))
+				avcodec_send_packet(cc, p);
 			av_packet_free(&p);
 		} else if (d->eof && !*sent_null) {
 			avcodec_send_packet(cc, NULL);
@@ -943,8 +1047,10 @@ static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *
 static bool decode_video(struct dec *d)
 {
 	AVFrame *f = d->frame;
-	double pts, dur, t0 = STAT_T0();
+	double pts, dur, t0 = STAT_T0(), n;
 	bool got = decode_one(d, d->vc, &d->vq, &d->v_null, &d->v_done);
+	if (media_slow > 0 && got)
+		usleep((useconds_t) media_slow * 1000);
 	if (stats_every > 0) {
 		/* (a picture's cost is all the decoder took since the one before: packets sent that gave none count
 		 * towards the next; with decoder threads it is the time this thread waited, not all their work) */
@@ -973,6 +1079,14 @@ static bool decode_video(struct dec *d)
 		av_frame_unref(f);
 		return true;
 	}
+	/* (a picture already too late is not converted or shown: keeping up, above; not while the decoder leaves
+	 * pictures out itself, when those it does decode are few enough) */
+	if (lateness(d, pts, &n) > LATE_FRAMES * dur && n - d->put_t < SHOW_EVERY && d->skip < SKIP_NONREF && media_keep) {
+		d->st_late_drop++;
+		av_frame_unref(f);
+		return true;
+	}
+	d->put_t = n;
 	put_picture(d, f, pts);
 	av_frame_unref(f);
 	return true;
@@ -1079,6 +1193,12 @@ static void do_seek(struct dec *d, double to, int serial)
 	d->eof = d->v_null = d->a_null = d->v_done = d->a_done = false;
 	d->skip_until = to;
 	d->v_end = d->a_end = to;
+	if (d->vc != NULL && d->skip_want + d->skip > 0) {
+		/* (decoding starts again at a key picture: everything is decoded, until it is behind again) */
+		d->skip = d->skip_want = SKIP_NONE;
+		d->vc->skip_frame = d->vc->skip_loop_filter = AVDISCARD_DEFAULT;
+	}
+	d->ok_since = d->hold = 0;
 	pthread_mutex_lock(&d->lock);
 	for (i = 0; i < NSLOT; i++)
 		if (d->slots[i].state == SLOT_QUEUED)
@@ -1105,7 +1225,7 @@ static void *dec_thread(void *p)
 	for (;;) {
 		bool playing, muted, did = false;
 		double volume;
-		int serial;
+		int serial, reads;
 		double seek_to;
 		pthread_mutex_lock(&d->lock);
 		if (d->quit) {
@@ -1127,8 +1247,10 @@ static void *dec_thread(void *p)
 			dsp_rewind(d);
 		d->was_playing = playing;
 
-		/* packets, while a queue wants them */
-		if (!d->eof && ((d->vs >= 0 && d->vq.n < 8) || (d->as >= 0 && d->aq.n < 24))) {
+		/* packets, while a queue wants them: one a turn, and more while the sound is short of them (a turn that
+		 * decodes a slow picture is long, and the sound must not wait for the pictures' packets between its own) */
+		for (reads = 0; reads < 64 && !d->eof && ((d->vs >= 0 && d->vq.n < 8) || (d->as >= 0 && d->aq.n < 24)) &&
+				(reads == 0 || (d->aq.n < 24 && d->dsp >= 0 && pcm_ahead(d) < 0.5)); reads++) {
 			double t0 = STAT_T0();
 			int r = av_read_frame(d->fmt, d->pkt);
 			if (stats_every > 0 && r >= 0 && d->pkt->stream_index == d->vs) {
@@ -1137,7 +1259,7 @@ static void *dec_thread(void *p)
 				pthread_mutex_unlock(&d->lock);
 			}
 			if (r == AVERROR_EXIT)
-				break;
+				goto out;
 			if (r < 0) {
 				pthread_mutex_lock(&d->lock);
 				/* (an end because a seek was asked while bytes were awaited: no end, the seek comes next) */
@@ -1164,14 +1286,17 @@ static void *dec_thread(void *p)
 		}
 		if (d->vs >= 0 && !d->v_done && free_slot(d) >= 0 && decode_video(d))
 			did = true;
-		if (d->as >= 0 && !d->a_done && (d->dsp >= 0 || !d->dsp_tried) && pcm_ahead(d) < 0.5 &&
-				decode_audio(d))
+		/* (sound, up to half a second ahead: all of it at once, however long the pictures take) */
+		for (reads = 0; reads < 64 && d->as >= 0 && !d->a_done && (d->dsp >= 0 || !d->dsp_tried) &&
+				pcm_ahead(d) < 0.5 && decode_audio(d); reads++)
 			did = true;
 		if (d->as >= 0 && d->dsp_tried && d->dsp < 0) {
 			/* (no device: sound packets are let go of) */
 			pq_clear(&d->aq);
 			d->a_done = d->eof;
 		}
+		if (stats_every > 0 && playing && d->dsp >= 0 && d->wrote && d->pcm_cur < d->pcm_len && dsp_delay(d) <= 0)
+			d->st_gaps++;
 		if (playing && write_sound(d, volume, muted)) {
 			did = true;
 			d->wrote = true;
@@ -1208,6 +1333,7 @@ static void *dec_thread(void *p)
 			pthread_mutex_unlock(&d->lock);
 		}
 	}
+out:
 	return NULL;
 }
 
@@ -1332,38 +1458,48 @@ static void stop(struct media *m);
 
 /* The line WEBDOG_MEDIA_STATS asks for, of a video that has decoded pictures since the last: the picture's size and
  * the size it is converted to, the decoder's threads, the seconds since the first picture was shown, pictures
- * decoded, shown and dropped (decoded but passed over for a later one that was also due), pictures shown a second,
+ * decoded, shown and dropped (decoded but not shown: passed over for a later one that was also due, or too late
+ * when it came out of the decoder), pictures shown a second,
  * the milliseconds from the source's load to its first picture shown,
  * how long after its time a picture was shown (mean/longest, ms), and for each stage how often it ran and its
  * mean/longest milliseconds: demux (a video packet read), decode (a picture out of the decoder), convert (to the
- * painter's pixels), paint (the painter drawing it in the page) and pick (choosing the picture due). All since the
- * source was loaded. */
+ * painter's pixels), paint (the painter drawing it in the page) and pick (choosing the picture due); then the
+ * pictures skipped (packets not decoded, to keep up with the clock: keep_up), what is skipped now and the most
+ * that was (0 nothing, 1 the loop filter of pictures nothing is predicted from, 2 those pictures, 3 all but key
+ * pictures), and gaps, the times the sound device was found empty with sound still to play. All since the source
+ * was loaded. */
 static void stats_say(struct media *m, const char *when)
 {
 	struct dec *d = m->d;
 	struct stage dm, dc, cv;
-	int threads, w, h;
+	int threads, w, h, skip, most;
+	unsigned packets, late, gaps;
 	double t = now(), span;
 	if (stats_every <= 0 || d == NULL || !m->video)
 		return;
 	pthread_mutex_lock(&d->lock);
 	dm = d->st_demux; dc = d->st_decode; cv = d->st_convert;
 	threads = d->st_threads; w = d->st_w; h = d->st_h;
+	packets = d->st_packets; late = d->st_late_drop; gaps = d->st_gaps; skip = d->skip; most = d->st_skip;
 	pthread_mutex_unlock(&d->lock);
 	m->st_t = t;
-	if (dc.n == m->st_said)
+	/* (a line while it plays only if pictures were decoded since the last; the line at its end or stop always,
+	 * once: the last pictures may all have been skipped) */
+	if (dc.n == m->st_said && (m->st_final || dc.n == 0 || strcmp(when, "playing") == 0))
 		return;
 	m->st_said = dc.n;
+	m->st_final = strcmp(when, "playing") != 0;
 	span = m->st_t0 > 0 ? t - m->st_t0 : 0;
 #define MEAN(s) ((s).n > 0 ? (s).sum / (s).n : 0.0)
 	fprintf(stderr, "media-stats: %s video=%dx%d as=%dx%d threads=%d played=%.2f decoded=%u shown=%u dropped=%u "
 		"fps=%.1f first=%.0f late=%.1f/%.1f demux=%u/%.2f/%.1f decode=%u/%.2f/%.1f convert=%u/%.2f/%.1f "
-		"paint=%u/%.2f/%.1f pick=%u/%.3f/%.2f\n",
-		when, m->vw, m->vh, w, h, threads, span, dc.n, m->st_shown, m->st_dropped,
+		"paint=%u/%.2f/%.1f pick=%u/%.3f/%.2f skipped=%u skip=%d/%d gaps=%u\n",
+		when, m->vw, m->vh, w, h, threads, span, dc.n, m->st_shown, m->st_dropped + late,
 		span > 0 ? m->st_shown / span : 0.0, m->st_t0 > 0 ? (m->st_t0 - m->st_load) * 1e3 : 0.0,
 		m->st_shown > 0 ? m->st_late * 1e3 / m->st_shown : 0.0, m->st_late_max * 1e3,
 		dm.n, MEAN(dm), dm.max, dc.n, MEAN(dc), dc.max, cv.n, MEAN(cv), cv.max,
-		m->st_paint.n, MEAN(m->st_paint), m->st_paint.max, m->st_pick.n, MEAN(m->st_pick), m->st_pick.max);
+		m->st_paint.n, MEAN(m->st_paint), m->st_paint.max, m->st_pick.n, MEAN(m->st_pick), m->st_pick.max,
+		packets > dc.n ? packets - dc.n : 0, skip, most, gaps);
 #undef MEAN
 }
 
@@ -2028,6 +2164,7 @@ static void stop(struct media *m)
 		memset(&m->st_paint, 0, sizeof m->st_paint);
 		memset(&m->st_pick, 0, sizeof m->st_pick);
 		m->st_shown = m->st_dropped = m->st_said = 0;
+		m->st_final = false;
 		m->st_late = m->st_late_max = m->st_t = m->st_t0 = 0;
 	}
 	dec_destroy(m->d);

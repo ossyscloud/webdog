@@ -73,7 +73,7 @@ const opt = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? ar
 const listAfter = (name: string) => {
   const out: string[] = [];
   for (let i = argv.indexOf(name) + 1; i < argv.length; i++) {
-    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace", "--click", "--after", "--origin", "--steps", "--box", "--threads"].includes(argv[i]!)) i++; continue; }
+    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace", "--click", "--after", "--origin", "--steps", "--box", "--threads", "--slow"].includes(argv[i]!)) i++; continue; }
     out.push(argv[i]!);
   }
   return out;
@@ -1402,14 +1402,15 @@ async function sites(urls: string[]): Promise<void> {
  * clip's own size), with WEBDOG_MEDIA_STATS set, so that WebDog says what each stage cost (media.c's stats_say): a
  * row a clip, of its last "media-stats:" line, with the time from the page's script setting the source to `playing`,
  * how long the play took against the clip's length, the window's presents, the processor time the whole system
- * spent, and the most memory its programs had (their own memories: a thread's worker costs the host more). --threads N sets WEBDOG_MEDIA_THREADS (the video decoder's threads; 1 is as it was before they were used).
+ * spent, and the most memory its programs had (their own memories: a thread's worker costs the host more). --slow N sets WEBDOG_MEDIA_SLOW (each picture decoded costs N ms more; -N, the same with nothing skipped to keep up). --threads N sets WEBDOG_MEDIA_THREADS (the video decoder's threads; 1 is as it was before they were used).
  * Node has no sound device, so the clock is the wall's. The figures are the machine's at that moment: compare runs
  * taken alternately. */
 async function media(clips: string[]): Promise<void> {
   const [bw, bh] = (opt("--box") ?? "896x504").split("x").map(Number) as [number, number];
   await s.run("*set WEBDOG_MEDIA_STATS 2");
   if (opt("--threads")) await s.run(`*set WEBDOG_MEDIA_THREADS ${opt("--threads")}`);
-  const rows: string[][] = [["clip", "drawn", "thr", "decoded", "shown", "dropped", "a second", "late ms", "demux", "decode", "convert", "paint", "pick", "present", "first ms", "start ms", "took s", "presents", "cpu %", "MiB"]];
+  if (opt("--slow")) await s.run(`*set WEBDOG_MEDIA_SLOW ${opt("--slow")}`);
+  const rows: string[][] = [["clip", "drawn", "thr", "decoded", "shown", "dropped", "a second", "late ms", "demux", "decode", "convert", "paint", "pick", "present", "first ms", "start ms", "took s", "presents", "cpu %", "MiB", "skipped", "skip"]];
   for (const clip of clips) {
     const own = opt("--box") === "video";
     let row: string[] = [clip, "no result"];
@@ -1453,7 +1454,7 @@ async function media(clips: string[]): Promise<void> {
       const present = pn ? `${(ps.reduce((x, p) => x + p[0] * p[1], 0) / pn).toFixed(2)}/${Math.max(...ps.map((p) => p[2])).toFixed(1)}` : "-";
       const cpu = 100 * (Number(b.userTime - a.userTime) + Number(b.kernelTime - a.kernelTime)) / 1000 / ms;
       if (line) row = [clip, `${f.video}>${f.as}`, f.threads ?? "", f.decoded ?? "", f.shown ?? "", f.dropped ?? "", f.fps ?? "", f.late ?? "", stage(f.demux), stage(f.decode), stage(f.convert), stage(f.paint), stage(f.pick), present, f.first ?? "",
-        String(at("playing")), `${((at("ended") - at("playing")) / 1000).toFixed(2)}/${length.toFixed(2)}`, String(seq1 - seq0), cpu.toFixed(0), (Number(memory) / 1048576).toFixed(0)];
+        String(at("playing")), `${((at("ended") - at("playing")) / 1000).toFixed(2)}/${length.toFixed(2)}`, String(seq1 - seq0), cpu.toFixed(0), (Number(memory) / 1048576).toFixed(0), f.skipped ?? "", f.skip ?? ""];
       mkdirSync(keep, { recursive: true });
       writeFileSync(new URL(`media-${clip.replace(/\W/g, "-")}.log`, keep), text);
       s.host.user({ type: "window-close-request", id });
