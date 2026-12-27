@@ -29,12 +29,17 @@ group with no form, whose last button's click is prevented) -->
 <label id="lab2" style="position: absolute; left: 150px; top: 300px; width: 100px; height: 20px; display: block"><input type="checkbox" id="ucb2" style="position: absolute; left: 0; top: 0; margin: 0; width: 20px; height: 20px"><span style="margin-left: 30px">tick</span></label>
 <label id="lab3" style="position: absolute; left: 270px; top: 300px; width: 110px; height: 24px; display: block">name <input id="ut" style="position: absolute; left: 50px; top: 0; width: 50px"></label>
 <div id="echo" style="position: absolute; left: 400px; top: 160px">-</div>
+<!-- (a box whose handlers are an attribute and properties, with no listener on it or under it; a box dragged across;
+and one whose mousedown is prevented, dragged upwards, which would move the page) -->
+<div id="onp" style="position: absolute; left: 20px; top: 340px; width: 100px; height: 30px; background: #c08040" onmouseup="onSeen.push(['mouseup', typeof event.clientX, event instanceof MouseEvent].join())"></div>
+<div id="drg" style="position: absolute; left: 140px; top: 340px; width: 220px; height: 30px; background: #8060c0"></div>
+<div id="drp" style="position: absolute; left: 380px; top: 340px; width: 60px; height: 100px; background: #60a0a0"></div>
 <form id="sf" action="frame.html"><input id="sfi" name="q" required style="position: absolute; left: 400px; top: 260px; width: 60px">
 <button id="sfb" style="position: absolute; left: 400px; top: 220px; width: 80px; height: 24px">send</button></form>
 <form id="nf" action="frame.html" novalidate><input id="nfi" name="q" required style="position: absolute; left: 520px; top: 260px; width: 60px">
 <button id="nfb" style="position: absolute; left: 520px; top: 220px; width: 80px; height: 24px">send</button></form>
 <iframe id="fr" style="position: absolute; left: 400px; top: 20px; width: 200px; height: 80px; border: 0"
-  srcdoc="<body style='margin: 0'><div id=fw style='height: 80px; background: #e0c0ff'></div><script>document.getElementById('fw').addEventListener('wheel', function (e) { e.preventDefault(); parent.frameWheels.push([e.deltaY, e.clientX, e.clientY, e.defaultPrevented].join()); });</script>"></iframe>
+  srcdoc="<body style='margin: 0'><div id=fw style='height: 80px; background: #e0c0ff'></div><script>document.getElementById('fw').addEventListener('wheel', function (e) { e.preventDefault(); parent.frameWheels.push([e.deltaY, e.clientX, e.clientY, e.defaultPrevented].join()); }); document.addEventListener('keydown', function (e) { parent.frameKeys.push(e.key); });</script>"></iframe>
 <!-- (a frame named by a form's target and a link's: what they send it to loads in it, not in a window of its own;
 then a form whose target names it submitted by script) -->
 <iframe id="tfr" name="tf" style="position: absolute; left: 620px; top: 120px; width: 160px; height: 60px; border: 0" src="frame.html?via=none"></iframe>
@@ -82,6 +87,22 @@ t1.addEventListener("focus", function () { focusedSeen = document.activeElement;
 window.addEventListener("keydown", note);
 document.getElementById("lnk").addEventListener("click", function (e) { note(e); e.preventDefault(); });
 document.getElementById("done").addEventListener("click", function () { setTimeout(report, 400); });
+// (Handlers that are an attribute or a property hear the same event a listener would: a MouseEvent with its place;
+// and a click is a PointerEvent.)
+var onSeen = [], onp = document.getElementById("onp");
+onp.onmousedown = function (e) { onSeen.push(["mousedown", e.clientX, e.clientY, e.button, e.buttons, e instanceof MouseEvent, e.isTrusted].join()); };
+onp.onclick = function (e) { onSeen.push(["click", e.clientX, e instanceof PointerEvent, e instanceof MouseEvent, e instanceof UIEvent, e.pointerType, e.pointerId].join()); };
+// (A drag: the moves between the button going down and up are heard, with the button held and how far each went;
+// and where the press was prevented nothing of the browser's own, the page moved with the pointer, comes of it.)
+var drags = [], dragsPrevented = [];
+["mousedown", "mousemove", "mouseup", "pointermove"].forEach(function (type) {
+  document.getElementById("drg").addEventListener(type, function (e) { drags.push([e.type, e.clientX, e.buttons, e.movementX].join()); });
+});
+document.getElementById("drp").addEventListener("mousedown", function (e) { e.preventDefault(); });
+document.getElementById("drp").addEventListener("mousemove", function (e) { if (e.buttons === 1) dragsPrevented.push(scrollY + ":" + e.movementY); });
+// (Home and End: keys scripts hear, which then take the window to its end and back to its top.)
+var endSeen = [];
+window.addEventListener("keydown", function (e) { if (e.key === "End" || e.key === "Home") setTimeout(function () { endSeen.push([e.key, e.code, e.keyCode, scrollY > 1000].join()); }, 250); });
 var labSeq = [], utFocused = false;
 document.getElementById("ut").addEventListener("focus", function () { utFocused = document.activeElement === this; });
 ["click", "input", "change"].forEach(function (type) {
@@ -90,6 +111,8 @@ document.getElementById("ut").addEventListener("focus", function () { utFocused 
 // (The wheel: over #box2, whose listener prevents it, the page stays put; over #box it scrolls, though the
 // document's listener tries to prevent it too: a listener there is passive unless it says otherwise.)
 var wheels = [], scrolled = [], frameWheels = [];
+// (the keyboard is the frame's after a drag in it, as after a click: the key typed next is heard there)
+var frameKeys = [];
 // (submissions: the invalid form's invalid event and no submit event; the novalidate one's submit event, which
 // this page prevents, so it stays)
 var subs = [];
@@ -124,6 +147,15 @@ function report() {
     var ucb = document.getElementById("ucb"), ucb2 = document.getElementById("ucb2"), r = labSeq.join();
     return (r === "lab1:click:lab1,ucb:click:ucb,ucb:input:ucb,ucb:change:ucb,ucb2:click:ucb2,lab2:click:ucb2,ucb2:input:ucb2,lab2:input:ucb2,ucb2:change:ucb2,lab2:change:ucb2" && ucb.checked && ucb2.checked && utFocused) || r + " " + ucb.checked + " " + ucb2.checked + " " + utFocused;
   });
+  T("input.on-handlers", function () { return onSeen.join(" ") === "mousedown,60,355,0,1,true,true mouseup,number,true click,60,true,true,true,mouse,1" || onSeen.join(" "); });
+  T("input.drag-moves", function () {
+    var held = function (type) { return drags.filter(function (d) { var p = d.split(","); return p[0] === type && p[2] === "1" && p[3] === "20"; }); };
+    var m = held("mousemove"), up = drags.filter(function (d) { return d.indexOf("mouseup") === 0; });
+    return (drags.indexOf("mousedown,160,1,0") >= 0 && m.length >= 7 && m[m.length - 1] === "mousemove,320,1,20" && held("pointermove").length >= 7 && up.join() === "mouseup,320,0,0") || drags.join(" ");
+  });
+  T("input.drag-prevented", function () { return (dragsPrevented.length >= 7 && dragsPrevented.every(function (d) { return d === "0:-10"; }) && scrollY === 0) || dragsPrevented.join(" ") + " " + scrollY; });
+  T("input.frame-keys-after-drag", function () { return frameKeys.join() === "q" || frameKeys.join(); });
+  T("input.home-end", function () { return endSeen.join(" ") === "End,End,35,true Home,Home,36,false" || endSeen.join(" "); });
   T("input.focus", function () { return (of("focus", "t1").length === 1 && focusedSeen === t1) || of("focus", "t1").length + " " + (focusedSeen && focusedSeen.id); });
   T("input.keydown", function () { var k = of("keydown", "t1")[0]; return (k && k.e instanceof KeyboardEvent && k.e.key === "h" && k.e.code === "KeyH" && k.e.keyCode === 72 && k.e.repeat === false) || (k && [k.e.key, k.e.code, k.e.keyCode].join()); });
   T("input.keypress", function () { var k = of("keypress", "t1")[0]; return (k && k.e.key === "h" && k.e.charCode === 104 && k.e.which === 104) || (k && [k.e.key, k.e.charCode].join()); });

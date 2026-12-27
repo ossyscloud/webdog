@@ -1,0 +1,104 @@
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1021,8 +1021,13 @@
+ 
+ 	browser_window_get_position(mas->iframe, false, &pos_x, &pos_y);
+ 
+-	if (mouse & BROWSER_MOUSE_CLICK_1 ||
+-	    mouse & BROWSER_MOUSE_CLICK_2) {
++	/* (OSSys: a button going down in the frame, and a drag beginning there,
++	 * go the way its clicks do, which gives the frame the keyboard: a
++	 * press gave it to the window above, and only a click gave it back,
++	 * so after a drag in a frame the keys went to the page around it) */
++	if (mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2 |
++		     BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_PRESS_2 |
++		     BROWSER_MOUSE_DRAG_1 | BROWSER_MOUSE_DRAG_2)) {
+ 		browser_window_mouse_click(mas->iframe,
+ 					   mouse,
+ 					   (x * scale) - pos_x,
+@@ -1562,8 +1567,13 @@
+ 		return res;
+ 	}
+ 
+-	/* (OSSys) the pointer's events for scripts */
+-	html_input_mouse(html, mouse, x, y);
++	/* (OSSys) the pointer's events for scripts; a drag from a button press
++	 * whose default a script prevented is the script's own: no selection
++	 * of ours begins with it, and the page is not moved by it */
++	if (!html_input_mouse(html, mouse, x, y)) {
++		html_input_typing(false, 0);
++		return NSERROR_OK;
++	}
+ 
+ 	/* handle content drag */
+ 	switch (html->drag_type) {
+--- a/content/handlers/javascript/duktape/dukky.c
++++ b/content/handlers/javascript/duktape/dukky.c
+@@ -1359,6 +1359,22 @@
+ 	/* ... handler node */
+ 	dukky_push_event(ctx, evt);
+ 	/* ... handler node event */
++#if defined(NETSURF_USE_QUICKJS)
++	/* (OSSys: an on... handler, an attribute's or a property's, runs
++	 * before its node's listeners, and may be the first script to hear
++	 * the event: ossys.js makes the event what browsers deliver, a
++	 * MouseEvent with its place and buttons, a KeyboardEvent with its
++	 * key, as it does for the listeners.) */
++	duk_get_global_string(ctx, "__ossys");
++	duk_get_prop_string(ctx, -1, "upgradeEvent");
++	duk_insert(ctx, -2);
++	/* ... handler node event upgradeEvent __ossys */
++	duk_dup(ctx, -3);
++	if (duk_pcall_method(ctx, 1) != 0)
++		dukky_dump_error(ctx);
++	duk_pop(ctx);
++	/* ... handler node event */
++#endif
+ 	dukky_reset_start_time(ctx);
+ 	if (duk_pcall_method(ctx, 1) != 0) {
+ 		/* Failed to run the method */
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -65,6 +65,7 @@
+ #include "desktop/knockout.h"
+ #include "desktop/browser_history.h"
+ #include "desktop/embed.h"
++#include "html/webinput.h"
+ #include "desktop/theme.h"
+ 
+ #ifdef WITH_THEME_INSTALL
+@@ -2428,6 +2429,8 @@
+ 		bw->drag.start_scroll_y = rect.y1 = rect.y0;
+ 
+ 		browser_window_set_scroll(bw, &rect);
++		/* (OSSys: scripts hear the pointer move during the drag too) */
++		html_input_track(bw, mouse, x, y);
+ 	} else {
+ 		assert(c != NULL);
+ 		content_mouse_track(c, bw, mouse, x, y);
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1112,6 +1112,23 @@
+ 			browser_window_key_press(gw->bw, NS_KEY_DELETE_RIGHT);
+ 			break;
+ 
++		/* (OSSys: Home and End, which went nowhere: to the page, a
++		 * field's line or a script's keydown; else the window goes to
++		 * its top or its end) */
++		case NSFB_KEY_HOME:
++			if (browser_window_key_press(gw->bw,
++					(modifier & (FBTK_MOD_RCTRL | FBTK_MOD_LCTRL)) ?
++					NS_KEY_TEXT_START : NS_KEY_LINE_START) == false)
++				widget_scroll_y(gw, 0, true);
++			break;
++
++		case NSFB_KEY_END:
++			if (browser_window_key_press(gw->bw,
++					(modifier & (FBTK_MOD_RCTRL | FBTK_MOD_LCTRL)) ?
++					NS_KEY_TEXT_END : NS_KEY_LINE_END) == false)
++				widget_scroll_y(gw, INT_MAX, true);
++			break;
++
+ 		case NSFB_KEY_PAGEUP:
+ 			if (browser_window_key_press(gw->bw,
+ 					NS_KEY_PAGE_UP) == false)

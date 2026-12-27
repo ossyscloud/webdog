@@ -39,7 +39,8 @@
 // console.html is judged by what the console wrote (formatted as browsers show it); cors.html and windows.html
 // are served with ?other=<port>, the same server on a second port, another origin (preflights, and a frame of
 // another origin); input.html is given the pointer and the keyboard by the desktop's raw input (userInput) and
-// checks the events its scripts heard; urlbar.html has the address bar worked the same way (addressBar: a double
+// checks the events its scripts heard (through listeners, and through handlers that are attributes or properties;
+// the moves of a drag; Home and End); urlbar.html has the address bar worked the same way (addressBar: a double
 // click selects the whole address, drawn in Classic's highlight colours, and what is typed replaces it; Ctrl-A and Backspace; Ctrl-A,
 // Ctrl-C, and Ctrl-V into the page). Each page's output is kept in .cache/webdog-suite/pages/<page>.log;
 // WEBDOG_ARGS (-v) is passed to the suite's runs too.
@@ -545,8 +546,8 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     if (page === "anim.html") await motion(id, out);
     if (page === "state.html") await stateInput(id, out);
     if (page === "layers.html") await layersInput(id, out); // (layers)
-    // (input.html's input takes most of 20 s itself)
-    while (performance.now() - t1 < (page === "input.html" ? 30_000 : 20_000)) {
+    // (input.html's input takes most of 25 s itself)
+    while (performance.now() - t1 < (page === "input.html" ? 40_000 : 20_000)) {
       const got = resultsIn(out());
       // (webfonts.html: while its block font is coming, its red text is not drawn)
       // (frames.html: its frames of no address, seen as each stage of them is drawn)
@@ -1074,6 +1075,24 @@ async function userInput(id: number, out: () => string): Promise<void> {
   await click(50, 310, 1, 400);
   await click(160, 310, 1, 400);
   await click(280, 312, 1, 400);
+  // (a box whose handlers are properties and an attribute; a box dragged across, and one dragged upwards whose press
+  // the page prevents; then End and Home, with no field holding the keyboard)
+  const drag = async (x1: number, y1: number, x2: number, y2: number) => {
+    await act("pointer-move", at(x1, y1));
+    await act("pointer-down", { ...at(x1, y1), button: 1, buttons: 1, clicks: 1 });
+    for (let i = 1; i <= 8; i++) await act("pointer-move", { ...at(x1 + ((x2 - x1) * i) / 8, y1 + ((y2 - y1) * i) / 8), buttons: 1 }, 60);
+    await act("pointer-up", { ...at(x2, y2), button: 1 }, 300);
+  };
+  // (a drag in the frame, then a key, which the frame's document hears; the click after it gives the page the keyboard back)
+  await drag(420, 40, 560, 40);
+  await key("KeyQ", "q");
+  await click(60, 355, 1, 300);
+  await drag(160, 355, 320, 355);
+  await drag(410, 430, 410, 350);
+  await key("End", "End");
+  await sleep(500);
+  await key("Home", "Home");
+  await sleep(500);
   await click(60, 265);
 }
 

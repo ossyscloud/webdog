@@ -157,6 +157,7 @@ function nativeDispatcher(e) {
 		invoke(G, e, 3, st);
 	}
 }
+const moved = {}; /* where the last mousemove and the last pointermove were (client coordinates) */
 /* An event of the user's input (html/webinput.c) becomes what browsers deliver: a MouseEvent,
  * PointerEvent, KeyboardEvent, InputEvent or FocusEvent with what it carries. */
 function upgradeNative(e) {
@@ -175,11 +176,19 @@ function upgradeNative(e) {
 	own("detail", d.detail);
 	let C = null;
 	if (d.kind === 1) {
-		const pointer = e.type.startsWith("pointer");
+		/* (click, auxclick and contextmenu are PointerEvents too, as Pointer Events has them) */
+		const pointer = e.type.startsWith("pointer") || e.type === "click" || e.type === "auxclick" || e.type === "contextmenu";
 		C = pointer ? G.PointerEvent : G.MouseEvent;
+		/* (movementX and movementY: how far the pointer is from where the move before, of the same kind, had it) */
+		let mx = 0, my = 0;
+		if (e.type === "mousemove" || e.type === "pointermove") {
+			const last = moved[e.type];
+			if (last) { mx = d.clientX - last[0]; my = d.clientY - last[1]; }
+			moved[e.type] = [d.clientX, d.clientY];
+		}
 		for (const [k, v] of [["clientX", d.clientX], ["clientY", d.clientY], ["x", d.clientX], ["y", d.clientY], ["screenX", d.clientX],
 			["screenY", d.clientY], ["pageX", d.pageX], ["pageY", d.pageY], ["button", d.button], ["buttons", d.buttons],
-			["movementX", 0], ["movementY", 0], ["relatedTarget", d.related]]) own(k, v);
+			["movementX", mx], ["movementY", my], ["relatedTarget", d.related]]) own(k, v);
 		/* (offsetX and offsetY: from the target's padding edge, asked for only if read) */
 		const offset = (i) => () => { try { const r = e.target.getBoundingClientRect(); return (i ? d.clientY - r.top : d.clientX - r.left) - ((i ? e.target.clientTop : e.target.clientLeft) || 0); } catch (x) { return 0; } };
 		try { Object.defineProperty(e, "offsetX", { get: offset(0), configurable: true }); Object.defineProperty(e, "offsetY", { get: offset(1), configurable: true }); } catch (x) { }
@@ -207,6 +216,9 @@ function upgradeNative(e) {
 	}
 	if (C && C.prototype) try { Object.setPrototypeOf(e, C.prototype); } catch (x) { }
 }
+/* (What the bindings call before an on... handler, an attribute's or a property's, hears an event NetSurf made: it
+ * runs before the listeners of its node, and a node below may have had none, so the event is made whole here too.) */
+def(N, "upgradeEvent", function (e) { if (!seen.has(e)) { seen.set(e, new WeakSet()); upgradeNative(e); } });
 /* (EventTarget.prototype's methods, which the window and every node inherit, are defined with EventTarget, below.) */
 function fireOnWindow(e) { return dispatch(G, e); }
 const selfReported = new WeakSet(); /* promises made only to put an error on the console: no unhandledrejection for them */
@@ -227,8 +239,7 @@ function makeEvent(type, init, extra) {
 	for (const k of extra) if (k in init) def(e, k, init[k]);
 	return e;
 }
-function eventClass(name, extra, defaults) {
-	const native = G[name];
+function eventClass(name, extra, defaults, parent) {
 	const C = function (type, init) {
 		if (!new.target) throw new TypeError(`${name} must be called with new`);
 		const e = makeEvent(type, init, extra);
@@ -238,7 +249,8 @@ function eventClass(name, extra, defaults) {
 	};
 	/* (Event's own prototype is the bindings'; the others are ours, over it: the bindings' getters of
 	 * KeyboardEvent and the like read what only events NetSurf makes itself have.) */
-	C.prototype = name === "Event" ? EventP : Object.create(EventP);
+	C.prototype = name === "Event" ? EventP : Object.create(parent ? parent.prototype : EventP);
+	if (parent) Object.setPrototypeOf(C, parent);
 	def(C.prototype, "constructor", C);
 	def(G, name, C);
 	return C;
@@ -246,13 +258,14 @@ function eventClass(name, extra, defaults) {
 const mouseKeys = ["screenX", "screenY", "clientX", "clientY", "button", "buttons", "relatedTarget", "ctrlKey", "shiftKey", "altKey", "metaKey", "detail", "view"];
 eventClass("Event", [], {});
 eventClass("CustomEvent", ["detail"], { detail: null });
-eventClass("UIEvent", ["detail", "view"], { detail: 0, view: null });
-eventClass("MouseEvent", mouseKeys, { button: 0, buttons: 0, clientX: 0, clientY: 0, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false });
-eventClass("PointerEvent", mouseKeys.concat(["pointerId", "pointerType"]), { pointerType: "mouse" });
-eventClass("WheelEvent", mouseKeys.concat(["deltaX", "deltaY", "deltaZ", "deltaMode"]), { deltaX: 0, deltaY: 0, deltaZ: 0 });
-eventClass("KeyboardEvent", ["key", "code", "location", "repeat", "isComposing", "ctrlKey", "shiftKey", "altKey", "metaKey", "keyCode", "charCode", "which"], { key: "", code: "", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, repeat: false });
-eventClass("FocusEvent", ["relatedTarget", "view"], { relatedTarget: null });
-eventClass("InputEvent", ["data", "inputType", "isComposing"], { data: null, inputType: "" });
+/* (Each kind of event is a kind of the one it inherits from: a PointerEvent is a MouseEvent, and that a UIEvent.) */
+const UIEventC = eventClass("UIEvent", ["detail", "view"], { detail: 0, view: null });
+const MouseEventC = eventClass("MouseEvent", mouseKeys, { button: 0, buttons: 0, clientX: 0, clientY: 0, ctrlKey: false, shiftKey: false, altKey: false, metaKey: false }, UIEventC);
+eventClass("PointerEvent", mouseKeys.concat(["pointerId", "pointerType"]), { pointerType: "mouse" }, MouseEventC);
+eventClass("WheelEvent", mouseKeys.concat(["deltaX", "deltaY", "deltaZ", "deltaMode"]), { deltaX: 0, deltaY: 0, deltaZ: 0 }, MouseEventC);
+eventClass("KeyboardEvent", ["key", "code", "location", "repeat", "isComposing", "ctrlKey", "shiftKey", "altKey", "metaKey", "keyCode", "charCode", "which"], { key: "", code: "", ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, repeat: false }, UIEventC);
+eventClass("FocusEvent", ["relatedTarget", "view"], { relatedTarget: null }, UIEventC);
+eventClass("InputEvent", ["data", "inputType", "isComposing"], { data: null, inputType: "" }, UIEventC);
 eventClass("PopStateEvent", ["state"], { state: null });
 eventClass("HashChangeEvent", ["oldURL", "newURL"], {});
 eventClass("ProgressEvent", ["lengthComputable", "loaded", "total"], { loaded: 0, total: 0, lengthComputable: false });

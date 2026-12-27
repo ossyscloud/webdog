@@ -21,10 +21,13 @@
  * OSSys: pages of WebDog's own that frame a site's embedded player.
  *
  * A YouTube watch address opened at the top of a window
- * (youtube.com/watch?v=<id>, m.youtube.com/watch?v=<id>, youtu.be/<id>, and
- * /embed/<id>, which shows only an error in a window of its own) is shown as
- * about:youtube/<id>: a small page of ours that frames the site's embedded
- * player for that video and offers the video's own page as a link. The
+ * (youtube.com/watch?v=<id>, m.youtube.com/watch?v=<id>, youtu.be/<id>,
+ * /shorts/<id>, /live/<id>, and /embed/<id>, which shows only an error in a
+ * window of its own) is shown as about:youtube/<id>: a small page of ours that
+ * frames the site's embedded player for that video and offers the video's own
+ * page as a link. An embed address of www.youtube-nocookie.com is shown as
+ * about:youtube-nocookie/<id>, whose frame is that host's, as was asked for.
+ * A playlist with no video named, and music.youtube.com, are left alone. The
  * embedded player plays in WebDog as it is; the watch page's own player needs
  * what WebDog has not got. browser_window_navigate asks embed_page_for; the
  * about fetcher writes the page with embed_page_markup.
@@ -51,6 +54,7 @@
 #include "desktop/embed.h"
 
 #define PAGE "about:youtube/"
+#define PAGE_NC "about:youtube-nocookie/"
 #define ID_LEN 11
 
 /** The identity: "http[s]://host[:port]", or "" for none. */
@@ -95,7 +99,16 @@ static bool video_id(const char *s, size_t len, char id[ID_LEN + 1])
 	}
 	memcpy(id, s, ID_LEN);
 	id[ID_LEN] = '\0';
-	return true;
+	/* (two words of the embed address that are as long as an id: a playlist's player and a channel's live one) */
+	return strcmp(id, "videoseries") != 0 && strcmp(id, "live_stream") != 0;
+}
+
+/** What follows \a prefix in a path, as an id; false if the path does not begin with it. */
+static bool id_after(const char *p, size_t plen, const char *prefix, char id[ID_LEN + 1])
+{
+	size_t n = strlen(prefix);
+
+	return plen > n && memcmp(p, prefix, n) == 0 && video_id(p + n, plen - n, id);
 }
 
 /** A parameter's value in a query (a=b&c=d), or NULL. */
@@ -143,21 +156,30 @@ static unsigned long start_seconds(const char *s, size_t len)
 	return total > 1000000 ? 0 : total;
 }
 
-/** The video and the start an address names: a watch address's, or (\a page) a player page's. */
+/**
+ * The video and the start an address names: a watch address's, or (\a page) a
+ * player page's; \a nocookie says whether it is youtube-nocookie.com's player.
+ */
 static bool video_of(nsurl *url, bool page, char id[ID_LEN + 1],
-		unsigned long *start)
+		unsigned long *start, bool *nocookie)
 {
 	lwc_string *host = NULL, *path = NULL, *query = NULL;
 	const char *h, *p, *q = NULL, *v;
 	size_t hlen, plen, qlen = 0, vlen;
-	bool tube, found = false;
+	bool tube, nc, found = false;
 
 	*start = 0;
+	*nocookie = false;
 	if (page) {
 		p = nsurl_access(url);
-		if (strncmp(p, PAGE, strlen(PAGE)) != 0)
+		if (strncmp(p, PAGE, strlen(PAGE)) == 0) {
+			p += strlen(PAGE);
+		} else if (strncmp(p, PAGE_NC, strlen(PAGE_NC)) == 0) {
+			p += strlen(PAGE_NC);
+			*nocookie = true;
+		} else {
 			return false;
-		p += strlen(PAGE);
+		}
 		plen = strcspn(p, "?#");
 		if (!video_id(p, plen, id))
 			return false;
@@ -192,13 +214,17 @@ static bool video_of(nsurl *url, bool page, char id[ID_LEN + 1],
 	}
 #define IS(s) (hlen == strlen(s) && strncasecmp(h, s, hlen) == 0)
 	tube = IS("www.youtube.com") || IS("youtube.com") || IS("m.youtube.com");
+	nc = IS("www.youtube-nocookie.com") || IS("youtube-nocookie.com");
 	if (IS("youtu.be") && plen > 1) {
 		found = video_id(p + 1, plen - 1, id);
 	} else if (tube && plen == strlen("/watch") && memcmp(p, "/watch", plen) == 0 && q != NULL) {
 		v = query_value(q, qlen, "v", &vlen);
 		found = v != NULL && video_id(v, vlen, id);
-	} else if (tube && plen > strlen("/embed/") && memcmp(p, "/embed/", strlen("/embed/")) == 0) {
-		found = video_id(p + strlen("/embed/"), plen - strlen("/embed/"), id);
+	} else if (tube && (id_after(p, plen, "/shorts/", id) || id_after(p, plen, "/live/", id))) {
+		found = true;
+	} else if ((tube || nc) && id_after(p, plen, "/embed/", id)) {
+		found = true;
+		*nocookie = nc;
 	}
 #undef IS
 	if (found && q != NULL) {
@@ -221,7 +247,8 @@ out:
 /* exported interface documented in desktop/embed.h */
 bool embed_is_page(nsurl *url)
 {
-	return url != NULL && strncmp(nsurl_access(url), PAGE, strlen(PAGE)) == 0;
+	return url != NULL && (strncmp(nsurl_access(url), PAGE, strlen(PAGE)) == 0 ||
+			strncmp(nsurl_access(url), PAGE_NC, strlen(PAGE_NC)) == 0);
 }
 
 /* exported interface documented in desktop/embed.h */
@@ -229,14 +256,15 @@ nsurl *embed_page_for(nsurl *url)
 {
 	char id[ID_LEN + 1], text[80];
 	unsigned long start;
+	bool nocookie;
 	nsurl *page;
 
-	if (identity[0] == '\0' || url == NULL || !video_of(url, false, id, &start))
+	if (identity[0] == '\0' || url == NULL || !video_of(url, false, id, &start, &nocookie))
 		return NULL;
 	if (start > 0)
-		snprintf(text, sizeof text, PAGE "%s?start=%lu", id, start);
+		snprintf(text, sizeof text, "%s%s?start=%lu", nocookie ? PAGE_NC : PAGE, id, start);
 	else
-		snprintf(text, sizeof text, PAGE "%s", id);
+		snprintf(text, sizeof text, "%s%s", nocookie ? PAGE_NC : PAGE, id);
 	if (nsurl_create(text, &page) != NSERROR_OK)
 		return NULL;
 	return page;
@@ -248,14 +276,14 @@ bool embed_from_player(nsurl *referrer)
 	lwc_string *path;
 	char id[ID_LEN + 1];
 	unsigned long start;
-	bool player;
+	bool player, nocookie;
 
 	if (referrer == NULL)
 		return false;
 	if (embed_is_page(referrer))
 		return true;
 	/* (the embedded player's own links: "Watch on YouTube") */
-	if (!video_of(referrer, false, id, &start))
+	if (!video_of(referrer, false, id, &start, &nocookie))
 		return false;
 	path = nsurl_get_component(referrer, NSURL_PATH);
 	player = path != NULL && lwc_string_length(path) > strlen("/embed/") &&
@@ -293,7 +321,7 @@ char *embed_page_markup(nsurl *url)
 		"</style></head>\n"
 		"<body>\n";
 	static const char player[] =
-		"<iframe id=\"player\" width=\"640\" height=\"360\" src=\"https://www.youtube.com/embed/%s%s\" allow=\"autoplay; encrypted-media; fullscreen\" allowfullscreen title=\"YouTube's embedded player\"></iframe>\n"
+		"<iframe id=\"player\" width=\"640\" height=\"360\" src=\"https://%s/embed/%s%s\" allow=\"autoplay; encrypted-media; fullscreen\" allowfullscreen title=\"YouTube's embedded player\"></iframe>\n"
 		"<p>This is YouTube's embedded player for the video, framed by a page of WebDog's own: the embedded player plays in WebDog, "
 		"and the player of YouTube's own page does not yet. <a id=\"itself\" href=\"%s\">The page itself</a> has the video's title, its description and the comments.</p>\n"
 		"<p>YouTube's player asks which site frames it, and is told the one this OSSys is served from: %s.</p>\n";
@@ -302,11 +330,12 @@ char *embed_page_markup(nsurl *url)
 		"OSSys is not running in a page of a site. <a id=\"itself\" href=\"%s\">The page itself</a> is YouTube's own page for the video.</p>\n";
 	char id[ID_LEN + 1], from[32] = "", itself[96];
 	unsigned long start;
+	bool nocookie;
 	char *out;
 	size_t size;
 	int n;
 
-	if (!video_of(url, true, id, &start))
+	if (!video_of(url, true, id, &start, &nocookie))
 		return NULL;
 	if (start > 0) {
 		snprintf(from, sizeof from, "?start=%lu", start);
@@ -314,13 +343,14 @@ char *embed_page_markup(nsurl *url)
 	} else {
 		snprintf(itself, sizeof itself, "https://www.youtube.com/watch?v=%s", id);
 	}
-	size = sizeof head + sizeof player + sizeof none + sizeof identity + 2 * sizeof itself + 64;
+	size = sizeof head + sizeof player + sizeof none + sizeof identity + 2 * sizeof itself + 96;
 	out = malloc(size);
 	if (out == NULL)
 		return NULL;
 	n = snprintf(out, size, head, id);
 	if (identity[0] != '\0')
-		n += snprintf(out + n, size - (size_t)n, player, id, from, itself, identity);
+		n += snprintf(out + n, size - (size_t)n, player,
+				nocookie ? "www.youtube-nocookie.com" : "www.youtube.com", id, from, itself, identity);
 	else
 		n += snprintf(out + n, size - (size_t)n, none, itself);
 	snprintf(out + n, size - (size_t)n, "</body></html>\n");

@@ -89,6 +89,7 @@ struct state {
 	struct html_content *html;
 	struct dom_node *hover; /* the element under the pointer (a reference) */
 	int buttons; /* those held, as MouseEvent.buttons has them */
+	bool prevented; /* a script prevented the default of the last button press */
 	/* the text field with the keyboard while the box tree is built again (a reference), and its caret */
 	struct dom_node *refocus;
 	int refocus_caret;
@@ -336,33 +337,33 @@ static void hover(struct html_content *html, struct state *s, struct dom_node *t
 	if (from != NULL) dom_node_unref(from);
 }
 
-void html_input_mouse(struct html_content *html, browser_mouse_state mouse, int x, int y)
+bool html_input_mouse(struct html_content *html, browser_mouse_state mouse, int x, int y)
 {
 	/* (A click the keyboard made, html/webstate.c: the pointer did nothing.) */
-	if (html->layout == NULL || html->document == NULL || html_state_synthetic()) return;
+	if (html->layout == NULL || html->document == NULL || html_state_synthetic()) return true;
 	/* (The element under the pointer is the one :hover matches and the one scripts hear of: the same.) */
 	bool js = html->jsthread != NULL;
 	struct state *s = js ? state_of(html, true) : NULL;
-	if (js && s == NULL) return;
-	bool frame;
+	if (js && s == NULL) return true;
+	bool frame, ours = true;
 	struct html_input_details d;
 	if (mouse & BROWSER_MOUSE_LEAVE) {
 		html_state_pointer(html, NULL, false, true);
 		if (js) hover(html, s, NULL, x, y);
-		return;
+		return true;
 	}
 	struct dom_node *at = element_at(html, x, y, &frame);
 	if (frame) {
 		/* (The frame's own document hears it; here, only that the pointer left what it was over.) */
 		html_state_pointer(html, at, false, true);
 		if (js) hover(html, s, at, x, y);
-		return;
+		return true;
 	}
-	if (at == NULL) return;
+	if (at == NULL) return true;
 	dom_node_ref(at); /* (held while scripts run) */
 	html_state_pointer(html, at, (mouse & BROWSER_MOUSE_PRESS_1) != 0,
 			!(mouse & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_HOLDING_1 | BROWSER_MOUSE_DRAG_1)));
-	if (!js) { dom_node_unref(at); return; }
+	if (!js) { dom_node_unref(at); return true; }
 	hover(html, s, at, x, y);
 	int clicks = (mouse & (BROWSER_MOUSE_DOUBLE_CLICK | BROWSER_MOUSE_TRIPLE_CLICK)) ? 2 : 1;
 	if (mouse & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_PRESS_2)) {
@@ -372,7 +373,7 @@ void html_input_mouse(struct html_content *html, browser_mouse_state mouse, int 
 		d.button = second ? 2 : 0;
 		d.buttons = s->buttons;
 		d.detail = clicks;
-		fire_both(at, &d, "down", true, true);
+		s->prevented = !fire_both(at, &d, "down", true, true);
 	} else if (mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2)) {
 		int second = (mouse & BROWSER_MOUSE_CLICK_2) != 0;
 		s->buttons &= ~(second ? 2 : 1);
@@ -382,7 +383,9 @@ void html_input_mouse(struct html_content *html, browser_mouse_state mouse, int 
 		d.detail = clicks;
 		fire_both(at, &d, "up", true, true);
 	} else if (mouse & (BROWSER_MOUSE_DRAG_1 | BROWSER_MOUSE_DRAG_2)) {
-		/* (A drag begins: nothing new for scripts.) */
+		/* (A drag begins: nothing new for scripts. If one prevented the default of the press it began
+		 * with, the drag is the script's own, and nothing of ours, a selection or the page moved, begins.) */
+		ours = !s->prevented;
 	} else {
 		int held = ((mouse & BROWSER_MOUSE_HOLDING_1) ? 1 : 0) | ((mouse & BROWSER_MOUSE_HOLDING_2) ? 2 : 0);
 		/* (A drag ended: its button went up.) */
@@ -401,6 +404,13 @@ void html_input_mouse(struct html_content *html, browser_mouse_state mouse, int 
 		fire_both(at, &d, "move", true, true);
 	}
 	dom_node_unref(at);
+	return ours;
+}
+
+void html_input_track(struct browser_window *bw, browser_mouse_state mouse, int x, int y)
+{
+	if (bw == NULL || bw->current_content == NULL || content_get_type(bw->current_content) != CONTENT_HTML) return;
+	html_input_mouse((struct html_content *)hlcache_handle_get_content(bw->current_content), mouse, x, y);
 }
 
 /* The control a click ticked (before its click event), and its document; for a radio button, the one its group had

@@ -37,7 +37,8 @@ void embed_set_identity(const char *origin);
 
 /**
  * The player page for an address, if it is one that has one and there is an
- * identity to give: about:youtube/<id> for a YouTube watch address.
+ * identity to give: about:youtube/<id> for a YouTube watch address
+ * (about:youtube-nocookie/<id> for an embed address of youtube-nocookie.com).
  *
  * \return a new reference, or NULL
  */
@@ -58,7 +59,7 @@ bool embed_from_player(struct nsurl *referrer);
 struct nsurl *embed_referrer(struct nsurl *page);
 
 /**
- * Whether an address is a player page's (about:youtube/...).
+ * Whether an address is a player page's (about:youtube/..., about:youtube-nocookie/...).
  */
 bool embed_is_page(struct nsurl *url);
 

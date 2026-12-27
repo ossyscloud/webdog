@@ -1235,3 +1235,8 @@ subgrid.contributes
 subgrid.rows-aligned
 subgrid.padding
 subgrid.not-in-grid
+input.on-handlers
+input.drag-moves
+input.drag-prevented
+input.home-end
+input.frame-keys-after-drag

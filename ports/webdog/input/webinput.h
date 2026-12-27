@@ -85,8 +85,19 @@ const struct html_input_details *html_input_current(void);
 /**
  * The pointer moved, or a button went down or up (html_mouse_action, before
  * NetSurf acts on it): pointer and mouse events but click.
+ *
+ * \return false for a drag beginning from a button press whose default a
+ *         script prevented: NetSurf then begins no drag of its own
  */
-void html_input_mouse(struct html_content *html, browser_mouse_state mouse,
+bool html_input_mouse(struct html_content *html, browser_mouse_state mouse,
+		int x, int y);
+
+/**
+ * The pointer moved while NetSurf moves the page of bw with it (a drag that
+ * began off any text; desktop/browser_window.c), where html_mouse_action is
+ * not reached: scripts hear the moves all the same.
+ */
+void html_input_track(struct browser_window *bw, browser_mouse_state mouse,
 		int x, int y);
 
 /**

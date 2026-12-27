@@ -184,7 +184,11 @@
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzembed.patch, with embed/embed.c and .h copied into desktop/): a
 # YouTube watch address opened at the top of a window is shown as about:youtube/<id>, a page of WebDog's own that
 # frames the site's embedded player, which is told that the site OSSys is served from frames it (the Wimp's
-# system.origin, read as WebDog starts; with none, no address is turned). A script animation's composite and
+# system.origin, read as WebDog starts; with none, no address is turned). The pointer and handlers
+# (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpointer.patch, with input/webinput.c and ossys.js): an on...
+# handler, an attribute's or a property's, hears the whole event as a listener does; a drag's moves reach scripts
+# while NetSurf moves the page with the pointer, and a press a script prevented begins no drag of NetSurf's; a
+# press in a frame gives the frame the keyboard; Home and End are keys. A script animation's composite and
 # iterationComposite (patches/libcss-webzzzzzzzzzzzzzcompose.patch: libcss makes the calc() of a percentage and
 # a length; css/anim.c stacks the effects). Subgrid (patches/libcss-webzzzzzzzzzzzzzzsubgrid.patch: libcss keeps
 # subgrid; css/layout_grid.c stands a subgrid's items in its parent's tracks). ::part() and exportparts

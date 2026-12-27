@@ -38,7 +38,7 @@ test("WebDog shows a local page, with what its script wrote", async ({ page, bro
 // no network, after the line that says what was asked for.
 test("WebDog shows a YouTube watch address as its player page, which frames the embedded player", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "Chromium only");
-  test.setTimeout(240_000);
+  test.setTimeout(360_000);
   await boot(page);
   const term = await openTerminal(page);
   const id = "aqz-KE-bpKQ";
@@ -47,6 +47,8 @@ test("WebDog shows a YouTube watch address as its player page, which frames the 
     [`https://m.youtube.com/watch?feature=share&v=${id}&t=1m30s`, `${id}?start=90`],
     [`https://youtu.be/${id}?t=42`, `${id}?start=42`],
     [`https://www.youtube.com/embed/${id}`, id],
+    [`https://www.youtube.com/shorts/${id}`, id],
+    [`https://www.youtube.com/live/${id}?t=15`, `${id}?start=15`],
   ];
   // (A script's work for each: WebDog's window takes the keyboard, so the wait for its log's two lines, the player page
   // and the embedded player it frames, is the shell's, which then ends it. $1 the address, $2 what is wanted.)
