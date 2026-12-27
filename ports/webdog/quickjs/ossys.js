@@ -12,6 +12,8 @@ const G = globalThis, N = G.__ossys;
 /* (While this file runs, a function it defines without a name is given its property's name, as the platform's own functions
  * have: setTimeout.name, "function setTimeout() { [native code] }". Page scripts have not run yet; see the end.) */
 let ownDefs = true;
+/* (Media Source Extensions, far below: the object URL of a MediaSource, once a page has made one.) */
+let sourceURL = null;
 const def = (o, name, value) => {
 	if (ownDefs && typeof value === "function" && value.name === "" && typeof name === "string") Object.defineProperty(value, "name", { value: name, configurable: true });
 	return Object.defineProperty(o, name, { value, writable: true, configurable: true, enumerable: false });
@@ -3267,13 +3269,17 @@ def(G, "WebSocket", class WebSocket extends Target { constructor(url) { super();
  * (blobURLs, above), and NetSurf's fetchers (images, styles, scripts, frames, links) from a copy of the bytes
  * the native side keeps (blobs.c). */
 URL.createObjectURL = function createObjectURL(b) {
-	if (!(b instanceof Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+	if (!(b instanceof Blob)) {
+		const u = sourceURL && sourceURL(b);
+		if (u) return u;
+		throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
+	}
 	const u = `blob:${G.location.origin}/${G.crypto.randomUUID()}`;
 	blobURLs.set(u, b);
 	N.blobs(u, b._b, b._t || "application/octet-stream");
 	return u;
 };
-URL.revokeObjectURL = function revokeObjectURL(u) { u = String(u); if (blobURLs.delete(u)) N.blobs(u, null); };
+URL.revokeObjectURL = function revokeObjectURL(u) { u = String(u); if (blobURLs.delete(u)) N.blobs(u, null); else if (sourceURL) sourceURL(null, u); };
 /* A data: URL's type and bytes, or null. */
 function dataOf(u) {
 	const i = u.indexOf(",");
@@ -4158,7 +4164,7 @@ if (HCP && N.canvas) {
 		defaultPlaybackRate: [function () { return 1; }, function () { }],
 		buffered: [function () { return mediaRanges(this, false); }],
 		seekable: [function () { return mediaRanges(this, true); }],
-		played: [function () { return new TimeRanges([]); }],
+		played: [function () { return mediaRanges(this, 2); }],
 		textTracks: [function () { return []; }],
 		play: [undefined, undefined, function play() {
 			const e = this;
@@ -4227,6 +4233,243 @@ if (HCP && N.canvas) {
 		const A = function Audio(src) { const a = document.createElement("audio"); a.setAttribute("preload", "auto"); if (src !== undefined) a.setAttribute("src", String(src)); return a; };
 		if (protoOf("HTMLAudioElement")) A.prototype = protoOf("HTMLAudioElement");
 		def(G, "Audio", A);
+	}
+
+	/* Media Source Extensions (html/mse.c, over N.mse; ADR 0149): MediaSource, SourceBuffer and SourceBufferList,
+	 * made when a page first asks the window for one of them (until then each is an accessor that makes them), so a
+	 * page that never does pays for none of it. The frames, their ranges and the element's side are the C side's;
+	 * here are the objects, their checks and their events. An append is parsed at once, inside appendBuffer; its
+	 * events (updatestart, then update or error, then updateend) come in a task after, with `updating` true until
+	 * then. */
+	{
+		let made = null;
+		const make = () => {
+			if (made) return made;
+			const M = (...a) => N.mse(...a);
+			const sources = new Map();
+			const fire = (t, type) => t.dispatchEvent(new Event(type));
+			const invalid = (m) => new DOMException(m, "InvalidStateError");
+			const ranges = (f) => { const r = []; for (let k = 0; f && k + 1 < f.length; k += 2) r.push([f[k], f[k + 1]]); return new TimeRanges(r); };
+			let building = false;
+			class SourceBufferList extends Target {
+				constructor() { if (!building) throw new TypeError("Illegal constructor"); super(); def(this, "_a", []); for (const k of ["onaddsourcebuffer", "onremovesourcebuffer"]) this[k] = null; }
+				get length() { return this._a.length; }
+				item(i) { return this._a[i]; }
+				[Symbol.iterator]() { return this._a[Symbol.iterator](); }
+				_set(a, type) {
+					for (let i = 0; i < this._a.length; i++) delete this[i];
+					this._a = a;
+					a.forEach((b, i) => Object.defineProperty(this, i, { value: b, configurable: true, enumerable: true }));
+					setTimeout(() => fire(this, type), 0);
+				}
+			}
+			class SourceBuffer extends Target {
+				constructor(ms, id) {
+					if (!building) throw new TypeError("Illegal constructor");
+					super();
+					def(this, "_ms", ms); def(this, "_id", id); def(this, "_updating", false); def(this, "_run", 0); def(this, "_started", true);
+					for (const k of ["onupdatestart", "onupdate", "onupdateend", "onerror", "onabort"]) this[k] = null;
+				}
+				_live(what) {
+					if (!this._ms) throw invalid(`Failed to ${what}: this SourceBuffer has been removed from its MediaSource.`);
+					if (this._updating) throw invalid(`Failed to ${what}: this SourceBuffer is still processing an append or a remove.`);
+				}
+				_state() { return (this._ms && M(9, this._id)) || [0, 0, Infinity, false, false, 0]; }
+				/* (an append or a remove on an ended source opens it again) */
+				_open() { const ms = this._ms; if (ms._state === "ended") { M(12, ms._id, 1); ms._state = "open"; setTimeout(() => fire(ms, "sourceopen"), 0); } }
+				/* (the events of an operation, in a task: updatestart, then the rest unless abort() came between) */
+				_events(then) {
+					const n = ++this._run;
+					this._updating = true;
+					this._started = false;
+					setTimeout(() => {
+						if (this._run !== n) return;
+						this._started = true;
+						fire(this, "updatestart");
+						if (this._run !== n || !this._updating) return;
+						this._updating = false;
+						then();
+					}, 0);
+				}
+				get updating() { return this._updating; }
+				get buffered() { if (!this._ms) throw invalid("Failed to read 'buffered': this SourceBuffer has been removed from its MediaSource."); return ranges(M(6, this._id)); }
+				get mode() { return this._state()[3] ? "sequence" : "segments"; }
+				set mode(v) {
+					v = String(v);
+					if (v !== "segments" && v !== "sequence") return;
+					this._live("set 'mode'");
+					this._open();
+					if (M(8, this._id, 3, v === "sequence" ? 1 : 0) === 1) throw invalid("Failed to set 'mode': a media segment is being parsed.");
+				}
+				get timestampOffset() { return this._state()[0]; }
+				set timestampOffset(v) {
+					v = Number(v);
+					if (!isFinite(v)) throw new TypeError("Failed to set 'timestampOffset': the value is not finite.");
+					this._live("set 'timestampOffset'");
+					this._open();
+					if (M(8, this._id, 0, v) === 1) throw invalid("Failed to set 'timestampOffset': a media segment is being parsed.");
+				}
+				get appendWindowStart() { return this._state()[1]; }
+				set appendWindowStart(v) {
+					v = Number(v);
+					this._live("set 'appendWindowStart'");
+					if (!(v >= 0 && v < this._state()[2])) throw new TypeError("Failed to set 'appendWindowStart': the value is out of range.");
+					M(8, this._id, 1, v);
+				}
+				get appendWindowEnd() { return this._state()[2]; }
+				set appendWindowEnd(v) {
+					v = Number(v);
+					this._live("set 'appendWindowEnd'");
+					if (!(v > this._state()[1])) throw new TypeError("Failed to set 'appendWindowEnd': the value is out of range.");
+					M(8, this._id, 2, v);
+				}
+				appendBuffer(data) {
+					if (!(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) throw new TypeError("Failed to execute 'appendBuffer' on 'SourceBuffer': an ArrayBuffer or a view of one is required.");
+					this._live("execute 'appendBuffer' on 'SourceBuffer'");
+					this._open();
+					/* (room is made by letting go of what is behind the playhead; with none to be had, the page must remove) */
+					if (M(4, this._id, data.byteLength) === 1) throw new DOMException("Failed to execute 'appendBuffer' on 'SourceBuffer': the SourceBuffer is full, and cannot free space to append additional buffers.", "QuotaExceededError");
+					const failed = M(5, this._id, data) === 1, ms = this._ms;
+					this._events(() => {
+						if (failed) { fire(this, "error"); fire(this, "updateend"); ms._end(2); return; }
+						ms._active();
+						fire(this, "update");
+						fire(this, "updateend");
+					});
+				}
+				abort() {
+					if (!this._ms) throw invalid("Failed to execute 'abort' on 'SourceBuffer': this SourceBuffer has been removed from its MediaSource.");
+					if (this._ms._state !== "open") throw invalid("Failed to execute 'abort' on 'SourceBuffer': the MediaSource is not open.");
+					if (this._removing) throw invalid("Failed to execute 'abort' on 'SourceBuffer': a remove is in progress.");
+					if (this._updating) {
+						const started = this._started;
+						this._run++;
+						this._updating = false;
+						setTimeout(() => { if (!started) fire(this, "updatestart"); fire(this, "abort"); fire(this, "updateend"); }, 0);
+					}
+					M(13, this._id);
+				}
+				remove(start, end) {
+					start = Number(start); end = Number(end);
+					this._live("execute 'remove' on 'SourceBuffer'");
+					const d = this._ms.duration;
+					if (isNaN(d)) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': the duration is not set.");
+					if (!(start >= 0 && start <= d)) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': the start is out of range.");
+					if (!(end > start)) throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': the end is not after the start.");
+					this._open();
+					M(7, this._id, start, end);
+					def(this, "_removing", true);
+					this._events(() => { this._removing = false; fire(this, "update"); fire(this, "updateend"); });
+				}
+				changeType(type) {
+					type = String(type);
+					if (type === "") throw new TypeError("Failed to execute 'changeType' on 'SourceBuffer': the type is empty.");
+					this._live("execute 'changeType' on 'SourceBuffer'");
+					if (!M(14, type)) throw new DOMException(`Failed to execute 'changeType' on 'SourceBuffer': the type provided ('${type}') is not supported.`, "NotSupportedError");
+					this._open();
+					M(15, this._id, type);
+				}
+			}
+			class MediaSource extends Target {
+				constructor() {
+					super();
+					const id = M(0);
+					if (!id) throw new DOMException("Failed to construct 'MediaSource'.", "NotSupportedError");
+					def(this, "_id", id); def(this, "_state", "closed"); def(this, "_url", null);
+					building = true;
+					try { def(this, "_all", new SourceBufferList()); def(this, "_on", new SourceBufferList()); } finally { building = false; }
+					for (const k of ["onsourceopen", "onsourceended", "onsourceclose"]) this[k] = null;
+					sources.set(id, this);
+				}
+				get sourceBuffers() { return this._all; }
+				get activeSourceBuffers() { return this._on; }
+				get readyState() { return this._state; }
+				get duration() { return this._state === "closed" ? NaN : M(10, this._id); }
+				set duration(v) {
+					v = Number(v);
+					if (isNaN(v) || v < 0) throw new TypeError("Failed to set 'duration' on 'MediaSource': the value is negative or not a number.");
+					this._quiet("set 'duration' on 'MediaSource'");
+					if (M(10, this._id, v) === 1) throw invalid("Failed to set 'duration' on 'MediaSource': it is before what is buffered; remove that first.");
+				}
+				_quiet(what) {
+					if (this._state !== "open") throw invalid(`Failed to ${what}: the MediaSource is not open.`);
+					if (this._all._a.some((b) => b._updating)) throw invalid(`Failed to ${what}: a SourceBuffer is still processing an append or a remove.`);
+				}
+				/* (the buffers that have had their initialisation segment are the active ones) */
+				_active() {
+					const on = this._all._a.filter((b) => b._state()[4]);
+					if (on.length !== this._on._a.length) this._on._set(on, "addsourcebuffer");
+				}
+				_end(how) {
+					if (this._state === "closed") return;
+					M(11, this._id, how);
+					this._state = "ended";
+					setTimeout(() => { if (this._state === "ended") fire(this, "sourceended"); }, 0);
+				}
+				addSourceBuffer(type) {
+					type = String(type);
+					if (type === "") throw new TypeError("Failed to execute 'addSourceBuffer' on 'MediaSource': the type is empty.");
+					if (!M(14, type)) throw new DOMException(`Failed to execute 'addSourceBuffer' on 'MediaSource': the type provided ('${type}') is not supported.`, "NotSupportedError");
+					if (this._state !== "open") throw invalid("Failed to execute 'addSourceBuffer' on 'MediaSource': the MediaSource is not open.");
+					const id = M(2, this._id, type);
+					if (!(id > 0)) throw new DOMException("Failed to execute 'addSourceBuffer' on 'MediaSource': no more SourceBuffers can be added.", "QuotaExceededError");
+					building = true;
+					let b;
+					try { b = new SourceBuffer(this, id); } finally { building = false; }
+					this._all._set(this._all._a.concat(b), "addsourcebuffer");
+					return b;
+				}
+				removeSourceBuffer(b) {
+					if (!this._all._a.includes(b)) throw new DOMException("Failed to execute 'removeSourceBuffer' on 'MediaSource': the SourceBuffer is not this MediaSource's.", "NotFoundError");
+					if (b._updating) { b._run++; b._updating = false; const started = b._started; setTimeout(() => { if (!started) fire(b, "updatestart"); fire(b, "abort"); fire(b, "updateend"); }, 0); }
+					M(3, b._id);
+					b._ms = null;
+					if (this._on._a.includes(b)) this._on._set(this._on._a.filter((x) => x !== b), "removesourcebuffer");
+					this._all._set(this._all._a.filter((x) => x !== b), "removesourcebuffer");
+				}
+				endOfStream(error) {
+					if (error !== undefined && error !== "network" && error !== "decode") throw new TypeError(`Failed to execute 'endOfStream' on 'MediaSource': '${error}' is not a valid end of stream error.`);
+					this._quiet("execute 'endOfStream' on 'MediaSource'");
+					this._end(error === "network" ? 1 : error === "decode" ? 2 : 0);
+				}
+				static isTypeSupported(type) { return !!M(14, String(type)); }
+				static get canConstructInDedicatedWorker() { return false; }
+			}
+			/* (The element took the source, or let go of it: from the C side, in the order of the element's events.) */
+			def(N, "sourceEvent", function (id, name) {
+				const ms = sources.get(id);
+				if (!ms) return;
+				if (name === "sourceopen") ms._state = "open";
+				else if (name === "sourceclose") {
+					ms._state = "closed";
+					for (const b of ms._all._a) { b._ms = null; b._run++; b._updating = false; }
+					if (ms._on._a.length) ms._on._set([], "removesourcebuffer");
+					if (ms._all._a.length) ms._all._set([], "removesourcebuffer");
+				}
+				fire(ms, name);
+			});
+			/* (URL.createObjectURL(mediaSource), and revokeObjectURL(u): the address a media element is given as its src) */
+			sourceURL = (ms, revoke) => {
+				if (revoke) { for (const m of sources.values()) if (m._url === revoke) { m._url = null; M(1, m._id, null); } return null; }
+				if (!(ms instanceof MediaSource)) return null;
+				const u = `blob:${G.location.origin}/${G.crypto.randomUUID()}`;
+				ms._url = u;
+				M(1, ms._id, u);
+				return u;
+			};
+			for (const C of [MediaSource, SourceBuffer, SourceBufferList]) Object.defineProperty(C.prototype, Symbol.toStringTag, { value: C.name, configurable: true });
+			return (made = { MediaSource, SourceBuffer, SourceBufferList });
+		};
+		/* YouTube's player is the one place they are not offered. With a MediaSource it takes its adaptive stream,
+		 * which YouTube stops after about half a minute for a client it has no attestation from (WebDog claims to be
+		 * nothing it is not, so has none), and the player then shows nothing; without one it plays its single file,
+		 * which goes on. WEBDOG_MSE_YOUTUBE in the environment offers them there too, for trying it again. ADR 0149. */
+		let offered = true;
+		try { if (/(^|\.)youtube(-nocookie)?\.com$/.test(G.location.hostname) && !N.mse(16)) offered = false; } catch (e) { }
+		if (offered) for (const name of ["MediaSource", "SourceBuffer", "SourceBufferList"])
+			Object.defineProperty(G, name, { configurable: true, enumerable: false,
+				get() { return make()[name]; },
+				set(v) { Object.defineProperty(G, name, { value: v, writable: true, configurable: true, enumerable: false }); } });
 	}
 
 	/* The document: what a page reads of it that the bindings leave out. */

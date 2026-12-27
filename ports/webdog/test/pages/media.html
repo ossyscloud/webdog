@@ -97,12 +97,13 @@ bar.addEventListener("loadedmetadata", function () { var r = bar.getBoundingClie
   a.addEventListener("loadedmetadata", function () { R(name, Math.abs(a.duration - 1) < 0.1, String(a.duration)); });
   a.addEventListener("error", function () { R(name, false, "error " + (a.error && a.error.code)); });
 });
-// (with no Content-Length, an Ogg file's length is a guess from its bit rate: the duration is unbounded until its end is played)
+// (with no Content-Length, an Ogg file's length is a guess from its bit rate: the duration is unbounded until its end is played;
+// unless the whole file had come before the element's thread opened it, when its length was known after all)
 var a3 = new Audio("/media/tone.ogg?chunked");
 a3.muted = true;
 a3.addEventListener("loadedmetadata", function () {
   var first = a3.duration;
-  a3.addEventListener("ended", function () { R("media.unknown-length", first === Infinity && Math.abs(a3.duration - 1) < 0.1, first + " then " + a3.duration); });
+  a3.addEventListener("ended", function () { R("media.unknown-length", (first === Infinity || Math.abs(first - 1) < 0.1) && Math.abs(a3.duration - 1) < 0.1, first + " then " + a3.duration); });
   a3.play();
 });
 // (an audio element that plays to its end: its time moves with no sound device, or with one)

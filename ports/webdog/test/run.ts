@@ -73,7 +73,7 @@ const opt = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? ar
 const listAfter = (name: string) => {
   const out: string[] = [];
   for (let i = argv.indexOf(name) + 1; i < argv.length; i++) {
-    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace", "--click", "--after", "--origin", "--steps", "--box", "--threads", "--slow"].includes(argv[i]!)) i++; continue; }
+    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace", "--click", "--after", "--origin", "--steps", "--box", "--threads", "--slow", "--repeat", "--sound"].includes(argv[i]!)) i++; continue; }
     out.push(argv[i]!);
   }
   return out;
@@ -136,6 +136,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 if (process.env.WEBDOG_LAYOUT) await s.run(`*set WEBDOG_LAYOUT ${process.env.WEBDOG_LAYOUT}`);
 // (WEBDOG_STYLE=nokeep or check, likewise: elements' styles kept or not when the tree is built again, html/keep.c.)
 if (process.env.WEBDOG_STYLE) await s.run(`*set WEBDOG_STYLE ${process.env.WEBDOG_STYLE}`);
+// (Media Source Extensions, mse.c: WEBDOG_MSE_DEMUX=ffmpeg has FFmpeg's demuxers read the segments in place of WebDog's
+// own parsers; WEBDOG_MSE_TRACE=1 has each append and each coded frame said, for comparing the two.)
+for (const name of ["WEBDOG_MSE_DEMUX", "WEBDOG_MSE_TRACE"]) if (process.env[name]) await s.run(`*set ${name} ${process.env[name]}`);
 
 /** The canvas's surface (0xRRGGBB pixels), or null. */
 function surface(id: number): { pixels: Uint8Array; width: number; height: number } | null {
@@ -460,7 +463,39 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
     res.end(`<!DOCTYPE html><html><body style="margin:0;background:#fff"><video id=v muted${Number(q.get("w")) > 0 ? ` width=${Number(q.get("w"))} height=${Number(q.get("h"))}` : ""}></video><script>
 var v = document.getElementById("v"), t0 = performance.now();
 ["loadedmetadata", "playing", "ended"].forEach(function (n) { v.addEventListener(n, function () { console.log("BENCH " + n + " " + (performance.now() - t0).toFixed(0) + " " + v.currentTime.toFixed(2)); }); });
-v.src = "/bench/${(q.get("clip") ?? "").replace(/[^a-z0-9.-]/gi, "")}";
+${q.get("mse") ? `
+// (through a MediaSource: the clip, an MP4 of fragments, appended piece by piece, "repeat" times one after another; with
+// "audio", a second buffer of that file's sound, likewise)
+function split(buf) {
+  var u = new Uint8Array(buf), o = 0, parts = [], start = 0;
+  while (o + 8 <= u.length) {
+    var n = ((u[o] << 24) | (u[o + 1] << 16) | (u[o + 2] << 8) | u[o + 3]) >>> 0, t = String.fromCharCode(u[o + 4], u[o + 5], u[o + 6], u[o + 7]);
+    if (t === "mfra") break;
+    if (t === "moof") { parts.push(u.slice(start, o)); start = o; }
+    o += n;
+  }
+  parts.push(u.slice(start, o));
+  return parts;
+}
+function append(sb, data) { return new Promise(function (res, rej) { sb.addEventListener("updateend", res, { once: true }); sb.addEventListener("error", function () { rej(new Error("append")); }, { once: true }); sb.appendBuffer(data); }); }
+async function fill(ms, file, type, repeat) {
+  var sb = ms.addSourceBuffer(type), parts = split(await (await fetch("/bench/" + file)).arrayBuffer()), len = 0;
+  await append(sb, parts[0]);
+  for (var r = 0; r < repeat; r++) {
+    sb.timestampOffset = r * len;
+    for (var i = 1; i < parts.length; i++) await append(sb, parts[i]);
+    if (r === 0) len = sb.buffered.end(0) - sb.buffered.start(0);
+  }
+  return sb;
+}
+var ms = new MediaSource();
+ms.addEventListener("sourceopen", function () {
+  var jobs = [fill(ms, "${(q.get("clip") ?? "").replace(/[^a-z0-9.-]/gi, "")}", 'video/mp4; codecs="avc1.640028"', ${Number(q.get("repeat")) || 1})];
+  ${q.get("audio") ? `jobs.push(fill(ms, "${(q.get("audio") ?? "").replace(/[^a-z0-9.-]/gi, "")}", 'audio/mp4; codecs="mp4a.40.2"', 1));` : ""}
+  Promise.all(jobs).then(function (b) { console.log("BENCH appended " + (performance.now() - t0).toFixed(0) + " " + b.map(function (x) { return x.buffered.end(0).toFixed(2); }).join("/")); ms.endOfStream(); },
+    function (e) { console.log("BENCH failed " + e); });
+}, { once: true });
+v.src = URL.createObjectURL(ms);` : `v.src = "/bench/${(q.get("clip") ?? "").replace(/[^a-z0-9.-]/gi, "")}";`}
 v.play();
 </script></body></html>`);
     return;
@@ -535,7 +570,7 @@ const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
 // (state.html: what stateInput saw of its inline SVG, hovered and after)
 let stateSvg = { hovered: -1, before: -1, left: -1, leftHovered: -1 };
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["forms.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []], ["media.html", []] /* (media) */, ["composite.html", []] /* (composite) */, ["gaps15.html", []], ["parts.html", []], ["subgrid.html", []]] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["forms.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []], ["media.html", []], ["mse.html", []], ["msequota.html", []] /* (media) */, ["composite.html", []] /* (composite) */, ["gaps15.html", []], ["parts.html", []], ["subgrid.html", []]] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -562,6 +597,8 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "anim.html" ? ["anim.opacity-drawn", "anim.opacity-zero-hidden", "anim.moved-drawn"]
     : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped", "objects.image-set-drawn"]
     : page === "elements.html" ? ["ce.drawn", "ce.defined-css", "ce.not-defined-css", "shadow.shown", "shadow.host-styled", "shadow.style-own", "shadow.changed-shown", "shadow.fallback-shown", "shadow.unassigned-hidden", "shadow.adopted-shown", "dom.template-hidden"] : [];
+  // (msequota.html: each track of a MediaSource's buffer keeps 4 KiB, so that the clips' few fragments fill it)
+  if (page === "msequota.html") await s.run("*set WEBDOG_MSE_BUDGET 4,4");
   const t0 = performance.now();
   const r = await webdog(`${process.env.WEBDOG_ARGS ?? ""} ${base}${page}${page === "cors.html" || page === "windows.html" ? `?other=${otherPort}` : page === "fetchmeta.html" ? `?other=${otherPort}${lanHost ? `&lan=${lanHost}` : ""}` : ""}`.trim(), async (since, out) => {
     const id = await windowOf(since);
@@ -964,6 +1001,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     s.host.user({ type: "window-close-request", id });
     return [];
   });
+  if (page === "msequota.html") await s.run("*unset WEBDOG_MSE_BUDGET");
   timing[page] = Math.round(performance.now() - t0);
   if (page === "anim.html") s.host.user({ type: "theme-values", values: [["reduced-motion", "off"]] });
   // (What WebDog said, kept for looking at: .cache/webdog-suite/pages/<page>.log)
@@ -1414,7 +1452,10 @@ async function media(clips: string[]): Promise<void> {
   for (const clip of clips) {
     const own = opt("--box") === "video";
     let row: string[] = [clip, "no result"];
-    const r = await webdog(`${base}bench-page?clip=${clip}&w=${own ? 0 : bw}&h=${own ? 0 : bh}`.replace(/&w=0&h=0$/, ""), async (since, out) => {
+    // (--mse: the clip, one of fragments, given to the element through a MediaSource; --repeat N, N times over, one after
+    // another; --sound FILE, with that file's sound in a second buffer)
+    const mse = argv.includes("--mse") ? `&mse=1&repeat=${Number(opt("--repeat") ?? 1)}${opt("--sound") ? `&audio=${opt("--sound")}` : ""}` : "";
+    const r = await webdog(`${base}bench-page?clip=${clip}${mse}&w=${own ? 0 : bw}&h=${own ? 0 : bh}`.replace(/&w=0&h=0$/, ""), async (since, out) => {
       const id = await windowOf(since);
       if (id < 0) return ["no window was opened"];
       const a = s.kernel.stats(), t0 = performance.now();

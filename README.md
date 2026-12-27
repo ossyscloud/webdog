@@ -41,7 +41,7 @@ and `pnpm check:full` always, in both browsers. The base's own tests do not
 assume this component. The recipes' own tests (`ports/<name>/test/run.ts`) are
 run by hand with node, as each says. `component.json`'s `tests` lists them all.
 
-Here: `tests/webdog.spec.ts` (WebDog on the desktop) and `tests/checkpoint.test.ts` (WebDog frozen and thawed), `tests/media-bench.spec.ts` (a measurement of what playing a video costs, run only when asked for; its clips are made by `ports/webdog/test/bench/clips.sh`); `ports/webdog/test/run.ts` (the port's own suite) and `ports/elinks/test/run.ts`.
+Here: `tests/webdog.spec.ts` (WebDog on the desktop) and `tests/checkpoint.test.ts` (WebDog frozen and thawed), `tests/media-bench.spec.ts` (a measurement of what playing a video costs, run only when asked for; its clips are made by `ports/webdog/test/bench/clips.sh`), `tests/media/` (the tiny clips the tests play, among them the fragmented ones for Media Source Extensions; its README says how each was made); `ports/webdog/test/run.ts` (the port's own suite) and `ports/elinks/test/run.ts`.
 
 ## Corresponding source
 

@@ -134,6 +134,20 @@ struct run {
 	size_t len, cap;
 };
 
+struct msrc;
+struct msbuf;
+struct mtrack;
+
+/* Where the element's thread is in a track of a MediaSource (mse.c): the decode time of the frame it last took (or,
+ * after a seek, of the one to start at), where that frame ended, its group and its configuration, and the decode
+ * time up to which frames are decoded only for what follows them. */
+struct mread {
+	bool have;
+	double last_dts, last_end, start_dts, discard_dts;
+	uint32_t gop;
+	int cfg;
+};
+
 /* What the element's thread shares with the main thread (under lock), and
  * its own. */
 struct dec {
@@ -211,6 +225,16 @@ struct dec {
 	double skip_t, skip_lag, ok_since, hold, v_frame, put_t;
 	AVFrame *frame;
 	AVPacket *pkt;
+	/* Media Source Extensions (mse.c): the source whose frames are read in place of a demuxer's packets, the video
+	 * and the sound track read and their buffers, where the reading is, a seek that waits for its data, what the
+	 * resampler was made for and the size of the last picture decoded */
+	struct msrc *ms;
+	struct mtrack *mt[2];
+	struct msbuf *mb[2];
+	struct mread rd[2];
+	bool mse_wait;
+	double mse_to;
+	int swr_rate, swr_fmt, swr_ch, dec_w, dec_h;
 };
 
 struct media {
@@ -254,7 +278,16 @@ struct media {
 	/* events to tell, in order (names) */
 	const char *events[24];
 	struct dom_node *event_at[24];
+	int event_ms[24];	/* (for a MediaSource's own events, named "@...": its number) */
 	int nevents;
+	/* a MediaSource as the source (mse.c): when playing stopped for want of data, and whether stalled was told */
+	struct msrc *ms;
+	double stalled_at;
+	bool stalled_told, mse_poll;
+	/* the ranges of time played (played), the last one still growing while it plays */
+	double played_r[16][2];
+	int nplayed;
+	bool played_open;
 	/* the main thread's stages (WEBDOG_MEDIA_STATS): pictures painted, the picture due chosen; pictures shown,
 	 * passed over unshown, and how long after its time each was shown (seconds) */
 	struct stage st_paint, st_pick;
@@ -322,6 +355,8 @@ static void stage_add(struct stage *s, double ms)
 	if (ms > s->max)
 		s->max = ms;
 }
+
+#include "mse.c"
 
 /* --- the bytes ------------------------------------------------------------- */
 
@@ -521,6 +556,7 @@ static void pq_clear(struct pktq *q)
 {
 	while (q->n > 0) {
 		AVPacket *p = pq_pop(q);
+		cfg_copy_free(p->opaque);
 		av_packet_free(&p);
 	}
 }
@@ -531,6 +567,9 @@ static double ts_of(struct dec *d, int stream, int64_t ts)
 {
 	if (ts == AV_NOPTS_VALUE)
 		return NAN;
+	/* (a MediaSource's frames are timed in microseconds) */
+	if (d->fmt == NULL)
+		return ts / 1e6;
 	return ts * av_q2d(d->fmt->streams[stream]->time_base);
 }
 
@@ -1032,6 +1071,17 @@ static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *
 			return false;
 		if (q->n > 0) {
 			AVPacket *p = pq_pop(q);
+			if (p->opaque != NULL) {
+				/* (a MediaSource's frame of another codec than the one before it: another decoder) */
+				cc = mse_swap(d, cc == d->vc, p->opaque);
+				cfg_copy_free(p->opaque);
+				p->opaque = NULL;
+				if (cc == NULL) {
+					av_packet_free(&p);
+					*done = true;
+					return false;
+				}
+			}
 			if (cc != d->vc || keep_up(d, p))
 				avcodec_send_packet(cc, p);
 			av_packet_free(&p);
@@ -1068,9 +1118,21 @@ static bool decode_video(struct dec *d)
 	if (isnan(pts))
 		pts = d->v_end;
 	dur = f->duration > 0 ? ts_of(d, d->vs, f->duration) : 0;
-	if (!(dur > 0)) {
+	if (!(dur > 0) && d->fmt == NULL) {
+		dur = d->v_frame;
+	} else if (!(dur > 0)) {
 		AVRational fr = d->fmt->streams[d->vs]->avg_frame_rate;
 		dur = fr.num > 0 && fr.den > 0 ? av_q2d(av_inv_q(fr)) : 0.04;
+	}
+	if (d->ms != NULL && (f->width != d->dec_w || f->height != d->dec_h)) {
+		/* (a MediaSource's pictures may change size, at a new initialisation segment: the element is told) */
+		AVRational sar = f->sample_aspect_ratio;
+		d->dec_w = f->width;
+		d->dec_h = f->height;
+		pthread_mutex_lock(&d->lock);
+		d->vw = sar.num > 0 && sar.den > 0 && sar.num != sar.den ? (int) (f->width * av_q2d(sar) + 0.5) : f->width;
+		d->vh = f->height;
+		pthread_mutex_unlock(&d->lock);
 	}
 	if (pts + dur > d->v_end)
 		d->v_end = pts + dur;
@@ -1100,6 +1162,10 @@ static bool decode_audio(struct dec *d)
 	if (!decode_one(d, d->ac, &d->aq, &d->a_null, &d->a_done))
 		return false;
 	pts = ts_of(d, d->as, f->best_effort_timestamp);
+	if (d->ms != NULL && !mse_sound(d, f, pts)) {
+		av_frame_unref(f);
+		return true;
+	}
 	max = swr_get_out_samples(d->swr, f->nb_samples);
 	if (max <= 0 || !pcm_room(d, (size_t) max * d->ch * 2)) {
 		av_frame_unref(f);
@@ -1207,6 +1273,12 @@ static void do_seek(struct dec *d, double to, int serial)
 	d->drained = false;
 	d->ready = false;
 	pthread_mutex_unlock(&d->lock);
+	if (d->ms != NULL) {
+		/* (a MediaSource: the tracks are read from there once it is buffered, mse_seek) */
+		d->mse_wait = true;
+		d->mse_to = to;
+		return;
+	}
 	if (d->fmt->pb) avio_flush(d->fmt->pb);
 	avformat_seek_file(d->fmt, -1, INT64_MIN, ts, ts, 0);
 }
@@ -1214,7 +1286,7 @@ static void do_seek(struct dec *d, double to, int serial)
 static void *dec_thread(void *p)
 {
 	struct dec *d = p;
-	if (!dec_open(d)) {
+	if (!(d->ms != NULL ? mse_open(d) : dec_open(d))) {
 		pthread_mutex_lock(&d->lock);
 		if (!d->quit)
 			d->error = d->failed ? ERR_NETWORK : ERR_SRC_NOT_SUPPORTED;
@@ -1249,7 +1321,9 @@ static void *dec_thread(void *p)
 
 		/* packets, while a queue wants them: one a turn, and more while the sound is short of them (a turn that
 		 * decodes a slow picture is long, and the sound must not wait for the pictures' packets between its own) */
-		for (reads = 0; reads < 64 && !d->eof && ((d->vs >= 0 && d->vq.n < 8) || (d->as >= 0 && d->aq.n < 24)) &&
+		if (d->ms != NULL && mse_read(d))
+			did = true;
+		for (reads = 0; reads < 64 && d->ms == NULL && !d->eof && ((d->vs >= 0 && d->vq.n < 8) || (d->as >= 0 && d->aq.n < 24)) &&
 				(reads == 0 || (d->aq.n < 24 && d->dsp >= 0 && pcm_ahead(d) < 0.5)); reads++) {
 			double t0 = STAT_T0();
 			int r = av_read_frame(d->fmt, d->pkt);
@@ -1527,6 +1601,14 @@ static void queue_event_at(struct media *m, const char *name, struct dom_node *a
 
 static void queue_event(struct media *m, const char *name)
 {
+	queue_event_at(m, name, NULL);
+}
+
+/* An event of a MediaSource's own (mse.c: "@sourceopen", "@sourceclose"), told in its turn among the element's. */
+static void queue_source_event(struct media *m, int ms, const char *name)
+{
+	if (m->nevents < (int) (sizeof m->events / sizeof m->events[0]))
+		m->event_ms[m->nevents] = ms;
 	queue_event_at(m, name, NULL);
 }
 
@@ -2119,6 +2201,8 @@ static int time_ranges(struct media *m, double *out, int max, bool seekable)
 	int i, k = 0;
 	if (d == NULL || max < 1)
 		return 0;
+	if (m->ms != NULL)
+		return mse_time_ranges(m->ms, out, max, seekable);
 	pthread_mutex_lock(&d->lock);
 	if (seekable && isfinite(d->duration) && d->duration > 0 &&
 			(d->ranges || (d->nruns == 1 && d->runs[0].at == 0 && d->total > 0 && (int64_t) d->runs[0].len >= d->total))) {
@@ -2170,6 +2254,14 @@ static void stop(struct media *m)
 	dec_destroy(m->d);
 	m->d = NULL;
 	m->shown = -1;
+	if (m->ms != NULL) {
+		/* (a MediaSource is let go of: closed, as its script is told) */
+		int id = m->ms->id;
+		mse_detach(m->ms);
+		m->ms = NULL;
+		m->stalled_at = 0;
+		queue_source_event(m, id, "@sourceclose");
+	}
 	if (m->url != NULL) {
 		nsurl_unref(m->url);
 		m->url = NULL;
@@ -2197,6 +2289,27 @@ static bool load_from(struct media *m, int from)
 	m->network = NET_LOADING;
 	m->d = dec_create();
 	m->st_load = STAT_T0();
+	m->nplayed = 0;
+	m->played_open = false;
+	if (m->d != NULL && sources != NULL && (m->ms = mse_lookup(src, m->html)) != NULL) {
+		/* (a MediaSource's address: nothing is fetched, the page's script appends the media; mse.c) */
+		struct msrc *ms = m->ms;
+		ms->m = m;
+		ms->state = MS_OPEN;
+		ms->duration = NAN;
+		ms->appended = 0;
+		m->d->ms = ms;
+		m->d->volume = m->volume;
+		m->d->muted = m->muted;
+		m->last_held = 0;
+		m->stalled_at = 0;
+		m->stalled_told = m->mse_poll = false;
+		dec_start(m->d);
+		queue_event(m, "loadstart");
+		queue_source_event(m, ms->id, "@sourceopen");
+		schedule_tick(m);
+		return true;
+	}
 	if (m->d == NULL || nsurl_create(src, &m->url) != NSERROR_OK) {
 		m->network = NET_NO_SOURCE;
 		return false;
@@ -2398,13 +2511,20 @@ static void tell(struct media *m)
 		const char *name = m->events[0];
 		struct dom_node *at = m->event_at[0];
 		struct dom_node *target = at != NULL ? at : m->node;
-		dom_string *type = str(name);
-		int i;
+		dom_string *type;
+		int i, ms = m->event_ms[0];
 		for (i = 1; i < m->nevents; i++) {
 			m->events[i - 1] = m->events[i];
 			m->event_at[i - 1] = m->event_at[i];
+			m->event_ms[i - 1] = m->event_ms[i];
 		}
 		m->nevents--;
+		if (name[0] == '@') {
+			/* (a MediaSource's own: its script object is told) */
+			ossys_native_source_event(m->html, ms, name + 1);
+			return;
+		}
+		type = str(name);
 		dom_node_ref(target);
 		if (type != NULL) {
 			fire_generic_dom_event(type, target, false, false);
@@ -2456,6 +2576,12 @@ static void tick_body(struct media *m)
 		if (!failed)
 			want_bytes(m);
 		fetching = fetching || m->fetch != NULL || m->next_at >= 0;
+		if (m->ms != NULL) {
+			/* (a MediaSource: "loading" while it is open, and what was appended is what has come) */
+			fetching = m->ms->state == MS_OPEN;
+			held = m->ms->appended;
+			duration = m->ms->duration;
+		}
 		if (error != 0 || (failed && !meta)) {
 			struct dom_node *source = m->source;
 			int index = m->source_index;
@@ -2470,7 +2596,7 @@ static void tick_body(struct media *m)
 				}
 			} else {
 				/* (before the metadata, any failure is the source's, as browsers say) */
-				m->error = had ? (failed ? ERR_NETWORK : ERR_DECODE) : ERR_SRC_NOT_SUPPORTED;
+				m->error = had ? (failed || error == ERR_NETWORK ? ERR_NETWORK : ERR_DECODE) : ERR_SRC_NOT_SUPPORTED;
 				m->network = had ? NET_IDLE : NET_NO_SOURCE;
 				m->pending_playing = false;
 				queue_event(m, "error");
@@ -2513,11 +2639,27 @@ static void tick_body(struct media *m)
 			m->seeking = false;
 			queue_event(m, "timeupdate");
 			queue_event(m, "seeked");
-			if (!m->paused) {
+			if (!m->paused && m->ms == NULL) {
 				set_running(m, true);
 			}
 		}
-		if (m->ready >= HAVE_METADATA && !m->seeking && ready && m->ready < HAVE_ENOUGH_DATA) {
+		if (m->ms != NULL) {
+			/* (a MediaSource: the ready state follows what is buffered; mse.c) */
+			if (m->ready >= HAVE_METADATA && !m->seeking)
+				mse_ready(m, ready);
+			if (m->ready >= HAVE_METADATA && has_video && vw > 0 && vh > 0 && (vw != m->vw || vh != m->vh)) {
+				m->vw = vw;
+				m->vh = vh;
+				queue_event(m, "resize");
+				resized(m);
+			}
+			if (m->stalled_at == 0)
+				m->stalled_told = false;
+			else if (!m->stalled_told && t - fmax(m->stalled_at, m->ms->last_append) > 3) {
+				m->stalled_told = true;
+				queue_event(m, "stalled");
+			}
+		} else if (m->ready >= HAVE_METADATA && !m->seeking && ready && m->ready < HAVE_ENOUGH_DATA) {
 			if (m->ready < HAVE_CURRENT_DATA && !m->had_data) {
 				queue_event(m, "loadeddata");
 				m->had_data = true;
@@ -2611,7 +2753,27 @@ static void tick_body(struct media *m)
 			queue_event(m, "timeupdate");
 			told_time = true;
 		}
+		/* the ranges played */
+		if (!m->paused && !m->seeking && m->ready >= HAVE_FUTURE_DATA && !m->ended) {
+			double at = current_time(m);
+			if (!m->played_open) {
+				if (m->nplayed == (int) (sizeof m->played_r / sizeof m->played_r[0])) {
+					memmove(m->played_r, m->played_r + 1, sizeof m->played_r - sizeof m->played_r[0]);
+					m->nplayed--;
+				}
+				m->played_r[m->nplayed][0] = m->played_r[m->nplayed][1] = at;
+				m->nplayed++;
+				m->played_open = true;
+			} else if (at > m->played_r[m->nplayed - 1][1]) {
+				m->played_r[m->nplayed - 1][1] = at;
+			}
+		} else {
+			m->played_open = false;
+		}
 		busy = !m->paused || m->seeking || m->network == NET_LOADING || m->ready < HAVE_ENOUGH_DATA || waiting;
+		/* (a MediaSource's element, paused, is looked at again when something is appended: mse_wake) */
+		if (m->ms != NULL)
+			busy = !m->paused || m->seeking || m->mse_poll || (!meta && m->ms->nb > 0);
 	}
 	if (changed || (told_time && (has_attr(node, "controls") || !m->video)))
 		redraw(m);
@@ -2938,6 +3100,7 @@ void media_content_closed(struct html_content *c)
 			}
 			m->html = NULL;
 		}
+	mse_content_closed(c);
 }
 
 /* --- the script side's calls (ossys.js "media") -------------------------------------- */
@@ -2972,7 +3135,35 @@ duk_ret_t media_native(duk_context *ctx)
 	case OP_RANGES: {
 		/* (ranges(node, seekable): a flat array of start, end, start, end ... in seconds) */
 		double r[128];
-		int n = time_ranges(m, r, 64, duk_get_boolean(ctx, 2)), i;
+		int n, i;
+		if (duk_is_number(ctx, 2)) {
+			/* (2: played, in order, those that meet made one) */
+			int j;
+			n = 0;
+			for (i = 0; i < m->nplayed; i++) {
+				double a = m->played_r[i][0], b = m->played_r[i][1];
+				for (j = n; j > 0 && r[2 * j - 2] > a; j--) {
+					r[2 * j] = r[2 * j - 2];
+					r[2 * j + 1] = r[2 * j - 1];
+				}
+				r[2 * j] = a;
+				r[2 * j + 1] = b;
+				n++;
+			}
+			for (i = 1, j = 0; i < n; i++) {
+				if (r[2 * i] <= r[2 * j + 1]) {
+					if (r[2 * i + 1] > r[2 * j + 1])
+						r[2 * j + 1] = r[2 * i + 1];
+				} else {
+					j++;
+					r[2 * j] = r[2 * i];
+					r[2 * j + 1] = r[2 * i + 1];
+				}
+			}
+			n = n > 0 ? j + 1 : 0;
+		} else {
+			n = time_ranges(m, r, 64, duk_get_boolean(ctx, 2));
+		}
 		duk_push_array(ctx);
 		for (i = 0; i < 2 * n; i++) {
 			duk_push_number(ctx, r[i]);

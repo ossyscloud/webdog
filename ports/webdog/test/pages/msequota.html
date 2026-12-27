@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html><head><title>Media Source Extensions: a full buffer</title>
+<script src="check.js"></script>
+</head>
+<body style="margin: 0; background: #ffffff">
+<!-- (run with WEBDOG_MSE_BUDGET=4,4: each track keeps 4 KiB, about four of mse-v.mp4's fragments with their records) -->
+<video id="v" muted width="64" height="48"></video>
+<script>
+function split(buf) {
+  var u = new Uint8Array(buf), o = 0, parts = [], start = 0;
+  while (o + 8 <= u.length) {
+    var n = ((u[o] << 24) | (u[o + 1] << 16) | (u[o + 2] << 8) | u[o + 3]) >>> 0, t = String.fromCharCode(u[o + 4], u[o + 5], u[o + 6], u[o + 7]);
+    if (t === "mfra") break;
+    if (t === "moof") { parts.push(u.slice(start, o)); start = o; }
+    o += n;
+  }
+  parts.push(u.slice(start, o));
+  return parts;
+}
+function heard(target, type) { return new Promise(function (res) { target.addEventListener(type, res, { once: true }); }); }
+function append(sb, data) { var p = heard(sb, "updateend"); sb.appendBuffer(data); return p; }
+function ranges(r) { var s = []; for (var i = 0; i < r.length; i++) s.push(r.start(i).toFixed(2) + "-" + r.end(i).toFixed(2)); return s.join(","); }
+(async function () {
+  var V = split(await (await fetch("/media/mse-v.mp4")).arrayBuffer());
+  var v = document.getElementById("v"), ms = new MediaSource(), opened = heard(ms, "sourceopen");
+  v.src = URL.createObjectURL(ms);
+  await opened;
+  var sb = ms.addSourceBuffer('video/mp4; codecs="avc1.64000a"'), n = 0, error = "";
+  await append(sb, V[0]);
+  // (the same fragments again and again, each four seconds on, the playhead at the start: nothing can be let go of)
+  try {
+    for (n = 0; n < 40; n++) {
+      sb.timestampOffset = 4 * Math.floor(n / 4);
+      await append(sb, V[1 + n % 4]);
+    }
+  } catch (e) { error = e.name; }
+  var full = ranges(sb.buffered), end = sb.buffered.end(sb.buffered.length - 1);
+  R("msequota.quota", error === "QuotaExceededError" && n >= 2 && n < 12 && sb.buffered.start(0) < 0.3 && !sb.updating, error + " after " + n + ": " + full);
+  // (the playhead moved to the last second buffered: what is behind it goes, and appending goes on)
+  var seeked = heard(v, "seeked");
+  v.currentTime = end - 0.5;
+  await seeked;
+  error = "";
+  try {
+    for (var k = 0; k < 2; k++, n++) {
+      sb.timestampOffset = 4 * Math.floor(n / 4);
+      await append(sb, V[1 + n % 4]);
+    }
+  } catch (e) { error = String(e); }
+  R("msequota.evicts", error === "" && sb.buffered.start(0) > 0.5 && sb.buffered.end(sb.buffered.length - 1) > end + 1.5 && v.buffered.length === 1, error + " " + ranges(sb.buffered) + " at " + v.currentTime);
+  // (and the page's own remove makes room too)
+  sb.remove(0, v.currentTime - 1.5);
+  await heard(sb, "updateend");
+  R("msequota.remove", sb.buffered.start(0) >= v.currentTime - 1.75, ranges(sb.buffered));
+})().catch(function (e) { console.log("MSE-ERROR quota " + e); });
+</script>
+</body></html>

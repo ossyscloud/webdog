@@ -180,7 +180,8 @@
 # attribute (which defaultValue reflects) as it was, for the types whose value HTML keeps so. Video and audio
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzmedia.patch, with media/media.c and .h copied into
 # content/handlers/html, over FFmpeg's libraries built below; ADR 0120): decoded on threads of WebDog's, the
-# picture drawn at the element's box, the sound to /dev/dsp. Player pages
+# picture drawn at the element's box, the sound to /dev/dsp; Media Source Extensions (media/mse.c, which media.c
+# includes: a page's script gives the element its media in segments; ADR 0149). Player pages
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzembed.patch, with embed/embed.c and .h copied into desktop/): a
 # YouTube watch address opened at the top of a window is shown as about:youtube/<id>, a page of WebDog's own that
 # frames the site's embedded player, which is told that the site OSSys is served from frames it (the Wimp's
@@ -903,7 +904,7 @@ EOT
   echo "ossys/ossys_native.c and .h, ossys/ossys_scripts.h, ossys/worker.c and ossys/worker.js, ossys/blobs.c and ossys/binary.js (content/handlers/javascript/duktape/),"
   echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
   echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h, ossys/restyle.c and .h, ossys/img_choose.c and .h"
-  echo "and ossys/media.c and .h (the video and audio elements, over FFmpeg's libraries)"
+  echo "and ossys/media.c and .h (the video and audio elements, over FFmpeg's libraries) with ossys/mse.c (Media Source Extensions)"
   echo "(content/handlers/html/); ossys/embed.c and .h (player pages; desktop/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
   echo "content/handlers/html/); ossys/wd_text.c (text, compiled and linked in); ossys/intl.c,"
   echo "ossys/intl_zone.cc and ossys/intl.js (Intl, compiled by the recipe and linked in); and the application's"

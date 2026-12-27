@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html><head><title>Media Source Extensions</title>
+<script src="check.js"></script>
+</head>
+<body style="margin: 0; background: #ffffff">
+<!-- (the clips are components/webdog/tests/media's: mse-v.mp4 and mse-v2.mp4, H.264 in fragments of a second, 64 by 48
+     and 32 by 24, the hue turning 90 degrees a second; mse-a.mp4, AAC in fragments; tone.webm, Opus; av1.webm. Each
+     test has a video element of its own, so they run side by side.) -->
+<video id="v" muted width="128" height="96" style="position: absolute; left: 0; top: 0"></video>
+<div id="more" style="position: absolute; left: 0; top: 200px"></div>
+<script>
+function get(url) { return fetch(url).then(function (r) { return r.arrayBuffer(); }); }
+// An MP4 of fragments as its parts: [0] the initialisation segment (ftyp, moov), then each moof with its mdat.
+function split(buf) {
+  var u = new Uint8Array(buf), o = 0, parts = [], start = 0;
+  while (o + 8 <= u.length) {
+    var n = ((u[o] << 24) | (u[o + 1] << 16) | (u[o + 2] << 8) | u[o + 3]) >>> 0, t = String.fromCharCode(u[o + 4], u[o + 5], u[o + 6], u[o + 7]);
+    if (t === "mfra") break;
+    if (t === "moof") { parts.push(u.slice(start, o)); start = o; }
+    o += n;
+  }
+  parts.push(u.slice(start, o));
+  return parts;
+}
+function append(sb, data) {
+  return new Promise(function (res, rej) {
+    var end = function () { sb.removeEventListener("error", bad); res(); }, bad = function () { sb.removeEventListener("updateend", end); rej(new Error("append error")); };
+    sb.addEventListener("updateend", end, { once: true });
+    sb.addEventListener("error", bad, { once: true });
+    sb.appendBuffer(data);
+  });
+}
+function heard(target, type, ms) {
+  return new Promise(function (res, rej) {
+    var t = setTimeout(function () { rej(new Error("no " + type + " in " + (ms || 8000) + " ms")); }, ms || 8000);
+    target.addEventListener(type, function (e) { clearTimeout(t); res(e); }, { once: true });
+  });
+}
+function sleep(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
+function video(id) {
+  var v = id ? document.createElement("video") : document.getElementById("v");
+  if (id) { v.muted = true; v.width = 32; v.height = 24; document.getElementById("more").appendChild(v); }
+  return v;
+}
+// A MediaSource on a video element, open.
+function open(v) {
+  var ms = new MediaSource();
+  var p = heard(ms, "sourceopen");
+  v.src = URL.createObjectURL(ms);
+  return p.then(function () { return ms; });
+}
+function ranges(r) { var s = []; for (var i = 0; i < r.length; i++) s.push(r.start(i).toFixed(2) + "-" + r.end(i).toFixed(2)); return s.join(","); }
+function near(a, b, d) { return Math.abs(a - b) <= (d || 0.15); }
+function thrown(fn) { try { fn(); } catch (e) { return e.name; } return "nothing"; }
+function test(name, fn) { fn().catch(function (e) { console.log("MSE-ERROR " + name + " " + e + " " + (e && e.stack ? String(e.stack).split("\n")[0] : "")); }); }
+var VIDEO = 'video/mp4; codecs="avc1.64000a"', AUDIO = 'audio/mp4; codecs="mp4a.40.2"';
+
+T("mse.api", function () {
+  var ms = new MediaSource(), S = MediaSource.isTypeSupported;
+  return typeof MediaSource === "function" && typeof SourceBuffer === "function" && typeof SourceBufferList === "function" && ms.readyState === "closed" &&
+    ms.sourceBuffers.length === 0 && isNaN(ms.duration) && Object.prototype.toString.call(ms) === "[object MediaSource]" &&
+    S(VIDEO) && S(AUDIO) && S('video/mp4; codecs="avc1.42E01E, mp4a.40.2"') && S('video/webm; codecs="vp9"') && S('audio/webm; codecs="opus"') &&
+    S('video/webm; codecs="vp09.00.10.08, vorbis"') && S('video/mp4; codecs="av01.0.05M.08"') && S("video/mp4") &&
+    !S('video/mp4; codecs="hev1.1.6.L93.B0"') && !S("video/x-nothing") && !S("") && !S('video/webm; codecs="avc1.42E01E"') && !S("audio/mpeg") &&
+    thrown(function () { ms.addSourceBuffer(VIDEO); }) === "InvalidStateError" && thrown(function () { ms.endOfStream(); }) === "InvalidStateError" &&
+    thrown(function () { new SourceBuffer(); }) === "TypeError" && /^blob:/.test(URL.createObjectURL(ms)) ||
+    [S(VIDEO), S(AUDIO), S('video/webm; codecs="vp9"'), S("video/mp4"), S('video/mp4; codecs="hev1.1.6.L93.B0"'), S(""), ms.readyState, Object.prototype.toString.call(ms)].join(" ");
+});
+
+Promise.all([get("/media/mse-v.mp4"), get("/media/mse-a.mp4"), get("/media/mse-v2.mp4"), get("/media/tone.webm"), get("/media/av1.webm")]).then(function (files) {
+  var V = split(files[0]), A = split(files[1]), V2 = split(files[2]), opus = files[3], av1 = files[4];
+  R("mse.clips", V.length === 5 && A.length === 5 && V2.length === 5, V.length + " " + A.length + " " + V2.length);
+
+  // In order: the initialisation segment, the fragments one by one, the end; then it plays to its end.
+  test("in-order", async function () {
+    var v = video(0), ms = await open(v), seen = [], updating = [];
+    R("mse.open", ms.readyState === "open" && v.readyState === 0 && isNaN(ms.duration) && /^blob:/.test(v.currentSrc), ms.readyState + " " + v.readyState + " " + ms.duration);
+    var sb = ms.addSourceBuffer(VIDEO);
+    R("mse.buffer", ms.sourceBuffers.length === 1 && ms.sourceBuffers[0] === sb && sb.mode === "segments" && sb.updating === false && sb.timestampOffset === 0 &&
+      sb.appendWindowStart === 0 && sb.appendWindowEnd === Infinity && sb.buffered.length === 0, ms.sourceBuffers.length + " " + sb.mode + " " + sb.appendWindowEnd);
+    ["updatestart", "update", "updateend", "error", "abort"].forEach(function (t) { sb.addEventListener(t, function () { seen.push(t); updating.push(sb.updating); }); });
+    var meta = heard(v, "loadedmetadata");
+    sb.appendBuffer(V[0]);
+    var during = sb.updating, twice = thrown(function () { sb.appendBuffer(V[1]); });
+    await heard(sb, "updateend");
+    R("mse.events", seen.join() === "updatestart,update,updateend" && updating.join() === "true,false,false" && during && twice === "InvalidStateError", seen.join() + " " + updating.join() + " " + during + " " + twice);
+    await meta;
+    R("mse.metadata", v.videoWidth === 64 && v.videoHeight === 48 && v.readyState === 1 && ms.duration === Infinity && v.duration === Infinity && ms.activeSourceBuffers.length === 1,
+      v.videoWidth + "x" + v.videoHeight + " " + v.readyState + " " + ms.duration + " " + ms.activeSourceBuffers.length);
+    for (var i = 1; i < 5; i++) await append(sb, V[i]);
+    R("mse.in-order", sb.buffered.length === 1 && sb.buffered.start(0) < 0.25 && near(sb.buffered.end(0), 4, 0.25) && ranges(v.buffered) === ranges(sb.buffered) && v.seekable.length === 1,
+      ranges(sb.buffered) + " / " + ranges(v.buffered));
+    var ended = heard(ms, "sourceended");
+    ms.endOfStream();
+    await ended;
+    R("mse.end-of-stream", ms.readyState === "ended" && near(ms.duration, sb.buffered.end(0), 0.01) && near(v.duration, ms.duration, 0.01) && near(v.seekable.end(0), v.duration, 0.01), ms.readyState + " " + ms.duration + " " + v.duration);
+    var done = heard(v, "ended", 12000), states = [];
+    ["waiting", "canplay", "playing"].forEach(function (t) { v.addEventListener(t, function () { states.push(t); }); });
+    v.addEventListener("timeupdate", function () { if (v.currentTime > 2.5 && !v.ended) R("mse.frame-b", true, v.currentTime.toFixed(2)); });
+    await v.play();
+    R("mse.frame-a", !v.paused && v.currentTime < 0.6, v.currentTime.toFixed(2));
+    await done;
+    R("mse.ended", v.ended && near(v.currentTime, v.duration) && states.indexOf("waiting") < 0 && v.played.length === 1 && v.played.end(0) > 3.5, v.currentTime + " " + v.duration + " " + states.join() + " " + ranges(v.played));
+  });
+
+  // Out of order: the third second, then the first (two ranges), then the second (one).
+  test("out-of-order", async function () {
+    var v = video(1), ms = await open(v), sb = ms.addSourceBuffer(VIDEO);
+    await append(sb, V[0]);
+    await append(sb, V[3]);
+    await append(sb, V[1]);
+    var two = ranges(sb.buffered), n = sb.buffered.length;
+    await append(sb, V[2]);
+    R("mse.out-of-order", n === 2 && sb.buffered.length === 1 && near(sb.buffered.end(0), 3, 0.25), two + " then " + ranges(sb.buffered));
+  });
+
+  // A seek to where nothing is buffered waits for the data; playing stops where the data ends and goes on when more comes.
+  test("seek", async function () {
+    var v = video(2), ms = await open(v), sb = ms.addSourceBuffer(VIDEO), seeked = false, events = [];
+    var can = heard(v, "canplay");
+    await append(sb, V[0]);
+    await append(sb, V[1]);
+    await can;
+    v.addEventListener("seeked", function () { seeked = true; });
+    v.currentTime = 2.5;
+    await sleep(400);
+    var waited = v.seeking && !seeked && v.readyState === 1;
+    await append(sb, V[3]);
+    await heard(v, "seeked");
+    R("mse.seek-waits", waited && !v.seeking && near(v.currentTime, 2.5, 0.01) && v.readyState >= 2, waited + " " + v.seeking + " " + v.currentTime + " " + v.readyState);
+    ["waiting", "canplay", "playing", "stalled"].forEach(function (t) { v.addEventListener(t, function () { events.push(t); }); });
+    var stopped = heard(v, "waiting");
+    v.play();
+    await stopped;
+    var at = v.currentTime, state = v.readyState;
+    await sleep(500);
+    R("mse.waiting", near(at, 3, 0.2) && state <= 2 && v.currentTime === at && !v.paused, at + " " + state + " " + v.currentTime + " " + events.join());
+    var again = heard(v, "playing");
+    await append(sb, V[4]);
+    await again;
+    await sleep(300);
+    R("mse.resumes", v.currentTime > at && v.readyState >= 3 && /waiting,canplay,playing/.test(events.join()), v.currentTime + " " + v.readyState + " " + events.join());
+    v.pause();
+  });
+
+  // remove(), the duration, the timestamp offset, the append window, sequence mode, small gaps.
+  test("remove", async function () {
+    var v = video(3), ms = await open(v), sb = ms.addSourceBuffer(VIDEO);
+    for (var i = 0; i < 5; i++) await append(sb, V[i]);
+    var end = heard(sb, "updateend");
+    sb.remove(1, 2);
+    var during = sb.updating, twice = thrown(function () { sb.remove(0, 1); });
+    await end;
+    R("mse.remove", sb.buffered.length === 2 && near(sb.buffered.end(0), 1, 0.25) && near(sb.buffered.start(1), 2, 0.25) && during && twice === "InvalidStateError", ranges(sb.buffered) + " " + during + " " + twice);
+    var changed = heard(v, "durationchange");
+    ms.duration = 10;
+    await changed;
+    R("mse.duration", v.duration === 10 && ms.duration === 10 && thrown(function () { ms.duration = 1; }) === "InvalidStateError" && thrown(function () { ms.duration = -1; }) === "TypeError" && v.seekable.end(0) === 10,
+      v.duration + " " + ms.duration);
+    end = heard(sb, "updateend");
+    sb.remove(0, Infinity);
+    await end;
+    var empty = sb.buffered.length === 0;
+    sb.timestampOffset = 10;
+    await append(sb, V[1]);
+    var moved = ranges(sb.buffered);
+    R("mse.timestamp-offset", empty && sb.buffered.length === 1 && near(sb.buffered.start(0), 10, 0.25) && near(sb.buffered.end(0), 11, 0.25) && sb.timestampOffset === 10, empty + " " + moved);
+    // (the window lets in only what ends by 20.6: the first frames of a fragment placed at 20)
+    sb.appendWindowStart = 20;
+    sb.appendWindowEnd = 20.65;
+    sb.timestampOffset = 20;
+    await append(sb, V[1]);
+    R("mse.append-window", sb.buffered.length === 2 && sb.buffered.start(1) >= 20 && sb.buffered.end(1) <= 20.65 && sb.buffered.end(1) > 20.2 &&
+      thrown(function () { sb.appendWindowEnd = 5; }) === "TypeError", ranges(sb.buffered));
+    sb.abort();
+    R("mse.abort-resets-window", sb.appendWindowStart === 0 && sb.appendWindowEnd === Infinity, sb.appendWindowStart + " " + sb.appendWindowEnd);
+  });
+
+  test("sequence", async function () {
+    var v = video(4), ms = await open(v), sb = ms.addSourceBuffer(VIDEO);
+    await append(sb, V[0]);
+    sb.mode = "sequence";
+    // (the third second, then the first: in sequence mode each goes after the one before, whatever its own times)
+    await append(sb, V[3]);
+    await append(sb, V[1]);
+    R("mse.sequence", sb.mode === "sequence" && sb.buffered.length === 1 && sb.buffered.start(0) < 0.3 && near(sb.buffered.end(0), 2, 0.3), ranges(sb.buffered) + " " + sb.timestampOffset);
+    // (a gap shorter than two frames is none; a longer one makes two ranges)
+    var v2 = video(5), ms2 = await open(v2), sb2 = ms2.addSourceBuffer(VIDEO);
+    await append(sb2, V[0]);
+    await append(sb2, V[1]);
+    sb2.timestampOffset = 0.15;
+    await append(sb2, V[2]);
+    var one = ranges(sb2.buffered), n = sb2.buffered.length;
+    sb2.timestampOffset = 0.6;
+    await append(sb2, V[3]);
+    R("mse.small-gap", n === 1 && sb2.buffered.length === 2, one + " then " + ranges(sb2.buffered));
+  });
+
+  // A video buffer and an audio buffer: the element has what both have, and plays them to the end.
+  test("av", async function () {
+    var v = video(6), ms = await open(v), vb = ms.addSourceBuffer(VIDEO), ab = ms.addSourceBuffer(AUDIO);
+    await Promise.all([append(vb, V[0]), append(ab, A[0])]);
+    await Promise.all([append(vb, V[1]), append(ab, A[1])]);
+    await append(ab, A[2]);
+    var part = ranges(v.buffered), ok = v.buffered.length === 1 && near(v.buffered.end(0), vb.buffered.end(0), 0.01) && ab.buffered.end(0) > vb.buffered.end(0) + 0.5;
+    for (var i = 2; i < 5; i++) await append(vb, V[i]);
+    for (i = 3; i < 5; i++) await append(ab, A[i]);
+    ms.endOfStream();
+    R("mse.audio-video", ok && ms.sourceBuffers.length === 2 && ms.activeSourceBuffers.length === 2 && v.buffered.length === 1 && near(v.buffered.end(0), 4, 0.3),
+      part + " / " + ranges(vb.buffered) + " / " + ranges(ab.buffered) + " / " + ranges(v.buffered));
+    v.currentTime = 2.8;
+    var done = heard(v, "ended", 10000);
+    await v.play();
+    await done;
+    R("mse.audio-video-ended", v.ended && near(v.currentTime, v.duration, 0.2), v.currentTime + " " + v.duration);
+  });
+
+  // abort(): half a fragment appended and given up, then the fragment whole; and abort() before the append's events.
+  test("abort", async function () {
+    var v = video(7), ms = await open(v), sb = ms.addSourceBuffer(VIDEO), seen = [];
+    await append(sb, V[0]);
+    await append(sb, V[1].slice(0, V[1].length >> 1));
+    var half = sb.buffered.length, moving = thrown(function () { sb.timestampOffset = 1; });
+    sb.abort();
+    sb.timestampOffset = 0;
+    await append(sb, V[1]);
+    var whole = ranges(sb.buffered), end = sb.buffered.end(0);
+    ["updatestart", "update", "updateend", "abort"].forEach(function (t) { sb.addEventListener(t, function () { seen.push(t); }); });
+    sb.appendBuffer(V[2]);
+    sb.abort();
+    var updating = sb.updating;
+    await heard(sb, "updateend");
+    await sleep(50);
+    R("mse.abort", half === 0 && moving === "InvalidStateError" && near(end, 1, 0.25) && !updating && seen.join() === "updatestart,abort,updateend", half + " " + moving + " " + whole + " " + updating + " " + seen.join());
+  });
+
+  // Bytes that are no segment: the buffer's error, the source ended, the element's error.
+  test("bad", async function () {
+    var v = video(8), ms = await open(v), sb = ms.addSourceBuffer(VIDEO), seen = [];
+    var meta = heard(v, "loadedmetadata");
+    await append(sb, V[0]);
+    await meta;
+    ["error", "updateend"].forEach(function (t) { sb.addEventListener(t, function () { seen.push(t); }); });
+    var err = heard(v, "error"), junk = new Uint8Array(600);
+    for (var i = 0; i < junk.length; i++) junk[i] = (i * 37 + 11) & 255;
+    sb.appendBuffer(junk);
+    await err;
+    R("mse.bad-segment", seen.join() === "error,updateend" && v.error && v.error.code === 3 && ms.readyState !== "open", seen.join() + " " + (v.error && v.error.code) + " " + ms.readyState);
+    var v2 = video(9), ms2 = await open(v2), sb2 = ms2.addSourceBuffer(VIDEO);
+    err = heard(v2, "error");
+    sb2.appendBuffer(V[1]);
+    await err;
+    R("mse.media-before-init", v2.error && v2.error.code === 4 && thrown(function () { sb2.appendBuffer(V[0]); }) === "InvalidStateError", String(v2.error && v2.error.code));
+  });
+
+  // Another initialisation segment, of smaller pictures, in the middle: the element says its size changed and plays on.
+  test("switch", async function () {
+    var v = video(10), ms = await open(v), sb = ms.addSourceBuffer(VIDEO), meta = heard(v, "loadedmetadata");
+    await append(sb, V[0]);
+    await append(sb, V[1]);
+    await append(sb, V[2]);
+    await append(sb, V2[0]);
+    await append(sb, V2[3]);
+    await append(sb, V2[4]);
+    ms.endOfStream();
+    await meta;
+    var first = v.videoWidth, resized = heard(v, "resize", 10000), done = heard(v, "ended", 10000);
+    v.currentTime = 1.2;
+    await v.play();
+    await resized;
+    var w = v.videoWidth, at = v.currentTime;
+    await done;
+    R("mse.switch", first === 64 && w === 32 && v.videoHeight === 24 && at > 1.7 && at < 3 && sb.buffered.length === 1, first + " " + w + " " + at + " " + ranges(sb.buffered));
+  });
+
+  // WebM: Opus sound and AV1 pictures, each file whole in one append, in two buffers.
+  test("webm", async function () {
+    var v = video(11), ms = await open(v), vb = ms.addSourceBuffer('video/webm; codecs="av01.0.00M.08"'), ab = ms.addSourceBuffer('audio/webm; codecs="opus"');
+    var meta = heard(v, "loadedmetadata");
+    await append(vb, av1);
+    await append(ab, opus);
+    await meta;
+    R("mse.webm", v.videoWidth === 64 && vb.buffered.length === 1 && vb.buffered.start(0) === 0 && near(vb.buffered.end(0), 2, 0.11) && ab.buffered.length === 1 && near(ab.buffered.end(0), 1, 0.05) &&
+      near(v.buffered.end(0), 1, 0.05), v.videoWidth + " " + ranges(vb.buffered) + " / " + ranges(ab.buffered) + " / " + ranges(v.buffered));
+    ms.endOfStream();
+    var done = heard(v, "ended", 10000);
+    await v.play();
+    await done;
+    R("mse.webm-played", v.ended && near(v.currentTime, 2, 0.2), v.currentTime + " " + v.duration);
+    // (changeType: an MP4 buffer goes on as a WebM one)
+    var v2 = video(12), ms2 = await open(v2), sb = ms2.addSourceBuffer(AUDIO);
+    await append(sb, A[0]);
+    await append(sb, A[1]);
+    var no = thrown(function () { sb.changeType("audio/x-nothing"); });
+    sb.changeType('audio/webm; codecs="opus"');
+    sb.timestampOffset = sb.buffered.end(0);
+    await append(sb, opus);
+    R("mse.change-type", no === "NotSupportedError" && sb.buffered.length === 1 && near(sb.buffered.end(0), 2, 0.1), no + " " + ranges(sb.buffered));
+    ms2.removeSourceBuffer(sb);
+    R("mse.remove-buffer", ms2.sourceBuffers.length === 0 && thrown(function () { sb.appendBuffer(A[2]); }) === "InvalidStateError" && thrown(function () { return sb.buffered; }) === "InvalidStateError", String(ms2.sourceBuffers.length));
+    // (the element given another source: this one is closed)
+    var closed = heard(ms2, "sourceclose");
+    v2.src = "/media/clip.mp4";
+    await closed;
+    R("mse.source-close", ms2.readyState === "closed" && isNaN(ms2.duration), ms2.readyState);
+  });
+});
+</script>
+</body></html>

@@ -9,6 +9,8 @@
 #   r-h264-720p60.mp4                   the same at 60 a second, 7.5 Mbit/s
 #   r-h264-360-main.mp4, -360-base.mp4  Main and Constrained Baseline at 640 by 360, 1 Mbit/s
 #   mpeg4-720.mp4, mpeg4-1080.mp4       MPEG-4 Part 2 of the same pictures, by the image's own encoder
+#   f-h264-360.mp4, -720, -1080         those r-h264 clips as fragments of two seconds, and f-aac.mp4, 30 s of a tone
+#                                       likewise: for a MediaSource (run.ts --media f-h264-720.mp4 --mse --repeat 6 --sound f-aac.mp4)
 set -eu
 M="$PWD/.cache/media-bench"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -35,4 +37,6 @@ for s in 640x360:360:30:1000 854x480:480:30:2500 1280x720:720:30:5000 1920x1080:
   ) &
 done
 wait
+for n in 360 720 1080; do f -i "/m/r-h264-$n.mp4" -c copy -movflags frag_keyframe+empty_moov+default_base_moof "/m/f-h264-$n.mp4" < /dev/null; done
+f -f lavfi -i "sine=f=440:r=44100:d=30" -c:a aac -b:a 128k -ac 2 -movflags empty_moov+default_base_moof+frag_keyframe -frag_duration 2000000 /m/f-aac.mp4 < /dev/null
 ls -l "$M"/*.mp4

@@ -64,5 +64,8 @@ void ossys_native_user_activation(struct html_content *c);
 /* Whether the user has ever acted on a page (a click, a key), or on a page of its origin above it (html/media.c: media
  * with sound may then start without being asked for by the user just then). */
 bool ossys_native_user_acted(struct html_content *c);
+/* An event of a MediaSource's own (html/mse.c: sourceopen, sourceclose): its script object, known by its number, is
+ * told, if the page has made one. */
+void ossys_native_source_event(struct html_content *c, int id, const char *name);
 
 #endif

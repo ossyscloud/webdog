@@ -7,7 +7,8 @@
  * file): a YUV4MPEG file (4:2:0, 8 bits) encoded by the build machine's libx264.so.164, as an IVF file, each frame
  * with its presentation time, which the image's ffmpeg then puts in an MP4 without decoding. The machine has the
  * library (other packages need it) but not its header, so the few fields used are read at the places they have in
- * build 164, each checked before it is trusted. Nothing of this is in the image or a fixture.
+ * build 164, each checked before it is trusted. Nothing of this is in the image; of the tests' fixtures, tests/media's two
+ * mse-v clips (a few KiB of generated colour) were encoded by it.
  *
  *   x264enc in.y4m out.ivf <profile> [<option> <value>]...     (options as x264_param_parse takes them)
  */

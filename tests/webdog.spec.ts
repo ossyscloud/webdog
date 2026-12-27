@@ -183,3 +183,69 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   const slow = /dropped=(\d+) .* late=[\d.]+\/([\d.]+) .* skipped=(\d+) /.exec(await sh(page, term, "grep 'media-stats: ended' /tmp/WebDog.log | tail -1")) ?? [];
   expect([Number(slow[1]) + Number(slow[3]) > 0, Number(slow[2]) < 4000], slow[0]).toEqual([true, true]);
 });
+
+// Media Source Extensions (ADR 0149): a page's script gives a video element a MediaSource and appends a clip to it piece
+// by piece (media/mse-v.mp4: H.264 in four fragments of a second, 64 by 48, its hue turning 90 degrees a second, carried in
+// the page itself), then says it has ended. The picture must change as it plays (at least two of red, green and blue seen),
+// the page's strip turn green when it ends past 3.5 s, and the summary in the log say pictures were shown.
+test("WebDog plays a clip that a page streams through a MediaSource", async ({ page }) => {
+  test.setTimeout(240_000);
+  await boot(page);
+  const term = await openTerminal(page);
+  const clip = readFileSync(new URL("media/mse-v.mp4", import.meta.url)).toString("base64");
+  const html = `<html><body style="margin:0;background:#fff"><video id=v muted width=64 height=48></video><div id=s style="width:200px;height:40px;background:#888"></div><script>
+var v = document.getElementById("v"), s = document.getElementById("s"), u = Uint8Array.from(atob("${clip}"), function (c) { return c.charCodeAt(0); }), parts = [], start = 0;
+for (var o = 0; o + 8 <= u.length; o += ((u[o] << 24) | (u[o + 1] << 16) | (u[o + 2] << 8) | u[o + 3]) >>> 0) {
+  var t = String.fromCharCode(u[o + 4], u[o + 5], u[o + 6], u[o + 7]);
+  if (t === "moof" || t === "mfra") { parts.push(u.slice(start, o)); start = o; }
+  if (t === "mfra") break;
+}
+var ms = new MediaSource(), bad = function () { s.style.background = "#a000a0"; };
+ms.addEventListener("sourceopen", function () {
+  var sb = ms.addSourceBuffer('video/mp4; codecs="avc1.64000a"'), i = 0;
+  sb.addEventListener("error", bad);
+  sb.addEventListener("updateend", function () { if (i < parts.length) sb.appendBuffer(parts[i++]); else if (ms.readyState === "open") ms.endOfStream(); });
+  sb.appendBuffer(parts[i++]);
+});
+v.addEventListener("error", bad);
+v.addEventListener("ended", function () { s.style.background = v.currentTime > 3.5 && v.buffered.length === 1 ? "#00a000" : "#c00000"; });
+v.src = URL.createObjectURL(ms);
+v.play();
+</script>`;
+  const b64 = Buffer.from(html).toString("base64");
+  await sh(page, term, ": > /home/s.b64");
+  for (let i = 0; i < b64.length; i += 2000) await sh(page, term, `printf %s '${b64.slice(i, i + 2000)}' >> /home/s.b64`);
+  expect(await sh(page, term, "base64 -d /home/s.b64 > /home/s.html && echo ok")).toBe("ok\n");
+  await sh(page, term, "WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' file:///home/s.html &");
+  const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
+  await expect(win).toBeVisible({ timeout: 60_000 });
+  const census = () => win.locator("canvas").evaluate((c) => {
+    const cv = c as HTMLCanvasElement;
+    const d = cv.getContext("2d")!.getImageData(0, 0, cv.width, cv.height).data;
+    const n = { r: 0, g: 0, b: 0, done: 0, wrong: 0 };
+    for (let i = 0; i < d.length; i += 4) {
+      const [r, g, b] = [d[i]!, d[i + 1]!, d[i + 2]!];
+      if (r === 0 && g === 160 && b === 0) n.done++;
+      else if ((r === 160 && g === 0 && b === 160) || (r === 192 && g === 0 && b === 0)) n.wrong++;
+      else if (r > 150 && g < 100 && b < 100) n.r++;
+      else if (g > 150 && r < 100 && b < 100) n.g++;
+      else if (b > 150 && r < 100 && g < 100) n.b++;
+    }
+    return n;
+  });
+  const seen = new Set<string>();
+  let last = { r: 0, g: 0, b: 0, done: 0, wrong: 0 };
+  await expect.poll(async () => {
+    last = await census();
+    for (const k of ["r", "g", "b"] as const) if (last[k] > 64 * 48 * 0.5) seen.add(k);
+    return last.done > 200 * 40 * 0.8 || last.wrong > 0;
+  }, { timeout: 60_000, intervals: [100] }).toBe(true);
+  expect(last.wrong).toBe(0);
+  expect(last.done).toBeGreaterThan(200 * 40 * 0.8);
+  expect(seen.size, [...seen].join()).toBeGreaterThanOrEqual(2);
+  await win.locator(".close").click();
+  await expect(win).toHaveCount(0, { timeout: 20_000 });
+  await term.click({ position: { x: 80, y: 80 } });
+  const shown = /media-stats: ended video=64x48 .* shown=(\d+) /.exec(await sh(page, term, "grep 'media-stats: ended' /tmp/WebDog.log | tail -1")) ?? [];
+  expect(Number(shown[1]), shown[0]).toBeGreaterThan(20);
+});

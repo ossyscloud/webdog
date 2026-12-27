@@ -4040,6 +4040,61 @@ struct dom_node *ossys_native_node_arg(duk_context *ctx, duk_idx_t idx)
 	return node_arg(ctx, idx);
 }
 
+/* ---- (OSSys) Media Source Extensions: html/mse.c (included by html/media.c) ---- */
+
+duk_ret_t mse_native(duk_context *ctx);
+
+/* The page a script's call comes from. */
+struct html_content *ossys_native_content(duk_context *ctx);
+struct html_content *ossys_native_content(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	return p != NULL ? p->htmlc : NULL;
+}
+
+/* The bytes of an ArrayBuffer, or of a view of one, given to a call: theirs until the call returns. */
+const uint8_t *ossys_native_bytes(duk_context *ctx, duk_idx_t idx, size_t *len);
+const uint8_t *ossys_native_bytes(duk_context *ctx, duk_idx_t idx, size_t *len)
+{
+	JSContext *qc = duk_quickjs_context(ctx);
+	JSValue v = duk_quickjs_value(ctx, idx);
+	size_t off = 0, bpe = 0;
+	uint8_t *base;
+	JSValue ab = JS_GetTypedArrayBuffer(qc, v, &off, len, &bpe);
+	if (!JS_IsException(ab)) {
+		size_t total;
+		base = JS_GetArrayBuffer(qc, &total, ab);
+		JS_FreeValue(qc, ab);
+	} else {
+		JS_FreeValue(qc, JS_GetException(qc));
+		base = JS_GetArrayBuffer(qc, len, v);
+		off = 0;
+	}
+	if (base == NULL) {
+		JS_FreeValue(qc, JS_GetException(qc));
+		*len = 0;
+		return NULL;
+	}
+	return base + off;
+}
+
+void ossys_native_source_event(struct html_content *c, int id, const char *name)
+{
+	struct page *p = page_of_htmlc(c);
+	if (p == NULL || p->ctx == NULL) return;
+	duk_context *ctx = p->ctx;
+	/* (From the front end's loop: no script is running.) */
+	bool now = duk_quickjs_depth(ctx) == 0;
+	if (now) duk_quickjs_prepare(ctx);
+	duk_get_global_string(ctx, "__ossys");
+	duk_get_prop_string(ctx, -1, "sourceEvent");
+	if (!duk_is_function(ctx, -1)) { duk_pop_2(ctx); return; }
+	duk_push_int(ctx, id);
+	duk_push_string(ctx, name);
+	dukky_pcall(ctx, 2, now);
+	duk_pop_2(ctx);
+}
+
 /* ---- (OSSys) workers: dedicated workers on threads of their own (worker.c) ---- */
 #include "worker.c"
 
@@ -4314,6 +4369,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "canvas", canvas2d_native, DUK_VARARGS },	/* (OSSys canvas) */
 		{ "image", image_native, DUK_VARARGS },	/* (OSSys images) */
 		{ "media", media_native, DUK_VARARGS },	/* (OSSys media) */
+		{ "mse", mse_native, DUK_VARARGS },	/* (OSSys Media Source Extensions) */
 		{ "worker", n_worker, DUK_VARARGS },	/* (OSSys workers) */
 		{ "formSubmit", n_form_submit, 1 }, { "mutationInfo", n_mutation_info, 1 }, { "elementProto", n_element_proto, 2 },	/* (OSSys platform) */
 		{ "fonts", n_fonts, DUK_VARARGS },	/* (OSSys platform: document.fonts) */

@@ -31,6 +31,26 @@ f -i /m/av1.ivf -c copy /m/av1.webm
 f -i /m/av1.ivf -c copy -movflags +faststart /m/av1.mp4
 ```
 
+The three clips for Media Source Extensions (`ports/webdog/test/pages/mse.html` and `msequota.html`, and
+`tests/webdog.spec.ts`) are MP4s of fragments, each fragment a second: `mse-v.mp4` (3386 bytes: H.264 High with B-frames,
+64 by 48, 4 s at 10 frames a second, a key frame each second, the hue turning 90 degrees a second), `mse-v2.mp4` (2897
+bytes: the same in H.264 Baseline at 32 by 24, for a change of size in the middle of a stream) and `mse-a.mp4` (8503
+bytes: AAC, 4 s of a 440 Hz tone). The image has no H.264 encoder, so the two video clips were encoded by the build
+machine's libx264 through `ports/webdog/test/bench/x264enc.c` (as the measuring clips are), from pictures the image's
+ffmpeg generated, and put in their containers by it without decoding:
+
+```sh
+gcc -O1 -w components/webdog/ports/webdog/test/bench/x264enc.c -o "$M/x264enc" -l:libx264.so.164
+f -f lavfi -i "color=c=red:s=64x48:r=10:d=4,hue=h=t*90" -pix_fmt yuv420p -f yuv4mpegpipe /m/v.y4m
+f -f lavfi -i "color=c=red:s=32x24:r=10:d=4,hue=h=t*90" -pix_fmt yuv420p -f yuv4mpegpipe /m/v2.y4m
+"$M/x264enc" "$M/v.y4m" "$M/v.ivf" high fps 10 keyint 10 min-keyint 10 scenecut 0 bframes 2 qp 30
+"$M/x264enc" "$M/v2.y4m" "$M/v2.ivf" baseline fps 10 keyint 10 min-keyint 10 scenecut 0 qp 30
+f -i /m/v.ivf -c copy -movflags frag_keyframe+empty_moov+default_base_moof /m/mse-v.mp4
+f -i /m/v2.ivf -c copy -movflags frag_keyframe+empty_moov+default_base_moof /m/mse-v2.mp4
+f -f lavfi -i "sine=f=440:r=22050:d=4" -c:a aac -b:a 16k -ac 1 \
+  -movflags empty_moov+default_base_moof+frag_keyframe -frag_duration 1000000 /m/mse-a.mp4
+```
+
 They are WebDog's tests' own, under the component's licence (GPL-2.0-only), as its other test files are.
 
 The larger clips that playing is measured with (`ports/webdog/test/run.ts --media`, `tests/media-bench.spec.ts`) are
