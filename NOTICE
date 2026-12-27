@@ -36,8 +36,8 @@ Files under a program's licence, by recipe
 ports/webdog
     NetSurf's, GPL-2.0-only (with NetSurf's permission to link OpenSSL):
     the patches to NetSurf itself (patches/ but for those below), and the
-    files compiled into WebDog: css/, input/, intl/, media/, quickjs/,
-    shadow/, as their headers say. MIT, as the libraries they change: the patches to
+    files compiled into WebDog: css/, embed/, input/, intl/, media/,
+    quickjs/, shadow/, as their headers say. MIT, as the libraries they change: the patches to
     NetSurf's libraries (patches/libcss-*, libdom-*, libsvgtiny-*) and
     nsfb-sdl2.c (part of libnsfb); each library's licence, with its
     copyright lines as the NetSurf 3.11 release gives them, is in

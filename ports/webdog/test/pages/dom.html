@@ -26,6 +26,14 @@ T("dom.select-sifted", function () {
     d.querySelectorAll("[id]").length === 2 && d.getElementsByClassName("c d").length === 1 && f.querySelector("em.z") !== null && d.querySelector(".none") === null;
 });
 T("dom.matches-closest", function () { var p = document.querySelector("p.x"); return p.matches(".item") && p.closest("#box").id === "box"; });
+// (A list's indexes do not go through an item a page gave the list: the web components polyfill gives childNodes an
+// item that reads list[i].)
+T("dom.list-own-item", function () {
+  var l = document.getElementById("list").childNodes, t = document.getElementsByTagName("li"), a = document.getElementById("box").attributes;
+  var first = l[0], n = l.length;
+  l.item = function (i) { return l[i]; }; t.item = function (i) { return t[i]; }; a.item = function (i) { return a[i]; };
+  return (l[0] === first && l.item(0) === first && l[n] === undefined && t[2].nodeName === "LI" && t.item(0) === t[0] && a[0] === a.item(0) && a[0].name.length > 0) || "wrong";
+});
 T("dom.classList", function () {
   var c = document.getElementById("box").classList;
   c.add("three"); c.remove("one"); var t = c.toggle("four");

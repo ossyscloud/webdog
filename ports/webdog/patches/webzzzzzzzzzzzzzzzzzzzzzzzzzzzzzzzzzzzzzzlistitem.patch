@@ -1,0 +1,39 @@
+--- a/content/handlers/javascript/duktape/generics.js
++++ b/content/handlers/javascript/duktape/generics.js
+@@ -10,6 +10,10 @@
+ var NetSurf = {
+     /* The make-proxy call for list-type objects */
+     makeListProxy: function(inner) {
++	/* (OSSys: the list's own item, as it is now. A page may give the list
++	 * an item of its own that reads list[i], as the web components
++	 * polyfill does to childNodes: an index must not go through that.) */
++	var itemOf = inner.item;
+ 	return new Proxy(inner, {
+ 	    has: function(target, key) {
+ 		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9][0-9]*)$/.test(key))) {
+@@ -23,7 +27,7 @@
+ 		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9][0-9]*)$/.test(key))) {
+ 		    key = +key;
+ 		    /* (An index past the end is undefined, as the standard has it: item() says null.) */
+-		    var item = target.item(key);
++		    var item = itemOf.call(target, key);
+ 		    return item === null ? undefined : item;
+ 		} else {
+ 		    return target[key];
+@@ -33,6 +37,7 @@
+     },
+     /* The make-proxy call for nodemap-type objects */
+     makeNodeMapProxy: function(inner) {
++	var itemOf = inner.item;
+ 	return new Proxy(inner, {
+ 	    has: function(target, key) {
+ 		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9][0-9]*)$/.test(key))) {
+@@ -45,7 +50,7 @@
+ 	    get: function(target, key) {
+ 		if (typeof key == 'number' || (typeof key == 'string' && /^(0|[1-9][0-9]*)$/.test(key))) {
+ 		    key = +key;
+-		    return target.item(key);
++		    return itemOf.call(target, key);
+ 		} else {
+ 		    var attr = target.getNamedItem(key);
+ 		    if (attr) {

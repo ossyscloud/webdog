@@ -1,0 +1,174 @@
+--- a/content/fetchers/about/about.c
++++ b/content/fetchers/about/about.c
+@@ -60,6 +60,7 @@
+ #include "query_privacy.h"
+ #include "query_timeout.h"
+ #include "atestament.h"
++#include "desktop/embed.h"
+ 
+ typedef bool (*fetch_about_handler)(struct fetch_about_context *);
+ 
+@@ -653,6 +654,27 @@
+ 	return true;
+ }
+ 
++/**
++ * OSSys: a player page, about:youtube/<id>: a page of ours that frames a
++ * site's embedded player for a video (desktop/embed.c).
++ */
++static bool fetch_about_embed_handler(struct fetch_about_context *ctx)
++{
++	char *markup = embed_page_markup(ctx->url);
++
++	if (markup == NULL)
++		return fetch_about_404_handler(ctx);
++	fetch_about_set_http_code(ctx, 200);
++	if (fetch_about_send_header(ctx, "Content-Type: text/html; charset=utf-8") ||
++	    fetch_about_senddata(ctx, (const uint8_t *)markup, strlen(markup)) != NSERROR_OK) {
++		free(markup);
++		return false;
++	}
++	free(markup);
++	fetch_about_send_finished(ctx);
++	return true;
++}
++
+ static bool fetch_about_can_fetch(const nsurl *url)
+ {
+ 	return true;
+@@ -701,6 +723,8 @@
+ 	if (ctx->handler == NULL && path != NULL &&
+ 	    strncmp(nsurl_access(url), "about:srcdoc/", SLEN("about:srcdoc/")) == 0)
+ 		ctx->handler = fetch_about_srcdoc_handler;
++	if (ctx->handler == NULL && embed_is_page(url))
++		ctx->handler = fetch_about_embed_handler;
+ 
+ 	if (path != NULL)
+ 		lwc_string_unref(path);
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -64,6 +64,7 @@
+ #include "desktop/hotlist.h"
+ #include "desktop/knockout.h"
+ #include "desktop/browser_history.h"
++#include "desktop/embed.h"
+ #include "desktop/theme.h"
+ 
+ #ifdef WITH_THEME_INSTALL
+@@ -3366,6 +3367,23 @@
+ 
+ 	NSLOG(netsurf, INFO, "bw %p, url %s", bw, nsurl_access(url));
+ 
++	/* OSSys: an address that has a player page of ours (desktop/embed.c:
++	 * a YouTube watch address), opened at the top of a window as a new
++	 * entry of its history, is shown as that page; not when the player
++	 * page's own link to the page itself, or the player's, asked for it. */
++	if (bw->parent == NULL && (flags & BW_NAVIGATE_HISTORY) != 0 &&
++	    (flags & (BW_NAVIGATE_DOWNLOAD | BW_NAVIGATE_INTERNAL)) == 0 &&
++	    post_urlenc == NULL && post_multipart == NULL &&
++	    !embed_from_player(referrer)) {
++		nsurl *page = embed_page_for(url);
++		if (page != NULL) {
++			error = browser_window_navigate(bw, page, NULL, flags,
++					NULL, NULL, parent);
++			nsurl_unref(page);
++			return error;
++		}
++	}
++
+ 	/*
+ 	 * determine if navigation is internal url, if so, we do not
+ 	 * do certain things during the load.
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -43,6 +43,7 @@
+ 
+ #include "desktop/browser_private.h"
+ #include "desktop/frames.h"
++#include "desktop/embed.h"
+ #include "html/html_save.h"
+ #include "utils/corestrings.h"
+ #include "desktop/scrollbar.h"
+@@ -282,6 +283,9 @@
+ browser_window_iframe_navigate(struct browser_window *bw,
+ 		struct browser_window *window, struct nsurl *url)
+ {
++	struct nsurl *who;
++	nserror res;
++
+ 	if (window->iframe_src != NULL) {
+ 		nsurl_unref(window->iframe_src);
+ 	}
+@@ -291,13 +295,20 @@
+ 	if (!browser_window_frame_allowed(window, url)) {
+ 		return NSERROR_OK;
+ 	}
+-	return browser_window_navigate(window,
++	/* (OSSys: what a player page of ours frames is told who frames it, the
++	 * site OSSys is served from: desktop/embed.c) */
++	who = embed_referrer(hlcache_handle_get_url(bw->current_content));
++	res = browser_window_navigate(window,
+ 			url,
+-			hlcache_handle_get_url(bw->current_content),
++			who != NULL ? who : hlcache_handle_get_url(bw->current_content),
+ 			BW_NAVIGATE_UNVERIFIABLE,
+ 			NULL,
+ 			NULL,
+ 			bw->current_content);
++	if (who != NULL) {
++		nsurl_unref(who);
++	}
++	return res;
+ }
+ 
+ /* How deep frames may nest under a page (browser_window_navigate refuses any
+--- a/desktop/Makefile
++++ b/desktop/Makefile
+@@ -3,7 +3,7 @@
+ S_DESKTOP := cookie_manager.c knockout.c hotlist.c mouse.c		\
+ 	plot_style.c print.c search.c searchweb.c scrollbar.c		\
+ 	textarea.c version.c system_colour.c		\
+-	local_history.c global_history.c treeview.c page-info.c
++	local_history.c global_history.c treeview.c page-info.c embed.c
+ 
+ S_DESKTOP := $(addprefix desktop/,$(S_DESKTOP))
+ 
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -60,6 +60,7 @@
+ #include "desktop/download.h"
+ #include "netsurf/download.h"
+ #include "html/webinput.h"
++#include "desktop/embed.h"
+ #include <ossys/abi.h>
+ 
+ /* OSSys: on a dense screen the framebuffer has more pixels than the desktop has (libnsfb's SDL 2
+@@ -760,6 +761,20 @@
+ extern int nsfb_sdl2_closing;
+ extern int (*dukky_stop_probe)(void);
+ 
++/* OSSys: who frames the embedded players of WebDog's player pages
++ * (desktop/embed.c): the origin of the page OSSys runs in, the Wimp's
++ * read-only option system.origin ("" with no screen: then nobody). */
++static void fb_embed_identity(void)
++{
++	ossys_handle wimp = 0;
++	const char *value = NULL;
++
++	if (ossys_lookup(OSSYS_DESKTOP_WIMP, &wimp) != 0 || wimp == 0)
++		return;
++	if (ossys_desktop_wimp_get_option(wimp, "system.origin", &value) == 0)
++		embed_set_identity(value);
++}
++
+ static void framebuffer_run(void)
+ {
+ 	nsfb_event_t event;
+@@ -2615,6 +2630,7 @@
+ 
+ 	/* OSSys: the desktop's reduced-motion setting, before any page */
+ 	fb_reduced_motion();
++	fb_embed_identity();
+ 
+ 	if (fb_font_init() == false)
+ 		die("Unable to initialise the font system");

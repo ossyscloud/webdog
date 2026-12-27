@@ -67,7 +67,14 @@
 # made, with their callbacks; a shadow tree shown in place of its host's children, slots showing what is
 # assigned to them, styled by its own style elements and :host; patches/libcss-defined.patch gives libcss
 # :defined, and patches/libdom-parser-names.patch keeps the attributes HTML's parser makes whose names are not XML
-# names (as browsers do: Lit's templates are full of them). CSS (patches/libcss-webcss.patch in libcss, and
+# names (as browsers do: Lit's templates are full of them). What the web components polyfill needs of the
+# platform when a page forces it on (YouTube's): one EventTarget.prototype, the bindings', for the window, nodes and
+# ossys.js's own targets; a slot and a template with the prototypes of HTMLSlotElement and HTMLTemplateElement
+# (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzslotproto.patch); a list's indexes not read through an item the
+# page gave the list (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzlistitem.patch); and an attribute changed
+# before its DOMAttrModified event is heard, so that attributeChangedCallback finds the new value and an element that
+# reflects a property stops (patches/libdom-zzzzzzzzzzattrafter.patch).
+# CSS (patches/libcss-webcss.patch in libcss, and
 # patches/webcss.patch with css/gradient.c and .h copied into content/handlers/html): custom properties and
 # var() (cascaded and inherited; a declaration with var() resolved once the element's are known, a cycle
 # invalid), linear and radial gradients and their repeating forms as backgrounds (kept by libcss as text in a
@@ -173,7 +180,11 @@
 # attribute (which defaultValue reflects) as it was, for the types whose value HTML keeps so. Video and audio
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzmedia.patch, with media/media.c and .h copied into
 # content/handlers/html, over FFmpeg's libraries built below; ADR 0120): decoded on threads of WebDog's, the
-# picture drawn at the element's box, the sound to /dev/dsp. A script animation's composite and
+# picture drawn at the element's box, the sound to /dev/dsp. Player pages
+# (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzembed.patch, with embed/embed.c and .h copied into desktop/): a
+# YouTube watch address opened at the top of a window is shown as about:youtube/<id>, a page of WebDog's own that
+# frames the site's embedded player, which is told that the site OSSys is served from frames it (the Wimp's
+# system.origin, read as WebDog starts; with none, no address is turned). A script animation's composite and
 # iterationComposite (patches/libcss-webzzzzzzzzzzzzzcompose.patch: libcss makes the calc() of a percentage and
 # a length; css/anim.c stacks the effects). Subgrid (patches/libcss-webzzzzzzzzzzzzzzsubgrid.patch: libcss keeps
 # subgrid; css/layout_grid.c stands a subgrid's items in its parent's tracks). ::part() and exportparts
@@ -246,7 +257,7 @@ dev="$ports/dev-threads" sjlj_dev="$ports/dev-threads-sjlj"
 # wait-path list webdog.freeze beside this file (ossys-cc gives no list to a program with threads or -ossys-sjlj). The
 # list is recorded again with packages/cli/src/freeze-list.ts on the linked program, as its header says; no rebuild.
 finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build$tree/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
-[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/resources/* "$sjlj_c" \
+[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/embed/* "$here"/resources/* "$sjlj_c" \
   "$repo/.cache/sysroot-threads/.built-from" "$dev/lib/libSDL2.a" "$sjlj_dev/lib/libpng16.a" "$sjlj_dev/lib/libfreetype.a" \
   "$ports/.openssl-threads.built" "$here"/intl/* "$dev/lib/libicuuc.a" "$dev/lib/libicui18n.a" "$repo/packages/desktop/src/zones.ts" \
   && [ -x "$app/!RunImage" ] && [ -f "$app/Resources/icudt79l.dat" ] && [ -f "$ports/webdog-build$tree/webdog" ] && { finish; exit 0; }
@@ -495,6 +506,8 @@ cp "$here"/text/wd_text.h "$here"/text/wd_line.h frontends/framebuffer/
 cp "$here"/text/wd_line.h content/handlers/html/
 # (video and audio: patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzmedia.patch, over FFmpeg's libraries built above)
 cp "$here"/media/* content/handlers/html/
+# (player pages, about:youtube/<id>: patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzembed.patch)
+cp "$here"/embed/* desktop/
 # A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts
 # never finish holds the browser up for half as long.
 sed -i 's|^#define JS_EXEC_TIMEOUT_MS 10000 .*|#define JS_EXEC_TIMEOUT_MS 5000 /* 5 seconds (OSSys) */|' content/handlers/javascript/duktape/dukky.c
@@ -634,7 +647,7 @@ PY
 # The licences, and where the source is.
 rm -rf "$doc" && mkdir -p "$doc/ossys" "$doc/libraries"
 install -m 644 COPYING "$doc/COPYING"
-install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/intl/* "$sjlj_c"
+install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/embed/* "$here"/intl/* "$sjlj_c"
 for l in libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif libnsutils libutf8proc libnspsl \
   libsvgtiny librosprite libnsfb; do
   [ -f "$src/$l/COPYING" ] && install -m 644 "$src/$l/COPYING" "$doc/libraries/$l.COPYING"
@@ -887,7 +900,7 @@ EOT
   echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
   echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h, ossys/restyle.c and .h, ossys/img_choose.c and .h"
   echo "and ossys/media.c and .h (the video and audio elements, over FFmpeg's libraries)"
-  echo "(content/handlers/html/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
+  echo "(content/handlers/html/); ossys/embed.c and .h (player pages; desktop/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
   echo "content/handlers/html/); ossys/wd_text.c (text, compiled and linked in); ossys/intl.c,"
   echo "ossys/intl_zone.cc and ossys/intl.js (Intl, compiled by the recipe and linked in); and the application's"
   echo "Resources/home.html, Resources/Choices and Resources/icudt79l.dat (ICU's data, made with ossys/icu-filter.json)."

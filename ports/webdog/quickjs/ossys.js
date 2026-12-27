@@ -207,15 +207,7 @@ function upgradeNative(e) {
 	}
 	if (C && C.prototype) try { Object.setPrototypeOf(e, C.prototype); } catch (x) { }
 }
-def(EventTargetP, "addEventListener", addListener);
-def(EventTargetP, "removeEventListener", removeListener);
-def(EventTargetP, "dispatchEvent", function (e) {
-	if (e === null || typeof e !== "object" || typeof e.type !== "string") throw new TypeError("dispatchEvent: not an event");
-	return dispatch(this, e);
-});
-def(G, "addEventListener", addListener);
-def(G, "removeEventListener", removeListener);
-def(G, "dispatchEvent", function (e) { return dispatch(G, e); });
+/* (EventTarget.prototype's methods, which the window and every node inherit, are defined with EventTarget, below.) */
 function fireOnWindow(e) { return dispatch(G, e); }
 const selfReported = new WeakSet(); /* promises made only to put an error on the console: no unhandledrejection for them */
 function reportError(err) { const p = Promise.reject(err); selfReported.add(p); }
@@ -296,40 +288,47 @@ def(N, "animEvent", function (type, el, name, elapsed) {
 }
 Object.defineProperty(EventP, "composedPath", { value: function () { const p = []; for (let n = this.target; n; n = parentOrHost(n)) p.push(n); p.push(G); return p; }, configurable: true, writable: true });
 
-/* A plain EventTarget, for objects of our own (XMLHttpRequest, AbortSignal, ...). Its methods are
- * EventTarget.prototype's, which pages also call on nodes and the window
- * (EventTarget.prototype.addEventListener.call(window, ...)): those go to theirs. */
-const nodeOrWindow = (t) => t === G || t === undefined || t === null || EventTargetP.isPrototypeOf(t);
-function ownListeners(t) {
-	if (t === null || typeof t !== "object" || !(t._l instanceof Map)) throw new TypeError("Illegal invocation");
-	return t._l;
+/* EventTarget. There is one EventTarget.prototype, the bindings': the window (through Window.prototype), every node
+ * and the objects of our own (XMLHttpRequest, AbortSignal, ...; and new EventTarget() and a page's subclasses) inherit
+ * its three methods, so what a page reads there or adds there (the web components polyfill keeps the methods it finds
+ * as __shady_native_addEventListener) is what they all have. The window's and nodes' listeners are kept above, and
+ * their events take the path through the tree; an object made by the constructor keeps its own in _l. Called with no
+ * object (a bare addEventListener(...)), the methods are the window's. */
+const ownListeners = (t) => (t !== G && t !== undefined && t !== null && Object.prototype.hasOwnProperty.call(t, "_l") ? t._l : null);
+function Target() {
+	if (!new.target) throw new TypeError("Failed to construct 'EventTarget': please use the 'new' operator");
+	def(this, "_l", new Map());
 }
-class Target {
-	constructor() { def(this, "_l", new Map()); }
-	addEventListener(type, fn, o) {
-		if (nodeOrWindow(this)) return addListener.call(this, type, fn, o);
-		const m = ownListeners(this);
-		if (fn == null) return;
-		let l = m.get(type); if (!l) m.set(type, l = []);
-		if (!l.some((x) => x.fn === fn)) l.push({ fn, once: typeof o === "object" && o !== null && !!o.once });
+Target.prototype = EventTargetP;
+Object.defineProperty(Target, "name", { value: "EventTarget", configurable: true });
+def(EventTargetP, "constructor", Target);
+def(EventTargetP, "addEventListener", function (type, fn, o) {
+	const m = ownListeners(this);
+	if (!m) return addListener.call(this, type, fn, o);
+	if (fn == null) return;
+	let l = m.get(type); if (!l) m.set(type, l = []);
+	if (!l.some((x) => x.fn === fn)) l.push({ fn, once: typeof o === "object" && o !== null && !!o.once });
+});
+def(EventTargetP, "removeEventListener", function (type, fn, o) {
+	const m = ownListeners(this);
+	if (!m) return removeListener.call(this, type, fn, o);
+	const l = m.get(type); if (l) { const i = l.findIndex((x) => x.fn === fn); if (i >= 0) l.splice(i, 1); }
+});
+def(EventTargetP, "dispatchEvent", function (e) {
+	const m = ownListeners(this);
+	if (!m) {
+		if (e === null || typeof e !== "object" || typeof e.type !== "string") throw new TypeError("dispatchEvent: not an event");
+		return dispatch(this === undefined || this === null ? G : this, e);
 	}
-	removeEventListener(type, fn, o) {
-		if (nodeOrWindow(this)) return removeListener.call(this, type, fn, o);
-		const l = ownListeners(this).get(type); if (l) { const i = l.findIndex((x) => x.fn === fn); if (i >= 0) l.splice(i, 1); }
+	if (typeof e === "object") { try { def(e, "target", this); def(e, "currentTarget", this); } catch (x) { } }
+	const h = this["on" + e.type];
+	if (typeof h === "function") { try { h.call(this, e); } catch (err) { reportError(err); } }
+	for (const x of (m.get(e.type) || []).slice()) {
+		if (x.once) this.removeEventListener(e.type, x.fn);
+		try { typeof x.fn === "function" ? x.fn.call(this, e) : x.fn.handleEvent(e); } catch (err) { reportError(err); }
 	}
-	dispatchEvent(e) {
-		if (nodeOrWindow(this)) return EventTargetP.dispatchEvent.call(this === undefined || this === null ? G : this, e);
-		ownListeners(this);
-		if (typeof e === "object") { try { def(e, "target", this); def(e, "currentTarget", this); } catch (x) { } }
-		const h = this["on" + e.type];
-		if (typeof h === "function") { try { h.call(this, e); } catch (err) { reportError(err); } }
-		for (const x of (this._l.get(e.type) || []).slice()) {
-			if (x.once) this.removeEventListener(e.type, x.fn);
-			try { typeof x.fn === "function" ? x.fn.call(this, e) : x.fn.handleEvent(e); } catch (err) { reportError(err); }
-		}
-		return !e.defaultPrevented;
-	}
-}
+	return !e.defaultPrevented;
+});
 function simpleEvent(type, props) { const e = { type, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { }, stopImmediatePropagation() { } }; return Object.assign(e, props || {}); }
 
 class AbortSignal extends Target {
@@ -353,8 +352,6 @@ class DOMException extends Error {
 def(G, "DOMException", DOMException);
 def(G, "AbortController", AbortController);
 def(G, "AbortSignal", AbortSignal);
-/* (new EventTarget() and its subclasses are ours; nodes are still EventTargets to instanceof.) */
-Object.defineProperty(Target, Symbol.hasInstance, { value: (o) => o !== null && typeof o === "object" && (Target.prototype.isPrototypeOf(o) || EventTargetP.isPrototypeOf(o) || o === G) });
 def(G, "EventTarget", Target);
 
 /* ---- Element.animate (the Web Animations API): html/anim.c runs it as it runs CSS animations, from
@@ -1422,7 +1419,17 @@ getter(HTMLElementP, "content", function () {
 	const m = protoOf("HTMLMetaElement");
 	return m && m.isPrototypeOf(this) ? this.getAttribute("content") || "" : undefined;
 });
-if (!G.HTMLTemplateElement) def(G, "HTMLTemplateElement", function HTMLTemplateElement() { throw new TypeError("Illegal constructor"); });
+/* The interfaces of the two elements the bindings have no class for, a template and a slot: their prototypes are made
+ * here, over HTMLElement's, and the bindings give them to those elements (elementProto), so that what a page adds to
+ * HTMLSlotElement.prototype (the web components polyfill's __shady_assignedNodes) a slot has. */
+for (const n of ["HTMLTemplateElement", "HTMLSlotElement"]) {
+	const C = { [n]: function () { throw new TypeError("Illegal constructor"); } }[n];
+	C.prototype = Object.create(HTMLElementP);
+	def(C.prototype, "constructor", C);
+	def(C.prototype, "toString", function () { return `[object ${n}]`; });
+	def(G, n, C);
+	N.elementProto(n.toUpperCase(), C.prototype);
+}
 /* DOMTokenList.toggle (the bindings' neither returns nor adds). */
 const TokenP = protoOf("DOMTokenList");
 if (TokenP) {
@@ -2055,7 +2062,6 @@ def(HTMLElementP, "assignedNodes", function (o) { return this.localName === "slo
 def(HTMLElementP, "assignedElements", function (o) { return this.localName === "slot" ? flatAssigned(this, !!(o && o.flatten)).filter((n) => n.nodeType === ELEMENT) : []; });
 for (const P of [ElementP, protoOf("Text")].filter(Boolean)) getter(P, "assignedSlot", function () { const s = slotFor(this); return s && shadowMode.get(s.getRootNode()) === "open" ? s : null; });
 getter(ElementP, "slot", function () { return this.getAttribute("slot") || ""; }, function (v) { this.setAttribute("slot", String(v)); });
-if (!G.HTMLSlotElement) def(G, "HTMLSlotElement", function HTMLSlotElement() { throw new TypeError("Illegal constructor"); });
 
 /* Constructors the bindings lack: new DocumentFragment(), new Text(), new Comment() (and classes that
  * extend them: super() gives the node, with the subclass's prototype). */
@@ -2424,9 +2430,6 @@ class CustomElementRegistry {
 		if (root.nodeType === ELEMENT && shadowOf.has(root)) walk(shadowOf.get(root), each);
 	}
 }
-/* (Templates and slots are HTMLElements to the bindings: they are known by name.) */
-for (const [n, local] of [["HTMLTemplateElement", "template"], ["HTMLSlotElement", "slot"]])
-	Object.defineProperty(G[n], Symbol.hasInstance, { value: (o) => !!o && typeof o === "object" && o.nodeType === ELEMENT && o.localName === local, configurable: true });
 def(G, "CustomElementRegistry", CustomElementRegistry);
 def(G, "customElements", new CustomElementRegistry());
 
@@ -5009,6 +5012,7 @@ if (N.trace) {
 	 * reach.) */
 	{
 		let last = "";
+		const states = new WeakMap();
 		G.setInterval(() => {
 			let best = null, area = 0;
 			for (const e of document.querySelectorAll("video, .html5-video-player")) {
@@ -5017,6 +5021,15 @@ if (N.trace) {
 			}
 			const now = best ? [best.left, best.top, best.width, best.height].map(Math.round).join(" ") : "";
 			if (now && now !== last) { last = now; line("media-box", now, where()); }
+			/* (And how each video or audio element stands, when that changes: "trace: media-state <n> time=<s>
+			 * duration=<s> paused|playing ended? ready=<n> muted? <width>x<height> error=<n>", the time in whole seconds.) */
+			let n = 0;
+			for (const e of document.querySelectorAll("video, audio")) {
+				const now = [`time=${Math.floor(e.currentTime)}`, `duration=${Math.floor(e.duration) || 0}`, e.paused ? "paused" : "playing", e.ended ? "ended" : "", `ready=${e.readyState}`,
+					e.muted || e.volume === 0 ? "muted" : "", `${e.videoWidth || 0}x${e.videoHeight || 0}`, e.error ? `error=${e.error.code}` : ""].filter(Boolean).join(" ");
+				if (states.get(e) !== now) { states.set(e, now); line("media-state", n, now); }
+				n++;
+			}
 		}, 1000);
 	}
 	const fetch0 = N.fetch;
@@ -5105,7 +5118,7 @@ if (N.trace) {
 	line("document", where());
 	/* (Listeners added, once for each kind of target and type; navigations; observers; frames asked for.) */
 	const kind = (t) => t === G ? "window" : t === document ? "document" : t && t.nodeName ? t.nodeName.toLowerCase() : t && t.constructor ? t.constructor.name : typeof t;
-	for (const [o, k] of [[EventTargetP, "addEventListener"], [G, "addEventListener"], [Target.prototype, "addEventListener"]]) {
+	for (const [o, k] of [[EventTargetP, "addEventListener"]]) {
 		const f = o[k];
 		def(o, k, function addEventListener(type) { once("listener", kind(this), type); return f.apply(this, arguments); });
 	}

@@ -61,6 +61,29 @@ T("ce.define-upgrades", function () {
 T("ce.upgrade-order", function () { return order.join() === "ctor:l1,attr:l1:data-x:null:1,connected:l1,ctor:l2,connected:l2" || order.join(); });
 T("ce.defined-selector", function () { return document.querySelectorAll("late-el:defined").length === 2 && document.getElementById("l1").matches(":defined"); });
 T("ce.get", function () { return customElements.get("late-el") === LateEl && customElements.get("no-such") === undefined && customElements.getName(LateEl) === "late-el"; });
+// (The callback comes after the change: the element has the attribute's new value in it. An element that reflects a
+// property to its attribute sets the attribute again from the callback, and is then told the value it has, so that it
+// stops, as Polymer's elements do; told the value from before, it went round for ever.)
+T("ce.attribute-changed-after", function () {
+  var seen = [];
+  class Refl extends HTMLElement {
+    static get observedAttributes() { return ["mode", "style"]; }
+    attributeChangedCallback(n, o, v) {
+      seen.push(n + ":" + o + ">" + v + "/" + this.getAttribute(n) + "/" + this.hasAttribute(n));
+      if (seen.length > 20) return;
+      if (o !== v) { if (v === null) this.removeAttribute(n); else if (n === "style") this.style = v; else this.setAttribute(n, v); }
+    }
+  }
+  customElements.define("x-refl", Refl);
+  var e = document.createElement("x-refl");
+  e.setAttribute("mode", "a"); var made = seen.join(" "); seen = [];
+  e.setAttribute("mode", "b"); var changed = seen.join(" "); seen = [];
+  e.removeAttribute("mode"); var removed = seen.join(" "); seen = [];
+  e.setAttribute("style", "color: red"); var styled = seen.length, last = seen[seen.length - 1]; seen = [];
+  var want = ["mode:null>a/a/true mode:a>a/a/true", "mode:a>b/b/true mode:b>b/b/true", "mode:b>null/null/false"];
+  return (made === want[0] && changed === want[1] && removed === want[2] && styled >= 2 && styled <= 3 && /^style:(.*)>\1\//.test(last) && e.attributes.length === 1) ||
+    [made, changed, removed, styled, last, e.attributes.length].join(" | ");
+});
 T("ce.attributes-observed", function () {
   var a = document.getElementById("l1");
   a.calls = [];
@@ -156,6 +179,20 @@ T("shadow.slots", function () {
   var r = document.getElementById("card").shadowRoot, s = r.querySelector("slot[name=title]"), d = r.querySelectorAll("slot")[1];
   var t = document.getElementById("title");
   return s.assignedNodes().length === 1 && s.assignedNodes()[0] === t && t.assignedSlot === s && d.assignedElements()[0] === document.getElementById("stray") && d.assignedNodes({ flatten: true }).length === 1;
+});
+// (A slot is an HTMLSlotElement and a template an HTMLTemplateElement by their prototypes, however they were made: what a
+// page adds to those prototypes they have, and no other element has.)
+T("shadow.slot-prototype", function () {
+  var s = document.getElementById("card").shadowRoot.querySelector("slot"), made = document.createElement("slot"), t = document.createElement("template");
+  var d = document.createElement("div"); d.innerHTML = "<slot></slot><template></template>";
+  HTMLSlotElement.prototype.__probe = function () { return "slot"; }; HTMLTemplateElement.prototype.__probe = function () { return "template"; };
+  var got = [Object.getPrototypeOf(s) === HTMLSlotElement.prototype, Object.getPrototypeOf(made) === HTMLSlotElement.prototype, Object.getPrototypeOf(d.firstChild) === HTMLSlotElement.prototype,
+    Object.getPrototypeOf(t) === HTMLTemplateElement.prototype, Object.getPrototypeOf(d.lastChild) === HTMLTemplateElement.prototype,
+    Object.getPrototypeOf(HTMLSlotElement.prototype) === HTMLElement.prototype, Object.getPrototypeOf(HTMLTemplateElement.prototype) === HTMLElement.prototype,
+    s.__probe() === "slot", d.lastChild.__probe() === "template", d.__probe === undefined, s instanceof HTMLSlotElement, s instanceof HTMLElement, !(d instanceof HTMLSlotElement), !(s instanceof HTMLTemplateElement),
+    made.cloneNode(false) instanceof HTMLSlotElement, String(s) === "[object HTMLSlotElement]", String(t) === "[object HTMLTemplateElement]", t.content.nodeType === 11];
+  delete HTMLSlotElement.prototype.__probe; delete HTMLTemplateElement.prototype.__probe;
+  return got.every(function (v) { return v === true; }) || got.join(" ");
 });
 T("shadow.events", function () {
   var h = document.getElementById("card"), inner = h.shadowRoot.getElementById("inner"), heard = [];

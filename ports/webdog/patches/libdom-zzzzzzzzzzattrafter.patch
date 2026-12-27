@@ -1,0 +1,98 @@
+--- a/src/core/element.c
++++ b/src/core/element.c
+@@ -1687,16 +1687,17 @@
+ 		 * make sure the event model work as excepted. */
+ 		if (err != DOM_NO_ERR && err != DOM_NOT_SUPPORTED_ERR)
+ 			return err;
+-		err = _dom_dispatch_attr_modified_event(doc, e, old, value,
+-				match->attr, name, DOM_MUTATION_MODIFICATION,
+-				&success);
+-		dom_string_unref(old);
+-		if (err != DOM_NO_ERR)
+-			return err;
+-
++		/* (OSSys: the value is set first, and the event comes after it,
++		 * as DOM says: a listener, or a custom element's
++		 * attributeChangedCallback, finds the attribute changed, and one
++		 * that sets it again is told the value it has, not the one
++		 * before. Told before the change, an element that reflects a
++		 * property set the attribute over and over.) */
+ 		err = dom_attr_set_value(match->attr, value);
+-		if (err != DOM_NO_ERR)
++		if (err != DOM_NO_ERR) {
++			dom_string_unref(old);
+ 			return err;
++		}
+ 
+ 		/* The class cache follows the class attribute's new value
+ 		 * (it was made only when the attribute was created). */
+@@ -1704,10 +1705,19 @@
+ 				dom_string_isequal(name, doc->class_string)) {
+ 			err = _dom_element_create_classes(element,
+ 					dom_string_data(value));
+-			if (err != DOM_NO_ERR)
++			if (err != DOM_NO_ERR) {
++				dom_string_unref(old);
+ 				return err;
++			}
+ 		}
+ 
++		err = _dom_dispatch_attr_modified_event(doc, e, old, value,
++				match->attr, name, DOM_MUTATION_MODIFICATION,
++				&success);
++		dom_string_unref(old);
++		if (err != DOM_NO_ERR)
++			return err;
++
+ 		success = true;
+ 		err = _dom_dispatch_subtree_modified_event(doc,
+ 				(dom_event_target *) e, &success);
+@@ -1736,24 +1746,10 @@
+ 			return err;
+ 		}
+ 
+-		/* Dispatch a DOMAttrModified event */
++		/* (OSSys: the attribute is put in the element's list first, and
++		 * the events come after, as above: the element has the
++		 * attribute when they are heard.) */
+ 		doc = dom_node_get_owner(element);
+-		err = _dom_dispatch_attr_modified_event(doc, e, NULL, value,
+-				(dom_event_target *) attr, name, 
+-				DOM_MUTATION_ADDITION, &success);
+-		if (err != DOM_NO_ERR) {
+-			dom_node_set_parent(attr, NULL);
+-			dom_node_unref(attr);
+-			return err;
+-		}
+-
+-		err = dom_node_dispatch_node_change_event(doc,
+-				attr, element, DOM_MUTATION_ADDITION, &success);
+-		if (err != DOM_NO_ERR) {
+-			dom_node_set_parent(attr, NULL);
+-			dom_node_unref(attr);
+-			return err;
+-		}
+ 
+ 		/* Create attribute list node */
+ 		list_node = _dom_element_attr_list_node_create(attr, element,
+@@ -1774,8 +1770,20 @@
+ 			_dom_element_attr_list_insert(element->attributes,
+ 					list_node);
+ 
++		/* Dispatch a DOMAttrModified event (the attribute is kept by
++		 * this reference while it is heard) */
++		err = _dom_dispatch_attr_modified_event(doc, e, NULL, value,
++				(dom_event_target *) attr, name, 
++				DOM_MUTATION_ADDITION, &success);
++		if (err == DOM_NO_ERR)
++			err = dom_node_dispatch_node_change_event(doc,
++					attr, element, DOM_MUTATION_ADDITION,
++					&success);
++
+ 		dom_node_unref(attr);
+ 		dom_node_remove_pending(attr);
++		if (err != DOM_NO_ERR)
++			return err;
+ 
+ 		success = true;
+ 		err = _dom_dispatch_subtree_modified_event(doc,

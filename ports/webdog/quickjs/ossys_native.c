@@ -4223,6 +4223,22 @@ static duk_ret_t n_form_submit(duk_context *ctx)
 	return 0;
 }
 
+/* elementProto(NAME, proto): the prototype of the elements the bindings give the class NAME (HTMLSLOTELEMENT,
+ * HTMLTEMPLATEELEMENT: dukky_push_node_klass), which have none of the bindings' own. */
+static duk_ret_t n_element_proto(duk_context *ctx)
+{
+	const char *name = duk_get_string(ctx, 0);
+	char key[96];
+	if (name == NULL || !duk_is_object(ctx, 1)) return 0;
+	snprintf(key, sizeof key, "%s%s", _PROTO_NAME(""), name);
+	duk_get_global_string(ctx, PROTO_MAGIC);
+	duk_push_string(ctx, key);
+	duk_dup(ctx, 1);
+	duk_put_prop(ctx, -3);
+	duk_pop(ctx);
+	return 0;
+}
+
 /* mutationInfo(event) -> [attrName, prevValue, attrChange] of a mutation event libdom dispatched (the bindings give
  * MutationEvent none of its attributes), for MutationObserver's records. */
 static duk_ret_t n_mutation_info(duk_context *ctx)
@@ -4299,7 +4315,7 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "image", image_native, DUK_VARARGS },	/* (OSSys images) */
 		{ "media", media_native, DUK_VARARGS },	/* (OSSys media) */
 		{ "worker", n_worker, DUK_VARARGS },	/* (OSSys workers) */
-		{ "formSubmit", n_form_submit, 1 }, { "mutationInfo", n_mutation_info, 1 },	/* (OSSys platform) */
+		{ "formSubmit", n_form_submit, 1 }, { "mutationInfo", n_mutation_info, 1 }, { "elementProto", n_element_proto, 2 },	/* (OSSys platform) */
 		{ "fonts", n_fonts, DUK_VARARGS },	/* (OSSys platform: document.fonts) */
 	};
 	/* (Modules: QuickJS's loader, the runtime's, finds the page by its context.) */

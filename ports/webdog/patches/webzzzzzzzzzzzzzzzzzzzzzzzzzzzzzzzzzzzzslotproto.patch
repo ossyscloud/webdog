@@ -1,0 +1,38 @@
+--- a/content/handlers/javascript/duktape/dukky.c
++++ b/content/handlers/javascript/duktape/dukky.c
+@@ -66,6 +66,7 @@
+ }
+ #endif
+ 
++#include <strings.h>
+ #include <dom/dom.h>
+ 
+ #define EVENT_MAGIC MAGIC(EVENT_MAP)
+@@ -474,6 +475,27 @@
+ 		dukky_html_element_class_from_tag_type(type,
+ 				&html_class, &html_class_len);
+ 
++		/* (OSSys: a template and a slot have interfaces of their
++		 * own, HTMLTemplateElement and HTMLSlotElement, whose
++		 * prototypes ossys.js makes and names in the table of
++		 * prototypes (elementProto): what a page adds to
++		 * HTMLSlotElement.prototype, a slot has.) */
++		if (type == DOM_HTML_ELEMENT_TYPE_TEMPLATE) {
++			html_class = PROTO_NAME(HTMLTEMPLATEELEMENT);
++			html_class_len = strlen(html_class);
++		} else if (type == DOM_HTML_ELEMENT_TYPE__UNKNOWN) {
++			dom_string *name = NULL;
++			if (dom_node_get_node_name(node, &name) == DOM_NO_ERR &&
++					name != NULL) {
++				if (dom_string_byte_length(name) == 4 &&
++						strncasecmp(dom_string_data(name), "slot", 4) == 0) {
++					html_class = PROTO_NAME(HTMLSLOTELEMENT);
++					html_class_len = strlen(html_class);
++				}
++				dom_string_unref(name);
++			}
++		}
++
+ 		duk_push_lstring(ctx, html_class, html_class_len);
+ 		break;
+ 	}

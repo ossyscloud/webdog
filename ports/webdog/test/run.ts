@@ -58,7 +58,7 @@ import { createServer, type Server } from "node:http";
 import { networkInterfaces } from "node:os";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { brotliCompressSync, constants as zlibConstants, deflateSync, crc32 } from "node:zlib";
-import { bootStack, install, NodeRelay, root, runProgram, surfaceOf } from "@ossys/test-kit";
+import { bootStack, FakeAudio, install, NodeRelay, root, runProgram, surfaceOf } from "@ossys/test-kit";
 
 // (With WEBDOG_PROGRAM, the Resources and Fonts beside that program: a build with its own data (ICU's) is tried with it.)
 const app = process.env.WEBDOG_PROGRAM ? new URL("./", `file://${process.env.WEBDOG_PROGRAM}`) : new URL(".cache/ports/out/apps/Internet/!WebDog/", root);
@@ -71,7 +71,7 @@ const opt = (name: string) => { const i = argv.indexOf(name); return i >= 0 ? ar
 const listAfter = (name: string) => {
   const out: string[] = [];
   for (let i = argv.indexOf(name) + 1; i < argv.length; i++) {
-    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace", "--click", "--after"].includes(argv[i]!)) i++; continue; }
+    if (argv[i]!.startsWith("--")) { if (["--save", "--wait", "--settle", "--pages", "--table", "--dir", "--trace", "--click", "--after", "--origin", "--steps"].includes(argv[i]!)) i++; continue; }
     out.push(argv[i]!);
   }
   return out;
@@ -87,12 +87,16 @@ if (opt("--table")) {
 // The stack: the browser's mounts, the image's /etc, and the network as `ossys run` has it. (The relay's address
 // must have a path starting /ossys-: NodeRelay's port takes only those as its own, and gives any other WebSocket
 // to Node, where nothing would answer and every fetch would be refused.)
+// (--audio, for the scoreboard: the page's sound as a stand-in that plays at the clock's rate and counts what it was
+// given, so a site's row says how much sound its media made. Without it there is no sound device, as before.)
+const audio = argv.includes("--audio") ? new FakeAudio() : undefined;
+audio?.run();
 const token = crypto.randomUUID();
 const relay = new NodeRelay({ system: true, token });
 const s = await bootStack({}, {
   net: relay.port(),
   options: [["network.mode", "Relay only"], ["network.relay", "ws://127.0.0.1/ossys-webdog-test"], ["network.token", token]],
-}, { mounts: "/=memfs /dev=devfs /proc=procfs" });
+}, { mounts: "/=memfs /dev=devfs /proc=procfs", ...(audio ? { audio } : {}) });
 const loaded = await s.kernel.load("wimp");
 if (!loaded.ok) throw new Error(`could not load the Wimp: ${loaded.error}`);
 // (The theme's highlight colours as the page reports them under Classic, the desktop every test runs on: black, and
@@ -1166,7 +1170,13 @@ async function addressBar(id: number, out: () => string): Promise<void> {
  * click at that point of the page area, or at the middle of the largest video or player's box, which a program
  * traced tells of in "trace: media-box" lines: so needs --trace), --after S (with or without --click: the page is
  * then left S seconds more, 20 with --click alone, and a picture more is taken, <name>-after.png, in place of the
- * scrolled ones: for a page that plays). A word that begins with / is a page of the suite's. */
+ * scrolled ones: for a page that plays), --origin suite|URL (the site OSSys is served from, for WebDog's player
+ * pages: see below), --audio (a sound device that counts: the row then says how many seconds of sound the page's
+ * media made, and its peak; and after a click how many different pictures the page area showed, for a video that
+ * should move), --steps "wait 5; key k; click 300,340; move 300,300; shot paused" (after the click and --after: what
+ * the user does next, in order: seconds to wait, a key by its letter, digit or code (Space, ArrowRight, End), a click
+ * or the pointer moved to a point of the page area, a drag from one point to another (drag 60,298,330,298), a picture <name>-<word>.png; each is noted in the log where it
+ * was taken, as "step: ..."). A word that begins with / is a page of the suite's. */
 async function sites(urls: string[]): Promise<void> {
   // (The window's page area under the toolbar and beside the scroll bar; the wheel notches that scroll about a screen: 100 pixels each, so 600 and 1200 pixels down.)
   const PAGE = { x: 0, y: 30, w: 944, h: 592 }, SCREEN_NOTCHES = 6;
@@ -1176,6 +1186,9 @@ async function sites(urls: string[]): Promise<void> {
   if (urls.length === 0) urls = readFileSync(new URL("sites.txt", import.meta.url), "utf8").split("\n").map((l) => l.replace(/#.*/, "").trim()).filter(Boolean);
   if (argv.includes("--missing")) await s.run("*set WEBDOG_MISSING 1");
   if (opt("--trace")) await s.run(`*set WEBDOG_TRACE ${opt("--trace")}`);
+  // (--origin: the Wimp's system.origin, the page OSSys runs in, which a player page names as its framer and without
+  // which WebDog makes none. Node has no page: "suite" stands this suite's server in for the site, as it serves the pages.)
+  if (opt("--origin")) (globalThis as { location?: { origin: string } }).location = { origin: opt("--origin") === "suite" ? new URL(base).origin : opt("--origin")! };
   const wait = Number(opt("--wait") ?? 30) * 1000;
   const resultsFile = new URL("results.json", dir);
   const results: Record<string, Record<string, unknown>> = existsSync(resultsFile) ? JSON.parse(readFileSync(resultsFile, "utf8")) : {};
@@ -1186,6 +1199,20 @@ async function sites(urls: string[]): Promise<void> {
     const name = (given.startsWith("/") ? given.slice(1) : u.hostname.replace(/^www\./, "") + (u.pathname === "/" ? "" : u.pathname)).replace(/\W+/g, "-").replace(/-$/, "");
     const t0 = performance.now();
     let doneMs = -1, settled = false, crashed = false, begun = 0, ended = 0, pictures = 0, full = "", closedAt = 0, clicked = "";
+    // (--audio: the sound played since the last look, counted and let go; the pictures the page area showed after the click.)
+    const sound = { seconds: 0, peak: 0 };
+    const hear = () => {
+      if (!audio) return;
+      for (const st of [...audio.streams.values(), ...audio.gone]) {
+        for (const v of st.played) if (Math.abs(v) > sound.peak) sound.peak = Math.abs(v);
+        sound.seconds += st.played.length / st.ring.channels / st.ring.rate;
+        st.played.length = 0;
+      }
+    };
+    hear(); sound.seconds = 0; sound.peak = 0;
+    const seen = new Set<number>();
+    let looks = 0;
+    const marks: [number, string][] = [];
     // (-v: its log, from which the fetches are counted; WEBDOG_ARGS: more of its options. WEBDOG_QUIET=1 leaves the log
     // out, which costs time of its own, for timings: the page is then given the whole of --wait.)
     const r = await webdog(`${process.env.WEBDOG_QUIET ? "" : "-v "}${process.env.WEBDOG_ARGS ?? ""} ${url}`.trim(), async (since, out) => {
@@ -1255,7 +1282,37 @@ async function sites(urls: string[]): Promise<void> {
             await act("pointer-down", { ...p, button: 1, buttons: 1, clicks: 1 });
             await act("pointer-up", { ...p, button: 1 });
           } else if (click) clicked = "nowhere";
-          for (const until = performance.now() + Number(opt("--after") ?? 20) * 1000; performance.now() < until && !crashed; await sleep(500)) if (scan()) crashed = true;
+          const watch = async (seconds: number) => {
+            for (const until = performance.now() + seconds * 1000; performance.now() < until && !crashed; await sleep(500)) {
+              if (scan()) crashed = true;
+              hear();
+              // (what the page area shows now, as a number: how many different pictures there were says whether a video's moved)
+              const sf = surface(id);
+              if (sf) { looks++; seen.add(crc32(sf.pixels.subarray((PAGE.y * sf.width) * 4, ((PAGE.y + PAGE.h) * sf.width) * 4))); }
+            }
+          };
+          await watch(Number(opt("--after") ?? 20));
+          // (--steps: what the user does next, in order; each is noted in the log as "step: ...", with the sound so far.)
+          for (const step of (opt("--steps") ?? "").split(";").map((t) => t.trim()).filter(Boolean)) {
+            if (crashed) break;
+            const [what, arg = ""] = step.split(/\s+/);
+            s.host.user({ type: "input", id, kind: "focus-in", x: 0, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "" } as never);
+            const xy = () => ({ x: PAGE.x + Number(arg.split(",")[0]), y: PAGE.y + Number(arg.split(",")[1]) });
+            hear();
+            marks.push([out().length, `step: ${step} (${sound.seconds.toFixed(1)} s of sound so far)`]);
+            if (what === "wait") await watch(Number(arg));
+            else if (what === "move") await act("pointer-move", xy());
+            else if (what === "click") { const p = xy(); await act("pointer-move", p); await act("pointer-down", { ...p, button: 1, buttons: 1, clicks: 1 }); await act("pointer-up", { ...p, button: 1 }); }
+            else if (what === "drag") {
+              const [x1, y1, x2, y2] = arg.split(",").map(Number) as [number, number, number, number];
+              const at = (f: number) => ({ x: PAGE.x + Math.round(x1 + (x2 - x1) * f), y: PAGE.y + Math.round(y1 + (y2 - y1) * f) });
+              await act("pointer-move", at(0)); await act("pointer-down", { ...at(0), button: 1, buttons: 1, clicks: 1 });
+              for (let i = 1; i <= 8; i++) await act("pointer-move", { ...at(i / 8), buttons: 1 }, 40);
+              await act("pointer-up", { ...at(1), button: 1 });
+            }
+            else if (what === "key") { const k = arg.length === 1 ? { code: /\d/.test(arg) ? `Digit${arg}` : `Key${arg.toUpperCase()}`, key: arg } : { code: arg, key: arg === "Space" ? " " : arg }; await act("key-down", k, 20); await act("key-up", k, 20); }
+            else if (what === "shot") await shoot(arg);
+          }
           if (!crashed) await shoot("after");
         } else {
         await act("pointer-move", { x: PAGE.w >> 1, y: PAGE.y + (PAGE.h >> 1) });
@@ -1274,16 +1331,20 @@ async function sites(urls: string[]): Promise<void> {
     // (How long it took to quit once its window was asked to close.)
     const quitMs = closedAt ? Math.round(performance.now() - closedAt) : -1;
     const out = full.length > r.output.length ? full : r.output;
-    writeFileSync(new URL(`${name}${tag}.log`, dir), out);
+    // (Each step's note goes where the log stood when it was taken, at the next line's start.)
+    let noted = "", from = 0;
+    for (const [at, text] of marks) { const nl = out.indexOf("\n", at), to = nl < 0 ? out.length : nl + 1; noted += `${out.slice(from, to)}${text}\n`; from = to; }
+    writeFileSync(new URL(`${name}${tag}.log`, dir), noted + out.slice(from));
     const groups = new Map<string, number>();
     for (const m of out.matchAll(/^console script error error: ([^\r\n]*)/gm)) groups.set(m[1]!.replace(/^Uncaught /, "").slice(0, 200), (groups.get(m[1]!.replace(/^Uncaught /, "").slice(0, 200)) ?? 0) + 1);
     const missing = [...new Set([...out.matchAll(/^missing: ([^\r\n]+)/gm)].map((m) => m[1]!))];
     const exit = /Return code (\d+)/.exec(out)?.[1];
     const status = crashed || (exit && exit !== "0" && r.problems.some((p) => /crash|fail/.test(p))) ? "crash" : doneMs < 0 ? "nowindow" : settled ? "done" : "fetching";
     results[name] = { url, name, status, exit: exit === undefined ? null : Number(exit), doneMs, started: begun, finished: ended, pictures,
-      errors: [...groups].map(([message, count]) => ({ message, count })).sort((a, b) => b.count - a.count), missing, ms: Math.round(performance.now() - t0), quitMs, tag, ...(clicked ? { clicked } : {}) };
+      errors: [...groups].map(([message, count]) => ({ message, count })).sort((a, b) => b.count - a.count), missing, ms: Math.round(performance.now() - t0), quitMs, tag, ...(clicked ? { clicked } : {}),
+      ...(looks ? { looks, different: seen.size } : {}), ...(audio ? { sound: { seconds: Math.round(sound.seconds * 10) / 10, peak: Math.round(sound.peak * 1000) / 1000 } } : {}) };
     writeFileSync(resultsFile, JSON.stringify(results, null, 1));
-    console.log(`${name}: ${status}${status === "crash" ? ` (exit ${exit})` : ""}, settled in ${doneMs} ms (${begun} fetches begun, ${ended} finished); ${[...groups.values()].reduce((a, b) => a + b, 0)} script errors in ${groups.size} kinds; quit ${quitMs} ms after the close${missing.length ? `; ${missing.length} missing names` : ""}${clicked ? `; clicked at ${clicked}` : ""}`);
+    console.log(`${name}: ${status}${status === "crash" ? ` (exit ${exit})` : ""}, settled in ${doneMs} ms (${begun} fetches begun, ${ended} finished); ${[...groups.values()].reduce((a, b) => a + b, 0)} script errors in ${groups.size} kinds; quit ${quitMs} ms after the close${missing.length ? `; ${missing.length} missing names` : ""}${clicked ? `; clicked at ${clicked}` : ""}${looks ? `; ${seen.size} different pictures in ${looks} looks` : ""}${audio ? `; ${sound.seconds.toFixed(1)} s of sound, peak ${sound.peak.toFixed(3)}` : ""}`);
   }
   if (!argv.includes("--no-report")) {
     const { spawnSync } = await import("node:child_process");

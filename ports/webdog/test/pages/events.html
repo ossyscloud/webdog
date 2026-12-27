@@ -85,6 +85,38 @@ T("events.EventTarget-prototype", function () {
   P.removeEventListener.call(window, "etp", f); window.dispatchEvent(new Event("etp"));
   return n === 2 || n;
 });
+// (There is one EventTarget.prototype: the window, nodes and the platform's other targets inherit their three methods
+// from it, so what a page puts there every target has, and a method replaced there is the one they all call.)
+T("events.EventTarget-one-prototype", function () {
+  var P = EventTarget.prototype, x = new XMLHttpRequest(), own = Object.prototype.hasOwnProperty;
+  var got = [P.isPrototypeOf(window), Object.getPrototypeOf(Node.prototype) === P, P.isPrototypeOf(x), P.isPrototypeOf(new AbortController().signal),
+    window.addEventListener === P.addEventListener, document.body.dispatchEvent === P.dispatchEvent, x.removeEventListener === P.removeEventListener,
+    !own.call(window, "addEventListener"), P.constructor === EventTarget, window instanceof EventTarget, x instanceof EventTarget, !({} instanceof EventTarget)];
+  return got.every(function (v) { return v === true; }) || got.join(" ");
+});
+T("events.EventTarget-prototype-added", function () {
+  var P = EventTarget.prototype, seen = [], add = P.addEventListener, n = 0, f = function () { n++; };
+  P.__kept_add = add;
+  P.addEventListener = function (type) { seen.push(this === window ? "window" : this.nodeName || this.constructor.name); return add.apply(this, arguments); };
+  var x = new XMLHttpRequest(), t = new EventTarget();
+  try {
+    window.addEventListener("etq", f); document.body.addEventListener("etq", f); x.addEventListener("etq", f); t.addEventListener("etq", f);
+    addEventListener("etq2", f);
+  } finally { P.addEventListener = add; }
+  var had = typeof window.__kept_add === "function" && typeof document.body.__kept_add === "function" && typeof x.__kept_add === "function";
+  delete P.__kept_add;
+  window.dispatchEvent(new Event("etq")); document.body.dispatchEvent(new Event("etq")); t.dispatchEvent(new Event("etq")); dispatchEvent(new Event("etq2"));
+  window.removeEventListener("etq", f); window.removeEventListener("etq2", f); document.body.removeEventListener("etq", f);
+  return (had && seen.join(",") === "window,BODY,XMLHttpRequest,EventTarget,window" && n === 4) || had + " " + seen.join(",") + " " + n;
+});
+T("events.EventTarget-subclass", function () {
+  class Bus extends EventTarget { constructor() { super(); this.kind = "bus"; } }
+  var b = new Bus(), n = 0, threw = false;
+  b.addEventListener("go", function (e) { if (e.target === b) n++; }, { once: true });
+  b.dispatchEvent(new Event("go")); b.dispatchEvent(new Event("go"));
+  try { EventTarget(); } catch (e) { threw = e instanceof TypeError; }
+  return (n === 1 && b instanceof EventTarget && b.kind === "bus" && threw) || n + " " + threw;
+});
 // (images: load once for an image in the page, told to the attribute and to a listener made after the parse)
 var picListener = 0;
 document.getElementById("pic").addEventListener("load", function () { picListener++; });

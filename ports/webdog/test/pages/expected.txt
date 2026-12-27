@@ -39,6 +39,7 @@ dom.getElementsByTagName
 dom.getElementsByClassName
 dom.querySelector
 dom.querySelectorAll
+dom.list-own-item
 dom.querySelector-attr
 dom.element-querySelector
 dom.select-sifted
@@ -83,6 +84,9 @@ events.keydown
 events.CustomEvent
 events.window-listener
 events.EventTarget-prototype
+events.EventTarget-one-prototype
+events.EventTarget-prototype-added
+events.EventTarget-subclass
 events.kept-target
 events.window-onload-once
 events.img-load-once
@@ -259,6 +263,7 @@ ce.upgrade-order
 ce.defined-selector
 ce.get
 ce.attributes-observed
+ce.attribute-changed-after
 ce.disconnected
 ce.move
 ce.createElement
@@ -273,6 +278,7 @@ ce.customized-builtin
 shadow.open
 shadow.not-in-document
 shadow.slots
+shadow.slot-prototype
 shadow.events
 shadow.closed
 shadow.root-node
