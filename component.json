@@ -19,6 +19,7 @@
     "ports/webdog/test/run.ts",
     "ports/elinks/test/run.ts",
     "tests/checkpoint.test.ts",
+    "tests/media-bench.spec.ts",
     "tests/webdog.spec.ts"
   ],
   "tested-with": "a1dccebd95f986f0542644cdb3c3f7338f278a3b"
