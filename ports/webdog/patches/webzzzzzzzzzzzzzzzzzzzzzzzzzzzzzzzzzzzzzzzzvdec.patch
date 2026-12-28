@@ -1,15 +1,16 @@
 --- a/desktop/options.h
 +++ b/desktop/options.h
-@@ -132,6 +132,13 @@
+@@ -132,6 +132,14 @@
   * or "never" (none) */
  NSOPTION_STRING(autoplay, "muted")
  
 +/** (OSSys) Experimental: video is decoded by the browser OSSys runs in (its
 + * own decoder, WebCodecs) where that browser will take the stream, in place
 + * of the decoder built into WebDog, which still takes over if the browser's
-+ * fails. Off unless set. Read when WebDog starts: the front end's main starts
-+ * the program again with OSSYS_WEBCODECS=1 in its environment. */
-+NSOPTION_BOOL(experimental_browser_video_decoder, false)
++ * fails. 1 or 0, on or off; not set (-1), Configure's tick decides. Read when
++ * WebDog starts: the front end's main starts the program again with
++ * OSSYS_WEBCODECS=1 in its environment. */
++NSOPTION_INTEGER(experimental_browser_video_decoder, -1)
 +
  /** Whether to allow Author level CSS. */
  NSOPTION_BOOL(author_level_css, true)
@@ -28,7 +29,7 @@
          ret = netsurf_register(&framebuffer_table);
          if (ret != NSERROR_OK) {
  		die("NetSurf operation table failed registration");
-@@ -2616,6 +2621,19 @@
+@@ -2616,6 +2621,23 @@
  	free(options);
  	nsoption_commandline(&argc, argv, nsoptions);
  
@@ -37,8 +38,12 @@
 +	 * environment, which says the same; started with that variable set to anything, WebDog is left as it
 +	 * was started). So the program starts itself again with the variable set, here, when it has opened
 +	 * nothing but its log, with the command line it was given. If it cannot, it carries on as it is, with
-+	 * the decoder built into it. */
-+	if (nsoption_bool(experimental_browser_video_decoder) && getenv("OSSYS_WEBCODECS") == NULL &&
++	 * the decoder built into it. Started with "auto", which is Configure's tick (ADR 0159), it has the decoder
++	 * already, and the choice set to 0 turns it off. */
++	if (nsoption_int(experimental_browser_video_decoder) == 0 && getenv("OSSYS_WEBCODECS") != NULL &&
++	    strcmp(getenv("OSSYS_WEBCODECS"), "auto") == 0)
++		setenv("OSSYS_WEBCODECS", "0", 1);
++	if (nsoption_int(experimental_browser_video_decoder) > 0 && getenv("OSSYS_WEBCODECS") == NULL &&
 +	    came != NULL && argc > 0 && setenv("OSSYS_WEBCODECS", "1", 1) == 0) {
 +		execvp(came[0], came);
 +		unsetenv("OSSYS_WEBCODECS");

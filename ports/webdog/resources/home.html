@@ -34,11 +34,10 @@ expect of the DOM: events, selectors, <code>fetch</code> and <code>XMLHttpReques
 WebDog ends, the history API; what scripts change is shown. To turn it off, start WebDog with
 <code>--enable_javascript=0</code>, or put the line <code>enable_javascript:0</code> in
 <code>~/.webdog/Choices</code>.</td></tr>
-<tr><td><b>Video</b></td><td>Decoded by WebDog itself. Experimental: the line
-<code>experimental_browser_video_decoder:1</code> in <code>~/.webdog/Choices</code> (or starting WebDog with
-<code>--experimental_browser_video_decoder=1</code>) has video decoded by the decoder of the browser OSSys
-runs in instead, where that browser can decode the video; WebDog's own takes over where it cannot.
-It is off unless you turn it on, and is read when WebDog starts.</td></tr>
+<tr><td><b>Video</b></td><td>Decoded by WebDog itself. Experimental: with Decode video with the browser's decoder ticked in Configure
+(System), video is decoded by the browser OSSys runs in instead, where that browser can decode it; WebDog's own
+decoder takes over where it cannot. The line <code>experimental_browser_video_decoder:1</code> (or <code>0</code>) in
+<code>~/.webdog/Choices</code> turns it on (or off) for WebDog whatever the tick says. Both are read when WebDog starts.</td></tr>
 <tr><td><b>Downloads</b></td><td>Saved in <code>/home</code> (the status line says where). Files there are lost
 when the page is reloaded.</td></tr>
 </table>

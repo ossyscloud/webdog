@@ -29,9 +29,11 @@ stage for them.
 WebDog's recipe (`ports/webdog`) also compiles in two files of the base's, `toolchains/ports/common/vdec_lavc.c`
 and `.h` (BSD-3-Clause): the browser's own video decoder (WebCodecs) in place
 of libavcodec's, which then stands by and takes over if the browser's fails.
-It is off unless asked for: by WebDog's choice `experimental_browser_video_decoder:1` in `~/.webdog/Choices`
+It is off unless asked for: by Configure's tick (`OSSYS_WEBCODECS=auto` in the environment of programs started
+after it), or by WebDog's choice `experimental_browser_video_decoder:1` in `~/.webdog/Choices`
 (or `--experimental_browser_video_decoder=1` on its command line), which WebDog reads as it starts, starting
 itself again with `OSSYS_WEBCODECS=1` in its environment, or by that variable in the environment it is started with.
+The choice set to `0` keeps it off whatever the tick says. Pictures are copied into WebDog, which draws them in the page.
 FFmpeg itself is not changed.
 
 ## Tests

@@ -412,7 +412,7 @@ hbs="$(ns_unpack https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/h
   -c "$hbs/src/harfbuzz.cc" -o "$work/harfbuzz.o" || exit 1
 "$CC" -O2 -pthread -ossys-sjlj -Wall -Werror -I"$deps/include/freetype2" -I"$hbs/src" -c "$here/text/wd_text.c" -o "$work/wd_text.o" || exit 1
 # The browser's own video decoder in place of libavcodec's, where WebDog is started with OSSYS_WEBCODECS=1 (ADR 0158),
-# or its choice experimental_browser_video_decoder is set (off as shipped; patches/web...zvdec.patch, the last of the
+# or its choice experimental_browser_video_decoder is 1 (not set as shipped: Configure's tick then decides, as OSSYS_WEBCODECS=auto; patches/web...zvdec.patch, the last of the
 # web patches: the option, and in the front end's main, once the Choices and the command line are read, the program
 # started again with the variable set, since a process has the decoder only from its start):
 # the base's toolchains/ports/common/vdec_lavc.c (BSD-3-Clause; libavcodec's public interface in, ossys/vdec.h out),
