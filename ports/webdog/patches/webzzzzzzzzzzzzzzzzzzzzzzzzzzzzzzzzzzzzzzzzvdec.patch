@@ -1,0 +1,50 @@
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -132,6 +132,13 @@
+  * or "never" (none) */
+ NSOPTION_STRING(autoplay, "muted")
+ 
++/** (OSSys) Experimental: video is decoded by the browser OSSys runs in (its
++ * own decoder, WebCodecs) where that browser will take the stream, in place
++ * of the decoder built into WebDog, which still takes over if the browser's
++ * fails. Off unless set. Read when WebDog starts: the front end's main starts
++ * the program again with OSSYS_WEBCODECS=1 in its environment. */
++NSOPTION_BOOL(experimental_browser_video_decoder, false)
++
+ /** Whether to allow Author level CSS. */
+ NSOPTION_BOOL(author_level_css, true)
+ 
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -2594,6 +2594,11 @@
+ 	if (getenv("WEBDOG_LOG") != NULL && getenv("WEBDOG_LOG")[0] != '\0')
+ 		(void)!freopen(getenv("WEBDOG_LOG"), "w", stderr);
+ 
++	/* OSSys: the command line as it came, for starting again (below): options are taken out of argv as they are read. */
++	char **came = calloc((size_t)argc + 1, sizeof *came);
++	if (came != NULL)
++		memcpy(came, argv, (size_t)argc * sizeof *came);
++
+         ret = netsurf_register(&framebuffer_table);
+         if (ret != NSERROR_OK) {
+ 		die("NetSurf operation table failed registration");
+@@ -2616,6 +2621,19 @@
+ 	free(options);
+ 	nsoption_commandline(&argc, argv, nsoptions);
+ 
++	/* OSSys: the choice experimental_browser_video_decoder (in Choices, or on the command line) asks for the
++	 * browser's own video decoder, which a process has only from its start (OSSYS_WEBCODECS=1 in its
++	 * environment, which says the same; started with that variable set to anything, WebDog is left as it
++	 * was started). So the program starts itself again with the variable set, here, when it has opened
++	 * nothing but its log, with the command line it was given. If it cannot, it carries on as it is, with
++	 * the decoder built into it. */
++	if (nsoption_bool(experimental_browser_video_decoder) && getenv("OSSYS_WEBCODECS") == NULL &&
++	    came != NULL && argc > 0 && setenv("OSSYS_WEBCODECS", "1", 1) == 0) {
++		execvp(came[0], came);
++		unsetenv("OSSYS_WEBCODECS");
++	}
++	free(came);
++
+ 	/* message init */
+ 	messages = filepath_find(respaths, "Messages");
+         ret = messages_add_from_file(messages);

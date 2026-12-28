@@ -188,8 +188,10 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
 // by piece (media/mse-v.mp4: H.264 in four fragments of a second, 64 by 48, its hue turning 90 degrees a second, carried in
 // the page itself), then says it has ended. The picture must change as it plays (at least two of red, green and blue seen),
 // the page's strip turn green when it ends past 3.5 s, and the summary in the log say pictures were shown. Then the same
-// with WebDog started for the browser's own video decoder (OSSYS_WEBCODECS=1; ADR 0158, the base's vdec_lavc.c): the
-// pictures are that decoder's (`browser=` in the summary), and without the variable none is.
+// with the browser's own video decoder turned on by WebDog's own choice, experimental_browser_video_decoder:1 in
+// ~/.webdog/Choices (ADR 0158, the base's vdec_lavc.c; WebDog reads it as it starts and starts itself again with
+// OSSYS_WEBCODECS=1 in its environment, which nothing here sets): the pictures are that decoder's (`browser=` in the
+// summary), and as shipped, the choice off, none is.
 for (const browsers of [false, true]) test(`WebDog plays a clip that a page streams through a MediaSource${browsers ? ", by the browser's own decoder" : ""}`, async ({ page }) => {
   test.setTimeout(240_000);
   await boot(page);
@@ -218,7 +220,9 @@ v.play();
   await sh(page, term, ": > /home/s.b64");
   for (let i = 0; i < b64.length; i += 2000) await sh(page, term, `printf %s '${b64.slice(i, i + 2000)}' >> /home/s.b64`);
   expect(await sh(page, term, "base64 -d /home/s.b64 > /home/s.html && echo ok")).toBe("ok\n");
-  await sh(page, term, `${browsers ? "OSSYS_WEBCODECS=1 " : ""}WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' file:///home/s.html &`);
+  // (The user's Choices are read in place of the shipped ones: those, with the choice turned on.)
+  if (browsers) expect(await sh(page, term, "mkdir -p ~/.webdog && sed 's/^experimental_browser_video_decoder:0$/experimental_browser_video_decoder:1/' '/apps/Internet/!WebDog/Resources/Choices' > ~/.webdog/Choices && grep -c '^experimental_browser_video_decoder:1$' ~/.webdog/Choices")).toBe("1\n");
+  await sh(page, term, "WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' file:///home/s.html &");
   const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
   await expect(win).toBeVisible({ timeout: 60_000 });
   const census = () => win.locator("canvas").evaluate((c) => {
