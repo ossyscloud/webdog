@@ -2132,8 +2132,12 @@ static AVCodecContext *mse_codec(struct dec *d, const struct mcfg *c, bool video
 static AVCodecContext *mse_swap(struct dec *d, bool video, const struct mcfg *c)
 {
 	AVCodecContext **cc = video ? &d->vc : &d->ac;
+	if (video)
+		ossys_vdec_lavc_close(&d->vx);
 	avcodec_free_context(cc);
 	*cc = mse_codec(d, c, video);
+	if (video && *cc != NULL)
+		d->vx = ossys_vdec_lavc_open(*cc);
 	if (*cc == NULL) {
 		if (video)
 			d->vs = -1;
@@ -2234,8 +2238,10 @@ static bool mse_open(struct dec *d)
 			pthread_cond_timedwait(&d->cond, &d->lock, &ts);
 		pthread_mutex_unlock(&d->lock);
 	}
-	if (cfg[0] != NULL && (d->vc = mse_codec(d, cfg[0], true)) != NULL)
+	if (cfg[0] != NULL && (d->vc = mse_codec(d, cfg[0], true)) != NULL) {
 		d->vs = 0;
+		d->vx = ossys_vdec_lavc_open(d->vc);
+	}
 	if (cfg[1] != NULL && (d->ac = mse_codec(d, cfg[1], false)) != NULL) {
 		d->as = 1;
 		d->rate = cfg[1]->rate < 8000 ? 8000 : cfg[1]->rate > 48000 ? 48000 : cfg[1]->rate;
@@ -2443,6 +2449,7 @@ static bool mse_read(struct dec *d)
 	} else if (!end && d->eof && (!d->v_null || d->v_done) && (!d->a_null || d->a_done)) {
 		if (d->v_null && d->vc != NULL) {
 			avcodec_flush_buffers(d->vc);
+			ossys_vdec_lavc_flush(d->vx);
 			d->rd[0].gop = 0;
 		}
 		if (d->a_null && d->ac != NULL)

@@ -187,8 +187,10 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
 // Media Source Extensions (ADR 0149): a page's script gives a video element a MediaSource and appends a clip to it piece
 // by piece (media/mse-v.mp4: H.264 in four fragments of a second, 64 by 48, its hue turning 90 degrees a second, carried in
 // the page itself), then says it has ended. The picture must change as it plays (at least two of red, green and blue seen),
-// the page's strip turn green when it ends past 3.5 s, and the summary in the log say pictures were shown.
-test("WebDog plays a clip that a page streams through a MediaSource", async ({ page }) => {
+// the page's strip turn green when it ends past 3.5 s, and the summary in the log say pictures were shown. Then the same
+// with WebDog started for the browser's own video decoder (OSSYS_WEBCODECS=1; ADR 0158, the base's vdec_lavc.c): the
+// pictures are that decoder's (`browser=` in the summary), and without the variable none is.
+for (const browsers of [false, true]) test(`WebDog plays a clip that a page streams through a MediaSource${browsers ? ", by the browser's own decoder" : ""}`, async ({ page }) => {
   test.setTimeout(240_000);
   await boot(page);
   const term = await openTerminal(page);
@@ -216,7 +218,7 @@ v.play();
   await sh(page, term, ": > /home/s.b64");
   for (let i = 0; i < b64.length; i += 2000) await sh(page, term, `printf %s '${b64.slice(i, i + 2000)}' >> /home/s.b64`);
   expect(await sh(page, term, "base64 -d /home/s.b64 > /home/s.html && echo ok")).toBe("ok\n");
-  await sh(page, term, "WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' file:///home/s.html &");
+  await sh(page, term, `${browsers ? "OSSYS_WEBCODECS=1 " : ""}WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' file:///home/s.html &`);
   const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
   await expect(win).toBeVisible({ timeout: 60_000 });
   const census = () => win.locator("canvas").evaluate((c) => {
@@ -246,6 +248,8 @@ v.play();
   await win.locator(".close").click();
   await expect(win).toHaveCount(0, { timeout: 20_000 });
   await term.click({ position: { x: 80, y: 80 } });
-  const shown = /media-stats: ended video=64x48 .* shown=(\d+) /.exec(await sh(page, term, "grep 'media-stats: ended' /tmp/WebDog.log | tail -1")) ?? [];
+  const shown = /media-stats: ended video=64x48 .* shown=(\d+) .* browser=(\d+)/.exec(await sh(page, term, "grep 'media-stats: ended' /tmp/WebDog.log | tail -1")) ?? [];
   expect(Number(shown[1]), shown[0]).toBeGreaterThan(20);
+  if (browsers) expect(Number(shown[2]), shown[0]).toBeGreaterThan(20);
+  else expect(Number(shown[2]), shown[0]).toBe(0);
 });

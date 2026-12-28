@@ -26,6 +26,12 @@ The applications (`apps`, under `apps/` here, each at its place under /apps)
 are packed into the image by the base's `pnpm image`, with what the recipes
 stage for them.
 
+WebDog's recipe (`ports/webdog`) also compiles in two files of the base's, `toolchains/ports/common/vdec_lavc.c`
+and `.h` (BSD-3-Clause): the browser's own video decoder (WebCodecs) in place
+of libavcodec's, which then stands by and takes over if the browser's fails.
+It is off unless asked for (`OSSYS_WEBCODECS=1` in the environment WebDog is started with),
+and FFmpeg itself is not changed.
+
 ## Tests
 
 Its own tests are in `tests/`: Vitest files (`*.test.ts`, the whole stack in

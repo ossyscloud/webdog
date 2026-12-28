@@ -7,7 +7,7 @@
 // docs/ref/webdog.md) is played from its start to its end, muted, in a box of WEBDOG_MEDIA_BENCH_BOX (896x504), by each
 // program of WEBDOG_MEDIA_BENCH_PROGRAMS in turn ("label=path" or "label=image", separated by commas, a label
 // optionally followed by ":N" for WEBDOG_MEDIA_THREADS=N; "new=image" if not given), so that two builds are measured
-// alternately in one desktop (WEBDOG_MEDIA_BENCH_ENV adds to WebDog's environment, as "WEBDOG_MEDIA_SLOW=60"). WebDog runs with WEBDOG_MEDIA_STATS set and its last "media-stats:" line makes the row
+// alternately in one desktop (WEBDOG_MEDIA_BENCH_ENV adds to WebDog's environment, as "WEBDOG_MEDIA_SLOW=60", or "OSSYS_WEBCODECS=1" for the browser's own decoder, whose pictures the last column counts). WebDog runs with WEBDOG_MEDIA_STATS set and its last "media-stats:" line makes the row
 // (media.c's stats_say; nsfb-sdl2.c's "present-stats:" the presents). The clips and programs reach the desktop from this
 // test, answered at the page's own origin, and are fetched in a Terminal by Python with the browser's own fetch (ossys.net).
 import { expect, test } from "@playwright/test";
@@ -40,7 +40,7 @@ test("what playing a video costs in WebDog", async ({ page, browserName }) => {
   // (with the browser's own fetch, through the Net module: curl would want the relay)
   const get = (name: string, to: string) => sh(page, term, `python -c "from ossys import net; open('${to}', 'wb').write(net.urlopen('${origin}/bench-file/${name}').read())" && echo ok`, 180_000);
   for (const p of programs) if (p.path !== "image") expect(await get(p.label, `/home/wd-${p.label}`) + await sh(page, term, `chmod +x /home/wd-${p.label}`)).toMatch(/k\n$/);
-  const rows: string[][] = [["clip", "program", "drawn", "thr", "decoded", "shown", "dropped", "a second", "late ms", "demux", "decode", "convert", "paint", "present", "first ms", "played s", "skipped", "skip", "gaps"]];
+  const rows: string[][] = [["clip", "program", "drawn", "thr", "decoded", "shown", "dropped", "a second", "late ms", "demux", "decode", "convert", "paint", "present", "first ms", "played s", "skipped", "skip", "gaps", "browser"]];
   for (const clip of clips) {
     expect(await get(clip, "/home/b.mp4")).toMatch(/k\n$/); // (a long line's echo may take the first letter of what follows it)
     await sh(page, term, `printf '%s\\n' '<html><body style="margin:0;background:#fff"><video id=v muted src=b.mp4 width=${bw} height=${bh}></video><script>document.getElementById("v").play();</script></body></html>' > /home/b.html`);
@@ -60,7 +60,7 @@ test("what playing a video costs in WebDog", async ({ page, browserName }) => {
       const pn = ps.reduce((x, q) => x + q[0], 0);
       const stage = (v?: string) => v ? v.split("/").slice(1).join("/") : "-";
       rows.push([clip, p.label + (f.video ? "" : " (no line)"), `${f.video}>${f.as}`, f.threads ?? "", f.decoded ?? "", f.shown ?? "", f.dropped ?? "", f.fps ?? "", f.late ?? "", stage(f.demux), stage(f.decode), stage(f.convert), stage(f.paint),
-        pn ? `${(ps.reduce((x, q) => x + q[0] * q[1], 0) / pn).toFixed(2)}/${Math.max(...ps.map((q) => q[2])).toFixed(1)}` : "-", f.first ?? "", f.played ?? "", f.skipped ?? "", f.skip ?? "", f.gaps ?? ""]);
+        pn ? `${(ps.reduce((x, q) => x + q[0] * q[1], 0) / pn).toFixed(2)}/${Math.max(...ps.map((q) => q[2])).toFixed(1)}` : "-", f.first ?? "", f.played ?? "", f.skipped ?? "", f.skip ?? "", f.gaps ?? "", f.browser ?? ""]);
     }
   }
   const widths = rows[0]!.map((_, i) => Math.max(...rows.map((r) => (r[i] ?? "").length)));

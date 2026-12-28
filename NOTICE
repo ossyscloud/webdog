@@ -54,7 +54,10 @@ ports/webdog
     by dav1d 1.6.0's library (BSD-2-Clause, which the GPL-2.0 allows),
     unmodified, fetched by build.sh by URL and SHA-256; its licence is
     installed beside FFmpeg's. resources/, libs.sh, the wait-path list and the tests
-    are OSSys's own, under GPL-2.0-only.
+    are OSSys's own, under GPL-2.0-only. build.sh also compiles into WebDog
+    vdec_lavc.c, a file of OSSys's base under BSD-3-Clause
+    (toolchains/ports/common there; the browser's own video decoder in place
+    of libavcodec's, where asked for), which is not in this repository.
 ports/elinks/patches/gnutls.patch, quickjs-ng-interrupt.patch
     ELinks, GPL-2.0-only; and ELinks's edits made in place by build.sh.
 

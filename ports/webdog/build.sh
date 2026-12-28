@@ -263,6 +263,7 @@ dev="$ports/dev-threads" sjlj_dev="$ports/dev-threads-sjlj"
 # list is recorded again with packages/cli/src/freeze-list.ts on the linked program, as its header says; no rebuild.
 finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build$tree/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
 [ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/embed/* "$here"/resources/* "$sjlj_c" \
+  "$repo/toolchains/ports/common/vdec_lavc.c" "$repo/toolchains/ports/common/vdec_lavc.h" "$repo/packages/c/include/ossys/vdec.h" \
   "$repo/.cache/sysroot-threads/.built-from" "$dev/lib/libSDL2.a" "$sjlj_dev/lib/libpng16.a" "$sjlj_dev/lib/libfreetype.a" \
   "$ports/.openssl-threads.built" "$here"/intl/* "$dev/lib/libicuuc.a" "$dev/lib/libicui18n.a" "$repo/packages/desktop/src/zones.ts" \
   && [ -x "$app/!RunImage" ] && [ -f "$app/Resources/icudt79l.dat" ] && [ -f "$ports/webdog-build$tree/webdog" ] && { finish; exit 0; }
@@ -410,6 +411,10 @@ hbs="$(ns_unpack https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/h
 "$repo/toolchains/musl/ossys-c++" -O2 -pthread -fno-exceptions -fno-rtti -fno-threadsafe-statics -DHB_LEAN -DHB_MINI -DHB_NO_MT \
   -c "$hbs/src/harfbuzz.cc" -o "$work/harfbuzz.o" || exit 1
 "$CC" -O2 -pthread -ossys-sjlj -Wall -Werror -I"$deps/include/freetype2" -I"$hbs/src" -c "$here/text/wd_text.c" -o "$work/wd_text.o" || exit 1
+# The browser's own video decoder in place of libavcodec's, where WebDog is started with OSSYS_WEBCODECS=1 (ADR 0158):
+# the base's toolchains/ports/common/vdec_lavc.c (BSD-3-Clause; libavcodec's public interface in, ossys/vdec.h out),
+# which media.c gives its video packets to. FFmpeg's libraries are not changed.
+"$CC" -O2 -pthread -ossys-sjlj -Wall -Werror -I"$deps/include" -I"$repo/packages/c/include" -c "$repo/toolchains/ports/common/vdec_lavc.c" -o "$work/vdec_lavc.o" || exit 1
 
 # What pkg-config finds for NetSurf: these, the libraries built here, and nothing of the build machine's.
 pc() { printf 'prefix=%s\nName: %s\nDescription: %s\nVersion: %s\nLibs: %s\nCflags: %s\n' "$2" "$1" "$1" "$3" "$4" "$5" > "$work/pc/$1.pc"; }
@@ -510,7 +515,7 @@ cp "$here"/img/* content/handlers/html/
 cp "$here"/text/wd_text.h "$here"/text/wd_line.h frontends/framebuffer/
 cp "$here"/text/wd_line.h content/handlers/html/
 # (video and audio: patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzmedia.patch, over FFmpeg's libraries built above)
-cp "$here"/media/* content/handlers/html/
+cp "$here"/media/* "$repo/toolchains/ports/common/vdec_lavc.h" content/handlers/html/
 # (player pages, about:youtube/<id>: patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzembed.patch)
 cp "$here"/embed/* desktop/
 # A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts
@@ -561,7 +566,7 @@ exec $CC -pthread -ossys-sjlj "\$@"
 EOT
 chmod +x "$work/cc"
 # (CFLAGS and LDFLAGS from the environment, which NetSurf's Makefile adds to its own.)
-CFLAGS="-I$deps/include -I$repo/packages/c/include ${WEBDOG_VALIDATE:+-DWEBDOG_VALIDATE=1}" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o $work/paint_svg.o $work/wd_text.o $work/harfbuzz.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lavformat -lavcodec -ldav1d -lswscale -lswresample -lavutil -lSDL2 -llunasvg -lplutovg -licui18n -licuuc -lc++ -lc++abi" \
+CFLAGS="-I$deps/include -I$repo/packages/c/include ${WEBDOG_VALIDATE:+-DWEBDOG_VALIDATE=1}" LDFLAGS="$iw/intl.o $iw/intl_zone.o $iw/stubdata.o $work/paint_svg.o $work/wd_text.o $work/vdec_lavc.o $work/harfbuzz.o -L$deps/lib -L$sjlj_dev/lib -L$dev/lib -lavformat -lavcodec -ldav1d -lswscale -lswresample -lavutil -lSDL2 -llunasvg -lplutovg -licui18n -licuuc -lc++ -lc++abi" \
 quietly "$work/netsurf.log" nice make -j"$(nproc)" TARGET=framebuffer CC="$work/cc" BUILD_CC=gcc \
   BUILD_CFLAGS="-O2 -w -I$ns_host/include" BUILD_LDFLAGS="-L$ns_host/lib" BUILD_LIBPNG_LDFLAGS="-lpng16 -lz -lm" \
   PKG_CONFIG="$work/pkg-config" QJSC="$qjsc" Q= V=1
@@ -652,7 +657,7 @@ PY
 # The licences, and where the source is.
 rm -rf "$doc" && mkdir -p "$doc/ossys" "$doc/libraries"
 install -m 644 COPYING "$doc/COPYING"
-install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/embed/* "$here"/intl/* "$sjlj_c"
+install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/embed/* "$here"/intl/* "$sjlj_c" "$repo/toolchains/ports/common/vdec_lavc.c" "$repo/toolchains/ports/common/vdec_lavc.h"
 for l in libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif libnsutils libutf8proc libnspsl \
   libsvgtiny librosprite libnsfb; do
   [ -f "$src/$l/COPYING" ] && install -m 644 "$src/$l/COPYING" "$doc/libraries/$l.COPYING"
@@ -905,6 +910,7 @@ EOT
   echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
   echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h, ossys/restyle.c and .h, ossys/img_choose.c and .h"
   echo "and ossys/media.c and .h (the video and audio elements, over FFmpeg's libraries) with ossys/mse.c (Media Source Extensions)"
+  echo "and ossys/vdec_lavc.c and .h (OSSys's own, BSD-3-Clause: the browser's video decoder in place of libavcodec's, where asked for)"
   echo "(content/handlers/html/); ossys/embed.c and .h (player pages; desktop/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
   echo "content/handlers/html/); ossys/wd_text.c (text, compiled and linked in); ossys/intl.c,"
   echo "ossys/intl_zone.cc and ossys/intl.js (Intl, compiled by the recipe and linked in); and the application's"

@@ -56,6 +56,7 @@
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/imgutils.h>
+#include "vdec_lavc.h"	/* (the base's toolchains/ports/common: the browser's own decoder, where asked for) */
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 
@@ -199,6 +200,9 @@ struct dec {
 	AVFormatContext *fmt;
 	AVIOContext *avio;
 	AVCodecContext *vc, *ac;
+	/* the browser's decoder in place of vc (ADR 0158), where WebDog was started with OSSYS_WEBCODECS=1 and the
+	 * browser will decode the stream; vc then stands by, and takes over if that one fails (vdec_lavc.c) */
+	OssysVdec *vx;
 	int vs, as;
 	struct SwsContext *sws;
 	uint8_t *pick;		/* a picture's planes sampled at the size drawn (put_picture), pick_w by pick_h */
@@ -726,6 +730,8 @@ static bool dec_open(struct dec *d)
 		d->vs = -1;
 	if (d->vs >= 0 && (d->vc = open_codec(d, d->vs)) == NULL)
 		d->vs = -1;
+	if (d->vc != NULL)
+		d->vx = ossys_vdec_lavc_open(d->vc);
 	if (d->as >= 0 && (d->ac = open_codec(d, d->as)) == NULL)
 		d->as = -1;
 	if (d->vs < 0 && d->as < 0)
@@ -1060,7 +1066,8 @@ static bool keep_up(struct dec *d, AVPacket *p)
 static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *sent_null, bool *done)
 {
 	for (;;) {
-		int r = avcodec_receive_frame(cc, d->frame);
+		OssysVdec *vx = cc == d->vc ? d->vx : NULL;
+		int r = vx ? ossys_vdec_lavc_receive(vx, cc, d->frame) : avcodec_receive_frame(cc, d->frame);
 		if (r == 0)
 			return true;
 		if (r == AVERROR_EOF) {
@@ -1082,11 +1089,16 @@ static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *
 					return false;
 				}
 			}
-			if (cc != d->vc || keep_up(d, p))
-				avcodec_send_packet(cc, p);
+			/* (after a swap the decoder, and whether the browser's is in its place, are other ones) */
+			vx = cc == d->vc ? d->vx : NULL;
+			if (cc != d->vc || keep_up(d, p)) {
+				if (vx) ossys_vdec_lavc_send(vx, cc, p);
+				else avcodec_send_packet(cc, p);
+			}
 			av_packet_free(&p);
 		} else if (d->eof && !*sent_null) {
-			avcodec_send_packet(cc, NULL);
+			if (vx) ossys_vdec_lavc_send(vx, cc, NULL);
+			else avcodec_send_packet(cc, NULL);
 			*sent_null = true;
 		} else {
 			return false;
@@ -1251,6 +1263,7 @@ static void do_seek(struct dec *d, double to, int serial)
 	pq_clear(&d->vq);
 	pq_clear(&d->aq);
 	if (d->vc) avcodec_flush_buffers(d->vc);
+	ossys_vdec_lavc_flush(d->vx);
 	if (d->ac) avcodec_flush_buffers(d->ac);
 	if (d->swr) swr_init(d->swr);
 	if (d->dsp >= 0) ioctl(d->dsp, SNDCTL_DSP_RESET, NULL);
@@ -1464,6 +1477,7 @@ static void dec_destroy(struct dec *d)
 	pq_clear(&d->aq);
 	free(d->vq.p);
 	free(d->aq.p);
+	ossys_vdec_lavc_close(&d->vx);
 	avcodec_free_context(&d->vc);
 	avcodec_free_context(&d->ac);
 	if (d->fmt != NULL)
@@ -1541,13 +1555,15 @@ static void stop(struct media *m);
  * pictures skipped (packets not decoded, to keep up with the clock: keep_up), what is skipped now and the most
  * that was (0 nothing, 1 the loop filter of pictures nothing is predicted from, 2 those pictures, 3 all but key
  * pictures), and gaps, the times the sound device was found empty with sound still to play. All since the source
- * was loaded. */
+ * was loaded. And browser, the pictures the browser's own decoder gave (0 unless WebDog was started with
+ * OSSYS_WEBCODECS=1: ADR 0158). */
 static void stats_say(struct media *m, const char *when)
 {
 	struct dec *d = m->d;
 	struct stage dm, dc, cv;
 	int threads, w, h, skip, most;
 	unsigned packets, late, gaps;
+	long browser;
 	double t = now(), span;
 	if (stats_every <= 0 || d == NULL || !m->video)
 		return;
@@ -1555,6 +1571,7 @@ static void stats_say(struct media *m, const char *when)
 	dm = d->st_demux; dc = d->st_decode; cv = d->st_convert;
 	threads = d->st_threads; w = d->st_w; h = d->st_h;
 	packets = d->st_packets; late = d->st_late_drop; gaps = d->st_gaps; skip = d->skip; most = d->st_skip;
+	browser = ossys_vdec_lavc_frames(d->vx);
 	pthread_mutex_unlock(&d->lock);
 	m->st_t = t;
 	/* (a line while it plays only if pictures were decoded since the last; the line at its end or stop always,
@@ -1567,13 +1584,13 @@ static void stats_say(struct media *m, const char *when)
 #define MEAN(s) ((s).n > 0 ? (s).sum / (s).n : 0.0)
 	fprintf(stderr, "media-stats: %s video=%dx%d as=%dx%d threads=%d played=%.2f decoded=%u shown=%u dropped=%u "
 		"fps=%.1f first=%.0f late=%.1f/%.1f demux=%u/%.2f/%.1f decode=%u/%.2f/%.1f convert=%u/%.2f/%.1f "
-		"paint=%u/%.2f/%.1f pick=%u/%.3f/%.2f skipped=%u skip=%d/%d gaps=%u\n",
+		"paint=%u/%.2f/%.1f pick=%u/%.3f/%.2f skipped=%u skip=%d/%d gaps=%u browser=%ld\n",
 		when, m->vw, m->vh, w, h, threads, span, dc.n, m->st_shown, m->st_dropped + late,
 		span > 0 ? m->st_shown / span : 0.0, m->st_t0 > 0 ? (m->st_t0 - m->st_load) * 1e3 : 0.0,
 		m->st_shown > 0 ? m->st_late * 1e3 / m->st_shown : 0.0, m->st_late_max * 1e3,
 		dm.n, MEAN(dm), dm.max, dc.n, MEAN(dc), dc.max, cv.n, MEAN(cv), cv.max,
 		m->st_paint.n, MEAN(m->st_paint), m->st_paint.max, m->st_pick.n, MEAN(m->st_pick), m->st_pick.max,
-		packets > dc.n ? packets - dc.n : 0, skip, most, gaps);
+		packets > dc.n ? packets - dc.n : 0, skip, most, gaps, browser);
 #undef MEAN
 }
 
