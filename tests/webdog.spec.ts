@@ -1,7 +1,7 @@
 // WebDog on the desktop. Moved from the base's tests/e2e/sdl.spec.ts with the split.
 import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { boot, openTerminal, sh } from "@ossys/test-kit/e2e";
+import { boot, copyOutside, openTerminal, sh } from "@ossys/test-kit/e2e";
 
 // WebDog, our browser based on NetSurf (components/webdog/ports/webdog), /apps/Internet/!WebDog: NetSurf's framebuffer
 // front end on SDL's surface. A page written in a Terminal, given to !Run, opens a window titled WebDog that shows
@@ -29,6 +29,81 @@ test("WebDog shows a local page, with what its script wrote", async ({ page, bro
   await expect.poll(() => count("192,0,0"), { timeout: 20_000 }).toBeGreaterThan(20_000);
   await win.locator(".close").click();
   await expect(win).toHaveCount(0, { timeout: 20_000 });
+});
+
+// Text copied outside OSSys (in another tab of the browser), pasted into the address bar with each key that pastes, and
+// the keys after it: Return is not taken before the text has come.
+test("WebDog's address bar takes text copied outside OSSys", async ({ page }) => {
+  test.setTimeout(120_000);
+  await boot(page);
+  const term = await openTerminal(page);
+  await sh(page, term, "echo one > /home/one.html; echo two > /home/two.html; echo three > /home/three.html");
+  await sh(page, term, "WEBDOG_LOG=/tmp/paste.log '/apps/Internet/!WebDog/!RunImage' -v about:blank 2>/dev/null &");
+  const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
+  await expect(win).toBeVisible({ timeout: 60_000 });
+  const canvas = win.locator("canvas");
+  for (const [name, key] of [["one", "Control+v"], ["two", "Shift+Insert"], ["three", "Control+Shift+V"]] as const) {
+    await copyOutside(page, `file:///home/${name}.html`);
+    await canvas.click({ position: { x: 500, y: 13 } });
+    await page.keyboard.press("Control+a");
+    await page.keyboard.press(key);
+    await page.keyboard.press("Enter");
+    await page.waitForTimeout(1000);
+  }
+  await win.locator(".close").click();
+  await term.locator(".title").click();
+  for (const name of ["one", "two", "three"]) expect(await sh(page, term, `grep -c "Loading 'file:///home/${name}.html" /tmp/paste.log`), name).not.toBe("0\n");
+});
+
+// The addresses visited: a page shown is kept in ~/.webdog (for the user alone to read) and found again by its title in
+// the next WebDog; a file that is not there is not kept; Shift-Delete takes one out; and "Clear history..." in the bar's menu, all.
+test("WebDog keeps the addresses visited, completes from them, and deletes them when asked", async ({ page }) => {
+  test.setTimeout(180_000);
+  await boot(page);
+  const term = await openTerminal(page);
+  await sh(page, term, `echo '<title>Of otters</title>a' > /home/alpha.html; echo '<title>Of beavers</title>b' > /home/beta.html`);
+  const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
+  const canvas = win.locator("canvas");
+  const start = async (address: string) => {
+    await term.locator(".title").click();
+    await sh(page, term, `(WEBDOG_LOG=/tmp/kept.log '/apps/Internet/!WebDog/!RunImage' -v ${address} 2>/dev/null &)`);
+    await expect(win).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(1500);
+  };
+  const close = async () => {
+    await win.locator(".close").click();
+    await expect(win).toHaveCount(0, { timeout: 20_000 });
+    await term.locator(".title").click();
+  };
+  const kept = () => sh(page, term, "cut -f 2- ~/.webdog/Addresses | tr '\\t' '|'");
+  const type = async (text: string) => {
+    await canvas.click({ position: { x: 500, y: 13 } });
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(text);
+  };
+  for (const name of ["alpha", "beta", "gone"]) { await start(`file:///home/${name}.html`); await close(); }
+  expect(await kept()).toBe("WebDog addresses 1\n1|file:///home/beta.html|Of beavers\n1|file:///home/alpha.html|Of otters\n");
+  expect(await sh(page, term, "stat -c %a ~/.webdog/Addresses")).toBe("600\n");
+  await start("about:blank");
+  await type("otters");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(1500);
+  await type("beavers");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Shift+Delete");
+  await close();
+  expect(await sh(page, term, "grep -c \"Loading 'file:///home/alpha.html\" /tmp/kept.log")).not.toBe("0\n");
+  expect(await kept()).toBe("WebDog addresses 1\n2|file:///home/alpha.html|Of otters\n");
+  await start("about:blank");
+  await canvas.click({ position: { x: 500, y: 13 }, button: "right" });
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  // (Asked, in the menu's place: the first is to delete them, the second to leave them.)
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await close();
+  expect(await kept()).toBe("WebDog addresses 1\n");
 });
 
 // A YouTube video's address, in each of its forms, opens the site's own watch page (which the player is put in once it has

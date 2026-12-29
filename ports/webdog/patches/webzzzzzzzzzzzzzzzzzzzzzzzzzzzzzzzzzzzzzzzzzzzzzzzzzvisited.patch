@@ -1,0 +1,409 @@
+--- a/frontends/framebuffer/Makefile
++++ b/frontends/framebuffer/Makefile
+@@ -173,7 +173,7 @@
+ 
+ # S_FRONTEND are sources purely for the framebuffer build
+ S_FRONTEND := gui.c framebuffer.c fb_paint.c schedule.c bitmap.c fetch.c	\
+-	findfile.c corewindow.c local_history.c clipboard.c
++	findfile.c corewindow.c local_history.c clipboard.c visited.c addresses.c
+ 
+ # toolkit sources
+ S_FRAMEBUFFER_FBTK := fbtk.c event.c fill.c bitmap.c user.c window.c 	\
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -46,6 +46,8 @@
+ #include "netsurf/cookie_db.h"
+ #include "content/fetch.h"
+ 
++#include "framebuffer/visited.h"
++#include "framebuffer/addresses.h"
+ #include "framebuffer/gui.h"
+ #include "framebuffer/fbtk.h"
+ #include "framebuffer/framebuffer.h"
+@@ -292,6 +294,22 @@
+ 	  struct browser_widget_s *bwidget,
+ 	  struct browser_window *bw);
+ 
++/* OSSys: the address bar's list lies over the page: the page is not moved
++ * with it, and what is drawn of the page has it drawn on before it is shown */
++static struct gui_window *window_of_widget(fbtk_widget_t *widget)
++{
++	struct gui_window *gw = window_list;
++
++	while (gw->browser != widget && gw->next != NULL)
++		gw = gw->next;
++	return gw;
++}
++
++void gui_page_uncovered(struct gui_window *gw, int y0, int y1)
++{
++	fb_queue_redraw(gw->browser, 0, y0, fbtk_get_width(gw->browser), y1);
++}
++
+ static void
+ fb_pan(fbtk_widget_t *widget,
+        struct browser_widget_s *bwidget,
+@@ -345,7 +363,8 @@
+ 	/* if the pan exceeds the viewport size just redraw the whole area;
+ 	 * (OSSys) also when what is shown depends on the scroll (sticky
+ 	 * boxes), where moving what was drawn would be wrong */
+-	if (whole || bwidget->pany >= height || bwidget->pany <= -height ||
++	if (whole || addresses_shown(window_of_widget(widget)) ||
++	    bwidget->pany >= height || bwidget->pany <= -height ||
+ 	    bwidget->panx >= width || bwidget->panx <= -width) {
+ 
+ 		bwidget->scrolly += bwidget->pany;
+@@ -511,6 +530,7 @@
+ 		nsfb_plot_line(nsfb, &line, &pen);
+ 	}
+ 
++	addresses_over_page(window_of_widget(widget), &bwidget->redraw_box);
+ 	nsfb_update(fbtk_get_nsfb(widget), &bwidget->redraw_box);
+ 
+ 	bwidget->redraw_box.y0 = bwidget->redraw_box.x0 = INT_MAX;
+@@ -713,6 +733,23 @@
+ }
+ 
+ 
++/* OSSys: a path under "~/" as a path under the home directory, which nothing
++ * else makes of it (the cookies were kept nowhere) */
++static void at_home(char **path)
++{
++	const char *home = getenv("HOME");
++	char *s;
++
++	if (*path == NULL || strncmp(*path, "~/", 2) != 0 || home == NULL)
++		return;
++	s = malloc(strlen(home) + strlen(*path));
++	if (s == NULL)
++		return;
++	sprintf(s, "%s%s", home, *path + 1);
++	free(*path);
++	*path = s;
++}
++
+ /**
+  * Ensures output logging stream is correctly configured
+  */
+@@ -821,6 +858,8 @@
+ {
+ 	NSLOG(netsurf, INFO, "gui_quit");
+ 
++	visited_write();
++	visited_make_home();
+ 	urldb_save_cookies(nsoption_charp(cookie_jar));
+ 
+ 	framebuffer_finalise();
+@@ -2020,6 +2059,8 @@
+ 	/* browser widget */
+ 	create_browser_widget(gw, toolbar_height, nsoption_int(fb_furniture_size));
+ 
++	addresses_attach(gw);
++
+ 	/* Give browser_window's user widget input focus */
+ 	fbtk_set_focus(gw->browser);
+ }
+@@ -2032,6 +2073,8 @@
+ 	int statusbar_width;
+ 	int toolbar_height = fbtk_get_height(gw->toolbar);
+ 
++	addresses_close(gw);
++
+ 	/* Resize the main window widget */
+ 	resized = fbtk_set_pos_and_size(gw->window, 0, 0, 0, 0);
+ 	if (!resized)
+@@ -2133,6 +2176,7 @@
+ 	gui_window_remove_from_window_list(gw);
+ 
+ 	fbtk_destroy_widget(gw->window);
++	addresses_detach(gw);
+ 
+ 	free(gw);
+ }
+@@ -2273,10 +2317,17 @@
+ static nserror
+ gui_window_set_url(struct gui_window *g, nsurl *url)
+ {
+-	fbtk_set_text(g->url, nsurl_access(url));
++	if (!addresses_hold(g, nsurl_access(url)))
++		fbtk_set_text(g->url, nsurl_access(url));
+ 	return NSERROR_OK;
+ }
+ 
++/* OSSys: a page's title may come after it, or be changed by its script */
++static void gui_window_set_title(struct gui_window *g, const char *title)
++{
++	visited_retitle(browser_window_access_url(g->bw), title);
++}
++
+ static void
+ throbber_advance(void *pw)
+ {
+@@ -2466,6 +2517,7 @@
+ 	.event = gui_window_event,
+ 
+ 	.set_url = gui_window_set_url,
++	.set_title = gui_window_set_title,
+ 	.set_status = gui_window_set_status,
+ 	.set_pointer = gui_window_set_pointer,
+ 	.place_caret = gui_window_place_caret,
+@@ -2630,6 +2682,8 @@
+ 	nsoption_read(options, nsoptions);
+ 	free(options);
+ 	nsoption_commandline(&argc, argv, nsoptions);
++	at_home(&nsoption_charp(cookie_file));
++	at_home(&nsoption_charp(cookie_jar));
+ 
+ 	/* OSSys: the choice experimental_browser_video_decoder (in Choices, or on the command line) asks for the
+ 	 * browser's own video decoder, which a process has only from its start (OSSYS_WEBCODECS=1 in its
+@@ -2689,6 +2743,7 @@
+ 	fbtk_enable_oskb(fbtk);
+ 
+ 	urldb_load_cookies(nsoption_charp(cookie_file));
++	visited_start(nsoption_bool(keep_addresses));
+ 
+ 	/* create an initial browser window */
+ 
+@@ -2706,6 +2761,7 @@
+ 	if (ret != NSERROR_OK) {
+ 		fb_warn_user("Errorcode:", messages_get_errorcode(ret));
+ 	} else {
++		addresses_ask(window_list);
+ 		framebuffer_run();
+ 
+ 		browser_window_destroy(bw);
+--- a/frontends/framebuffer/gui.h
++++ b/frontends/framebuffer/gui.h
+@@ -46,6 +46,8 @@
+ 	struct fbtk_widget_s *toolbar;
+ 	struct fbtk_widget_s *bottom_right;
+ 
++	struct addresses *addresses; /**< OSSys: the address bar's list */
++
+ 	int throbber_index;
+ 
+ 	struct gui_window *next;
+--- a/frontends/framebuffer/options.h
++++ b/frontends/framebuffer/options.h
+@@ -42,6 +42,9 @@
+ /** enable on screen keyboard */
+ NSOPTION_BOOL(fb_osk, false)
+ 
++/** OSSys: keep the addresses of the pages visited, for the address bar */
++NSOPTION_BOOL(keep_addresses, true)
++
+ /***** font options *****/
+ 
+ /** render all fonts monochrome */
+--- a/frontends/framebuffer/fbtk.h
++++ b/frontends/framebuffer/fbtk.h
+@@ -587,6 +587,15 @@
+  */
+ void fbtk_set_text(fbtk_widget_t *widget, const char *text);
+ 
++/**
++ * OSSys: Change a writable text's text, with what follows its byte `from`
++ * selected (nothing if it is negative) and the caret at the end.
++ */
++void fbtk_set_text_selected(fbtk_widget_t *widget, const char *text, int from);
++
++/** OSSys: the colours of selected text in the desktop's theme. */
++void fbtk_selection_colours(fbtk_widget_t *widget, uint32_t *bg, uint32_t *fg);
++
+ 
+ /**
+  * Give widget input focus.
+--- a/frontends/framebuffer/fbtk/text.c
++++ b/frontends/framebuffer/fbtk/text.c
+@@ -975,6 +975,40 @@
+ }
+ 
+ /* exported function documented in fbtk.h */
++void
++fbtk_set_text_selected(fbtk_widget_t *widget, const char *text, int from)
++{
++	fbtk_set_text(widget, text);
++	/* (the same text is left as it is by that, with its caret) */
++	if (widget->u.text.idx != widget->u.text.len) {
++		plot_font_style_t font_style;
++		int fh, border;
++
++		widget->u.text.idx = widget->u.text.len;
++		fb_text_font_style(widget, &fh, &border, &font_style);
++		fb_font_width(&font_style, widget->u.text.text,
++				widget->u.text.idx, &widget->u.text.idx_offset);
++		fbtk_set_caret(widget, true,
++				widget->u.text.idx_offset + border, border,
++				widget->height - border - border,
++				fb_text_input_remove_caret_cb);
++	}
++	text_clear_selection(widget);
++	if (from >= 0 && from < widget->u.text.len) {
++		widget->u.text.sel_start = from;
++		widget->u.text.sel_end = widget->u.text.len;
++	}
++	fbtk_request_redraw(widget);
++}
++
++/* exported function documented in fbtk.h */
++void
++fbtk_selection_colours(fbtk_widget_t *widget, uint32_t *bg, uint32_t *fg)
++{
++	text_selection_colours(widget, bg, fg);
++}
++
++/* exported function documented in fbtk.h */
+ fbtk_widget_t *
+ fbtk_create_text(fbtk_widget_t *parent,
+ 		 int x,
+--- a/content/urldb.c
++++ b/content/urldb.c
+@@ -87,6 +87,8 @@
+  * potential crashes.
+  */
+ 
++#include <fcntl.h>
++#include <unistd.h>
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+@@ -4458,9 +4460,24 @@
+ 
+ 	assert(filename);
+ 
+-	fp = fopen(filename, "w");
+-	if (!fp)
++	/* (OSSys: for the user's eyes only, and put in place whole) */
++	char *fresh = malloc(strlen(filename) + 24);
++	int fd;
++
++	if (fresh == NULL)
++		return;
++	sprintf(fresh, "%s.%ld", filename, (long)getpid());
++	unlink(fresh);
++	fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL, 0600);
++	fp = fd >= 0 ? fdopen(fd, "w") : NULL;
++	if (!fp) {
++		if (fd >= 0) {
++			close(fd);
++			unlink(fresh);
++		}
++		free(fresh);
+ 		return;
++	}
+ 
+ 	fprintf(fp, "# NetSurf cookies file.\n"
+ 		"#\n"
+@@ -4478,7 +4495,10 @@
+ 
+ 	urldb_save_cookie_hosts(fp, &db_root);
+ 
+-	fclose(fp);
++	bool good = !ferror(fp);
++	if (fclose(fp) != 0 || !good || rename(fresh, filename) != 0)
++		unlink(fresh);
++	free(fresh);
+ }
+ 
+ 
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -181,6 +181,7 @@
+ 	size_t source_alloc;	     /**< Allocated size of source buffer */
+ 
+ 	struct cert_chain *chain;    /**< Certificate chain from the fetch */
++	long http_code;		     /**< OSSys: the response's status, 0 if it has none */
+ 
+ 	llcache_store_state store_state; /**< where the data for the object is stored */
+ 
+@@ -2774,6 +2775,7 @@
+ 		 */
+ 		long http_code = fetch_http_code(object->fetch.fetch);
+ 
++		object->http_code = http_code;
+ 		if ((http_code != 200 && http_code != 203) ||
+ 		    (nsurl_has_component(object->url, NSURL_QUERY) &&
+ 		     (object->cache.max_age == INVALID_AGE &&
+@@ -4453,6 +4455,12 @@
+ }
+ 
+ /* See llcache.h for documentation */
++long llcache_handle_get_http_code(const llcache_handle *handle)
++{
++	return handle->object != NULL ? handle->object->http_code : 0;
++}
++
++/* See llcache.h for documentation */
+ const char *llcache_handle_get_header(const llcache_handle *handle,
+ 		const char *key)
+ {
+--- a/content/llcache.h
++++ b/content/llcache.h
+@@ -303,6 +303,11 @@
+ 		size_t *size);
+ 
+ /**
++ * OSSys: the HTTP status an object came with, 0 if it has none (a file).
++ */
++long llcache_handle_get_http_code(const llcache_handle *handle);
++
++/**
+  * Retrieve a header value associated with a low-level cache object
+  *
+  * \param handle  Handle to retrieve header from
+--- a/content/content.c
++++ b/content/content.c
+@@ -1141,6 +1141,15 @@
+ 
+ 
+ /* exported interface documented in content/content.h */
++long content_get_http_code(hlcache_handle *h)
++{
++	struct content *c = hlcache_handle_get_content(h);
++
++	return c != NULL && c->llcache != NULL ?
++		llcache_handle_get_http_code(c->llcache) : 0;
++}
++
++/* exported interface documented in content/content.h */
+ const char *content_get_title(hlcache_handle *h)
+ {
+ 	return content__get_title(hlcache_handle_get_content(h));
+--- a/include/netsurf/content.h
++++ b/include/netsurf/content.h
+@@ -97,6 +97,9 @@
+ const uint8_t *content_get_source_data(struct hlcache_handle *h, size_t *size);
+ 
+ 
++/** OSSys: the HTTP status a content came with, 0 if it has none (a file). */
++long content_get_http_code(struct hlcache_handle *h);
++
+ /**
+  * Retrieve title associated with content
+  *
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -64,6 +64,7 @@
+ #include "desktop/hotlist.h"
+ #include "desktop/knockout.h"
+ #include "desktop/browser_history.h"
++#include "framebuffer/visited.h"
+ #include "desktop/embed.h"
+ #include "html/webinput.h"
+ #include "desktop/theme.h"
+@@ -966,6 +967,15 @@
+ 
+ 			/* This is safe as we've just added the URL */
+ 			global_history_add(urldb_get_url(url));
++
++			/* OSSys: for the address bar: a page that came, in a
++			 * window (not the answer to a form that was sent) */
++			if (bw->parent == NULL &&
++			    content_get_http_code(bw->current_content) < 400 &&
++			    bw->current_parameters.post_urlenc == NULL &&
++			    bw->current_parameters.post_multipart == NULL &&
++			    (content_get_type(bw->current_content) & (CONTENT_HTML | CONTENT_TEXTPLAIN)) != 0)
++				visited_add(url, content_get_title(bw->current_content));
+ 		}
+ 		/**
+ 		 * \todo Urldb / Thumbnails / Local history brokenness

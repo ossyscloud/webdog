@@ -1,0 +1,63 @@
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -103,6 +103,7 @@
+ 	int cross_size;
+ 
+ 	int available_main;
++	int auto_main; /**< (OSSys) a column of no set height: what its items make it, or AUTO */
+ 	int available_cross;
+ 
+ 	bool horizontal;
+@@ -1081,9 +1082,10 @@
+ 			 * if it were the container's only item */
+ 			int size = box_size_main +
+ 					lh__delta_outer_main(ctx->flex, b);
+-			int free = ctx->available_main == AUTO ||
+-					ctx->available_main == UNKNOWN_WIDTH ?
+-					0 : ctx->available_main - size;
++			int main = ctx->available_main == AUTO ?
++					ctx->auto_main : ctx->available_main;
++			int free = main == AUTO || main == UNKNOWN_WIDTH ?
++					0 : main - size;
+ 			uint8_t justify = css_computed_justify_content(
+ 					ctx->flex->style);
+ 			int off = justify == CSS_JUSTIFY_CONTENT_FLEX_END ?
+@@ -1223,7 +1225,13 @@
+ 		default:
+ 			/* Fall through. */
+ 		case CSS_ALIGN_SELF_STRETCH:
+-			if (lh__box_size_cross_is_auto(ctx->horizontal, b)) {
++			/* (OSSys: an item of a column that is as wide as the
++			 * line already was laid out so: again, it would be
++			 * the same, and twice at each level of columns in
++			 * columns) */
++			if (lh__box_size_cross_is_auto(ctx->horizontal, b) &&
++					(ctx->horizontal ||
++					cross_free_space != 0)) {
+ 				*box_size_cross += cross_free_space;
+ 				/* (OSSys) a height stretched so is definite for
+ 				 * what it holds */
+@@ -1422,6 +1430,7 @@
+ 		if (ctx->cross_gap < 0) ctx->cross_gap = 0;
+ 	}
+ 
++	ctx->auto_main = AUTO;
+ 	if (ctx->horizontal) {
+ 		ctx->available_main = available_width;
+ 		ctx->available_cross = ctx->flex->height;
+@@ -1456,11 +1465,14 @@
+ 			else
+ 				high += ctx->item.data[i].main_size;
+ 		}
++		items = high;
+ 		if (max_height >= 0 && high > max_height)
+ 			high = max_height;
+ 		if (high < min_height)
+ 			high = min_height;
+-		ctx->available_main = column_height = high;
++		ctx->auto_main = high;
++		if (high != items)
++			ctx->available_main = column_height = high;
+ 	}
+ 
+ 	/* Place items onto lines. */

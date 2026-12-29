@@ -2427,6 +2427,13 @@ static uint64_t cpu_ms(void)
 	return (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
 }
 
+/* (Whether what the page asked for has all come. Until then its style sheets come one by one, and each has all of it
+ * built again: were that done as often as scripts ask, a large page would spend its loading on it.) */
+static bool loaded(const struct page *p)
+{
+	return p->htmlc->had_initial_layout && p->htmlc->base.status == CONTENT_STATUS_DONE;
+}
+
 static const char *laid_out_by;
 static bool laid_out_within(struct page *p, uint64_t most)
 {
@@ -2439,13 +2446,13 @@ static bool laid_out_within(struct page *p, uint64_t most)
 	 * that is busy makes a layout slow to finish, not costly.) */
 	nsu_getmonotonic_ms(&t0);
 	if (t0 - p->layout_since > 1000) {
-		uint64_t seconds = (t0 - p->layout_since) / 1000, allowed = (p->htmlc->had_initial_layout ? 500 : 250) * seconds;
+		uint64_t seconds = (t0 - p->layout_since) / 1000, allowed = (loaded(p) ? 500 : 250) * seconds;
 		p->layout_since = t0;
 		p->layout_more = p->layout_none = p->layout_fixed = 0;
 		p->layout_spent = p->layout_spent > allowed ? p->layout_spent - allowed : 0;
 	}
 	bool ok;
-	if (p->layout_spent > most && p->htmlc->had_initial_layout && p->htmlc->box_conversion_context != NULL &&
+	if (p->layout_spent > most && loaded(p) && p->htmlc->box_conversion_context != NULL &&
 			!dukky_should_stop()) {
 		/* (The boxes are being built again, some at a time, and elements have those not laid out yet: what is
 		 * left of it would be done all the same, so it is done now and not counted. A script told that a
@@ -2471,11 +2478,11 @@ static bool laid_out_within(struct page *p, uint64_t most)
 	return ok && p->htmlc->box_conversion_context == NULL;
 }
 
-/* (Once the page has been laid out, half the time: a script that places a window by where it is told it
+/* (Once the page has loaded, half the time: a script that places a window by where it is told it
  * is, places it wrongly for good if it is told where it was.) */
 static bool laid_out_(struct page *p)
 {
-	return laid_out_within(p, p != NULL && p->htmlc != NULL && p->htmlc->had_initial_layout ? 500 : 250);
+	return laid_out_within(p, p != NULL && p->htmlc != NULL && loaded(p) ? 500 : 250);
 }
 
 #define laid_out(p) (laid_out_by = __func__, laid_out_(p))

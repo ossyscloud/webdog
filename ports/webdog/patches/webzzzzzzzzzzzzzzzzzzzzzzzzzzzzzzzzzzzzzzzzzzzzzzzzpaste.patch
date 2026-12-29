@@ -1,0 +1,77 @@
+--- a/frontends/framebuffer/fbtk/event.c
++++ b/frontends/framebuffer/fbtk/event.c
+@@ -302,6 +302,14 @@
+ {
+ 	int ucs4 = -1;
+ 
++	/* OSSys: Shift-Insert pastes, and with Ctrl a key is the same with
++	 * Shift (Ctrl-Shift-V) */
++	if (code == NSFB_KEY_INSERT)
++		return (mods & (FBTK_MOD_LSHIFT | FBTK_MOD_RSHIFT)) ?
++			NS_KEY_PASTE : -1;
++	if (mods & (FBTK_MOD_LCTRL | FBTK_MOD_RCTRL))
++		mods &= ~(FBTK_MOD_LSHIFT | FBTK_MOD_RSHIFT);
++
+ 	if (mods & FBTK_MOD_LSHIFT || mods & FBTK_MOD_RSHIFT) {
+ 		if ((code >= 0) && (code < (int) NOF_ELEMENTS(sh_keymap)))
+ 			ucs4 = sh_keymap[code];
+--- a/frontends/framebuffer/fbtk/text.c
++++ b/frontends/framebuffer/fbtk/text.c
+@@ -590,6 +590,7 @@
+ 	int fh;
+ 	int border;
+ 	bool caret_moved = false;
++	bool paste = false; /* OSSys: by the key, Ctrl-V or Shift-Insert */
+ 
+ 	fb_text_font_style(widget, &fh, &border, &font_style);
+ 
+@@ -729,6 +730,10 @@
+ 		}
+ 		break;
+ 
++	case NSFB_KEY_INSERT:
++		paste = (modifier & (FBTK_MOD_LSHIFT | FBTK_MOD_RSHIFT)) != 0;
++		break;
++
+ 	case NSFB_KEY_PAGEUP:
+ 	case NSFB_KEY_PAGEDOWN:
+ 	case NSFB_KEY_UP:
+@@ -778,17 +783,7 @@
+ 				text_delete_selection(widget);
+ 				caret_moved = true;
+ 			} else if (value == NSFB_KEY_v) {
+-				/* OSSys: CTRL+V: paste, in place of the
+-				 * selection */
+-				char *buffer = NULL;
+-				size_t length = 0;
+-
+-				framebuffer_clipboard_table->get(&buffer, &length);
+-				if (buffer != NULL) {
+-					text_insert(widget, buffer, length);
+-					free(buffer);
+-					caret_moved = true;
+-				}
++				paste = true;
+ 			}
+ 			break;
+ 		}
+@@ -808,6 +803,19 @@
+ 		break;
+ 	}
+ 
++	/* OSSys: CTRL+V and SHIFT+Insert: paste, in place of the selection */
++	if (paste) {
++		char *buffer = NULL;
++		size_t length = 0;
++
++		framebuffer_clipboard_table->get(&buffer, &length);
++		if (buffer != NULL) {
++			text_insert(widget, buffer, length);
++			free(buffer);
++			caret_moved = true;
++		}
++	}
++
+ 	if (caret_moved) {
+ 		/* OSSys: the width kept with the text */
+ 		fb_font_width(&font_style, widget->u.text.text,

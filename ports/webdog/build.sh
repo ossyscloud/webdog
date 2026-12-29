@@ -196,7 +196,12 @@
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzearly.patch). What large pages of web components met
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpages.patch and libcss-webzzzzzzzzzzzzzzzlogical.patch):
 # 96 dpi, the flex layout's automatic minimum and centring, an empty text without a box, scroll events, the root's
-# overflow, logical properties. The pointer and handlers
+# overflow, logical properties. Shift-Insert and Ctrl-Shift-V paste as Ctrl-V does
+# (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpaste.patch). The addresses
+# visited (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzvisited.patch, with visited/visited.c and addresses.c and their headers
+# copied into frontends/framebuffer/): kept in ~/.webdog/Addresses, found again as an address is typed; the cookies are
+# now kept too (their path's ~ was never made into the home directory). A column of a flex
+# container in another is laid out once a level and not twice (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcolumns.patch). The pointer and handlers
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpointer.patch, with input/webinput.c and ossys.js): an on...
 # handler, an attribute's or a property's, hears the whole event as a listener does; a drag's moves reach scripts
 # while NetSurf moves the page with the pointer, and a press a script prevented begins no drag of NetSurf's; a
@@ -273,7 +278,7 @@ dev="$ports/dev-threads" sjlj_dev="$ports/dev-threads-sjlj"
 # wait-path list webdog.freeze beside this file (ossys-cc gives no list to a program with threads or -ossys-sjlj). The
 # list is recorded again with packages/cli/src/freeze-list.ts on the linked program, as its header says; no rebuild.
 finish() { node "$repo/packages/cli/src/freeze-build.ts" "$ports/webdog-build$tree/webdog" "$here/webdog.freeze" "$app/!RunImage"; }
-[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/embed/* "$here"/resources/* "$sjlj_c" \
+[ -z "$tree" ] && up_to_date webdog "$here/libs.sh" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/embed/* "$here"/visited/* "$here"/resources/* "$sjlj_c" \
   "$repo/toolchains/ports/common/vdec_lavc.c" "$repo/toolchains/ports/common/vdec_lavc.h" "$repo/packages/c/include/ossys/vdec.h" \
   "$repo/.cache/sysroot-threads/.built-from" "$dev/lib/libSDL2.a" "$sjlj_dev/lib/libpng16.a" "$sjlj_dev/lib/libfreetype.a" \
   "$ports/.openssl-threads.built" "$here"/intl/* "$dev/lib/libicuuc.a" "$dev/lib/libicui18n.a" "$repo/packages/desktop/src/zones.ts" \
@@ -532,6 +537,8 @@ cp "$here"/text/wd_line.h content/handlers/html/
 cp "$here"/media/* "$repo/toolchains/ports/common/vdec_lavc.h" content/handlers/html/
 # (player pages, about:youtube/<id>: patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzembed.patch)
 cp "$here"/embed/* desktop/
+# (the addresses visited and the address bar's list: patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzvisited.patch)
+cp "$here"/visited/* frontends/framebuffer/
 # A script (one run of a script, handler or timer) is stopped after 5 s, not upstream's 10: a page whose scripts
 # never finish holds the browser up for half as long.
 sed -i 's|^#define JS_EXEC_TIMEOUT_MS 10000 .*|#define JS_EXEC_TIMEOUT_MS 5000 /* 5 seconds (OSSys) */|' content/handlers/javascript/duktape/dukky.c
@@ -671,7 +678,7 @@ PY
 # The licences, and where the source is.
 rm -rf "$doc" && mkdir -p "$doc/ossys" "$doc/libraries"
 install -m 644 COPYING "$doc/COPYING"
-install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/embed/* "$here"/intl/* "$sjlj_c" "$repo/toolchains/ports/common/vdec_lavc.c" "$repo/toolchains/ports/common/vdec_lavc.h"
+install -m 644 -t "$doc/ossys" "$here/nsfb-sdl2.c" "$here"/patches/*.patch "$here"/quickjs/* "$here"/shadow/* "$here"/css/* "$here"/input/* "$here"/paint/* "$here"/state/* "$here"/img/* "$here"/text/* "$here"/media/* "$here"/embed/* "$here"/visited/* "$here"/intl/* "$sjlj_c" "$repo/toolchains/ports/common/vdec_lavc.c" "$repo/toolchains/ports/common/vdec_lavc.h"
 for l in libnslog libwapcaplet libparserutils libcss libhubbub libdom libnsbmp libnsgif libnsutils libutf8proc libnspsl \
   libsvgtiny librosprite libnsfb; do
   [ -f "$src/$l/COPYING" ] && install -m 644 "$src/$l/COPYING" "$doc/libraries/$l.COPYING"
@@ -925,7 +932,7 @@ EOT
   echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h, ossys/restyle.c and .h, ossys/img_choose.c and .h"
   echo "and ossys/media.c and .h (the video and audio elements, over FFmpeg's libraries) with ossys/mse.c (Media Source Extensions)"
   echo "and ossys/vdec_lavc.c and .h (OSSys's own, BSD-3-Clause: the browser's video decoder in place of libavcodec's, where asked for)"
-  echo "(content/handlers/html/); ossys/embed.c and .h (player pages; desktop/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
+  echo "(content/handlers/html/); ossys/embed.c and .h (player pages; desktop/); ossys/visited.c and .h, addresses.c and .h (the addresses visited; frontends/framebuffer/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
   echo "content/handlers/html/); ossys/wd_text.c (text, compiled and linked in); ossys/intl.c,"
   echo "ossys/intl_zone.cc and ossys/intl.js (Intl, compiled by the recipe and linked in); and the application's"
   echo "Resources/home.html, Resources/Choices and Resources/icudt79l.dat (ICU's data, made with ossys/icu-filter.json)."

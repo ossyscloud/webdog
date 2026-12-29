@@ -4,3 +4,4 @@ window_height:640
 enable_javascript:1
 autoplay:muted
 video_player_page:0
+keep_addresses:1
