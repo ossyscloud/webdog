@@ -902,6 +902,7 @@ static void put_picture(struct dec *d, AVFrame *f, double pts)
 	double t0;
 	if (i < 0 || f->width <= 0 || f->height <= 0)
 		return;
+	ossys_vdec_lavc_pixels(f->data[0]);	/* (one taken to be on the way to a place sought, and wanted after all) */
 	if (d->vw > 0 && d->vh > 0 && d->vw != f->width)
 		dw = d->vw;		/* (non-square pixels) */
 	pthread_mutex_lock(&d->lock);
@@ -1067,6 +1068,8 @@ static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *
 {
 	for (;;) {
 		OssysVdec *vx = cc == d->vc ? d->vx : NULL;
+		/* (a browser that is late with a picture does not keep the sound waiting: false, and asked again) */
+		ossys_vdec_lavc_patience(vx, 40);
 		int r = vx ? ossys_vdec_lavc_receive(vx, cc, d->frame) : avcodec_receive_frame(cc, d->frame);
 		if (r == 0)
 			return true;
@@ -1092,8 +1095,15 @@ static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *
 			/* (after a swap the decoder, and whether the browser's is in its place, are other ones) */
 			vx = cc == d->vc ? d->vx : NULL;
 			if (cc != d->vc || keep_up(d, p)) {
-				if (vx) ossys_vdec_lavc_send(vx, cc, p);
-				else avcodec_send_packet(cc, p);
+				if (vx) {
+					/* (on the way to the place sought, as decode_video will find: left in the browser) */
+					double at = ts_of(d, d->vs, p->pts);
+					double dur = p->duration > 0 ? ts_of(d, d->vs, p->duration) : d->v_frame;
+					ossys_vdec_lavc_passing(vx, at + dur <= d->skip_until);
+					ossys_vdec_lavc_send(vx, cc, p);
+				} else {
+					avcodec_send_packet(cc, p);
+				}
 			}
 			av_packet_free(&p);
 		} else if (d->eof && !*sent_null) {
@@ -1555,8 +1565,8 @@ static void stop(struct media *m);
  * pictures skipped (packets not decoded, to keep up with the clock: keep_up), what is skipped now and the most
  * that was (0 nothing, 1 the loop filter of pictures nothing is predicted from, 2 those pictures, 3 all but key
  * pictures), and gaps, the times the sound device was found empty with sound still to play. All since the source
- * was loaded. And browser, the pictures the browser's own decoder gave (0 unless WebDog was started with
- * OSSYS_WEBCODECS=1: ADR 0158). */
+ * was loaded. And browser, the pictures the browser's own decoder gave (0 where WebDog's own decodes: ADR
+ * 0158), and copied, how many of those (of every element's) were copied into WebDog. */
 static void stats_say(struct media *m, const char *when)
 {
 	struct dec *d = m->d;
@@ -1584,13 +1594,13 @@ static void stats_say(struct media *m, const char *when)
 #define MEAN(s) ((s).n > 0 ? (s).sum / (s).n : 0.0)
 	fprintf(stderr, "media-stats: %s video=%dx%d as=%dx%d threads=%d played=%.2f decoded=%u shown=%u dropped=%u "
 		"fps=%.1f first=%.0f late=%.1f/%.1f demux=%u/%.2f/%.1f decode=%u/%.2f/%.1f convert=%u/%.2f/%.1f "
-		"paint=%u/%.2f/%.1f pick=%u/%.3f/%.2f skipped=%u skip=%d/%d gaps=%u browser=%ld\n",
+		"paint=%u/%.2f/%.1f pick=%u/%.3f/%.2f skipped=%u skip=%d/%d gaps=%u browser=%ld copied=%ld\n",
 		when, m->vw, m->vh, w, h, threads, span, dc.n, m->st_shown, m->st_dropped + late,
 		span > 0 ? m->st_shown / span : 0.0, m->st_t0 > 0 ? (m->st_t0 - m->st_load) * 1e3 : 0.0,
 		m->st_shown > 0 ? m->st_late * 1e3 / m->st_shown : 0.0, m->st_late_max * 1e3,
 		dm.n, MEAN(dm), dm.max, dc.n, MEAN(dc), dc.max, cv.n, MEAN(cv), cv.max,
 		m->st_paint.n, MEAN(m->st_paint), m->st_paint.max, m->st_pick.n, MEAN(m->st_pick), m->st_pick.max,
-		packets > dc.n ? packets - dc.n : 0, skip, most, gaps, browser);
+		packets > dc.n ? packets - dc.n : 0, skip, most, gaps, browser, ossys_vdec_lavc_copied());
 #undef MEAN
 }
 

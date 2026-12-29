@@ -7,7 +7,7 @@
 // docs/ref/webdog.md) is played from its start to its end, muted, in a box of WEBDOG_MEDIA_BENCH_BOX (896x504), by each
 // program of WEBDOG_MEDIA_BENCH_PROGRAMS in turn ("label=path" or "label=image", separated by commas, a label
 // optionally followed by ":N" for WEBDOG_MEDIA_THREADS=N; "new=image" if not given), so that two builds are measured
-// alternately in one desktop (WEBDOG_MEDIA_BENCH_ENV adds to WebDog's environment, as "WEBDOG_MEDIA_SLOW=60", or "OSSYS_WEBCODECS=1" for the browser's own decoder, whose pictures the last column counts). WebDog runs with WEBDOG_MEDIA_STATS set and its last "media-stats:" line makes the row
+// alternately in one desktop (WEBDOG_MEDIA_BENCH_ENV adds to WebDog's environment, as "WEBDOG_MEDIA_SLOW=60", or "OSSYS_WEBCODECS=0" for WebDog's own decoder: the browser's is used otherwise, and the last column counts its pictures). WebDog runs with WEBDOG_MEDIA_STATS set and its last "media-stats:" line makes the row
 // (media.c's stats_say; nsfb-sdl2.c's "present-stats:" the presents). The clips and programs reach the desktop from this
 // test, answered at the page's own origin, and are fetched in a Terminal by Python with the browser's own fetch (ossys.net).
 import { expect, test } from "@playwright/test";

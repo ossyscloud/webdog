@@ -123,8 +123,8 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   await put("/home/v.mp4", "late.mp4");
   await put("/home/a.ogg", "tone.ogg");
   await sh(page, term, `printf '%s\\n' '<html><body style="margin:0;background:#fff"><video id=v src=v.mp4 width=48 height=36></video><div id=s style="width:200px;height:40px;background:#888"></div>' '<script>var v = document.getElementById("v"), s = document.getElementById("s"); var a = new Audio("a.ogg"), early = 0; a.loop = true; v.play().then(function () { early++; }, function () { }); v.addEventListener("ended", function () { s.style.background = v.currentTime > 1.5 && !early ? "#00a000" : "#a000a0"; }); v.addEventListener("error", function () { s.style.background = "#c00000"; }); document.addEventListener("click", function () { v.play(); a.play(); }, { once: true });</script></body></html>' > /home/m.html`);
-  // (WEBDOG_MEDIA_STATS: what playing cost is said in its log, /tmp/WebDog.log)
-  await sh(page, term, "WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' file:///home/m.html &");
+  // (WEBDOG_MEDIA_STATS: what playing cost is said in its log, /tmp/WebDog.log. By WebDog's own decoder, whatever the browser takes.)
+  await sh(page, term, "OSSYS_WEBCODECS=0 WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' file:///home/m.html &");
   const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
   await expect(win).toBeVisible({ timeout: 60_000 });
   const canvas = win.locator("canvas");
@@ -174,7 +174,7 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   // (A decoder too slow for the clip, WEBDOG_MEDIA_SLOW=400: each picture costs 400 ms more, so its 20 would take 8 s and
   // the last be shown nearly 6 s after its time. Pictures are left out instead: the summary counts them, and the latest
   // picture shown was far less late than that.)
-  await sh(page, term, "printf '%s\\n' '<video muted autoplay src=v.mp4></video>' > /home/k.html; WEBDOG_MEDIA_STATS=1 WEBDOG_MEDIA_SLOW=400 '/apps/Internet/!WebDog/!Run' file:///home/k.html &");
+  await sh(page, term, "printf '%s\\n' '<video muted autoplay src=v.mp4></video>' > /home/k.html; OSSYS_WEBCODECS=0 WEBDOG_MEDIA_STATS=1 WEBDOG_MEDIA_SLOW=400 '/apps/Internet/!WebDog/!Run' file:///home/k.html &");
   await expect(win).toBeVisible({ timeout: 60_000 });
   await page.waitForTimeout(8000);
   await win.locator(".close").click();
@@ -188,14 +188,13 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
 // by piece (media/mse-v.mp4: H.264 in four fragments of a second, 64 by 48, its hue turning 90 degrees a second, carried in
 // the page itself), then says it has ended. The picture must change as it plays (at least two of red, green and blue seen),
 // the page's strip turn green when it ends past 3.5 s, and the summary in the log say pictures were shown. Then the same
-// with the browser's own video decoder turned on by WebDog's own choice, experimental_browser_video_decoder:1 in
-// ~/.webdog/Choices (ADR 0158, the base's vdec_lavc.c; WebDog reads it as it starts and starts itself again with
-// OSSYS_WEBCODECS=1 in its environment, which nothing here sets): the pictures are that decoder's (`browser=` in the
-// summary), and as shipped, with neither the choice nor Configure's tick, none is.
-// The last two: Configure's tick (`video.browser-decoder`, ADR 0159) turns it on too, and the choice at 0 keeps it off then.
-for (const [tick, choice, browsers] of [["off", "", false], ["off", "1", true], ["on", "", true], ["on", "0", false]] as const) test(`WebDog plays a clip that a page streams through a MediaSource, the browser's own decoder's tick ${tick}${choice ? ` and WebDog's choice ${choice}` : ""}`, async ({ page }) => {
+// by each setting of whose decoder it is (ADR 0158, 0159; `browser=` in the summary counts the browser's pictures): the
+// browser's as shipped, with nothing set; WebDog's with Configure's tick off (`video.browser-decoder`); and WebDog's own choice,
+// experimental_browser_video_decoder in ~/.webdog/Choices, before the tick either way (at 1 with the tick off, WebDog
+// starts itself again with OSSYS_WEBCODECS=1 in its environment).
+for (const [tick, choice, browsers] of [["on", "", true], ["off", "", false], ["off", "1", true], ["on", "0", false]] as const) test(`WebDog plays a clip that a page streams through a MediaSource, the browser's own decoder's tick ${tick}${choice ? ` and WebDog's choice ${choice}` : ""}`, async ({ page }) => {
   test.setTimeout(240_000);
-  if (tick === "on") await page.addInitScript(() => { localStorage.setItem("ossys-options", JSON.stringify([["video.browser-decoder", "on"]])); });
+  if (tick === "off") await page.addInitScript(() => { localStorage.setItem("ossys-options", JSON.stringify([["video.browser-decoder", "off"]])); });
   await boot(page);
   const term = await openTerminal(page);
   const clip = readFileSync(new URL("media/mse-v.mp4", import.meta.url)).toString("base64");
@@ -258,4 +257,48 @@ v.play();
   expect(Number(shown[1]), shown[0]).toBeGreaterThan(20);
   if (browsers) expect(Number(shown[2]), shown[0]).toBeGreaterThan(20);
   else expect(Number(shown[2]), shown[0]).toBe(0);
+});
+
+// Seeking, by the browser's decoder: three places, each with seven pictures between it and the key frame before it
+// (media/mse-v.mp4, whose times begin at 0.2 s), first in the clip as a file, then from a MediaSource given all of it. The pictures passed
+// over on the way stay in the browser, and `copied=` in the summary counts none of them; and the last place is right
+// (the clip's hue turns 90 degrees a second: at 3.95 s it is crimson, at the key frame before it violet).
+test("a seek in WebDog's video copies only the pictures it shows, in a file and in a MediaSource", async ({ page }) => {
+  test.setTimeout(240_000);
+  await boot(page);
+  const term = await openTerminal(page);
+  const clip = readFileSync(new URL("media/mse-v.mp4", import.meta.url)).toString("base64");
+  const html = `<html><body style="margin:0;background:#fff"><video id=v muted width=256 height=192></video><div id=s style="width:200px;height:40px;background:#888"></div><script>
+var v = document.getElementById("v"), s = document.getElementById("s"), u = Uint8Array.from(atob("${clip}"), function (c) { return c.charCodeAt(0); }), to = [1.95, 2.95, 3.95];
+function next() { if (to.length) v.currentTime = to.shift(); else s.style.background = "#00a000"; }
+v.addEventListener("seeked", function () { setTimeout(next, 200); });
+v.addEventListener("error", function () { s.style.background = "#c00000"; });
+if (location.search === "?file") { v.addEventListener("loadeddata", next, { once: true }); v.src = "seek.mp4"; }
+else { var ms = new MediaSource(); ms.addEventListener("sourceopen", function () {
+  var sb = ms.addSourceBuffer('video/mp4; codecs="avc1.64000a"');
+  sb.addEventListener("updateend", function () { ms.endOfStream(); next(); }, { once: true }); sb.appendBuffer(u);
+}); v.src = URL.createObjectURL(ms); }
+</script>`;
+  for (const [path, b64] of [["seek.html", Buffer.from(html).toString("base64")], ["seek.mp4", clip]] as const) {
+    await sh(page, term, ": > /home/s.b64");
+    for (let i = 0; i < b64.length; i += 2000) await sh(page, term, `printf %s '${b64.slice(i, i + 2000)}' >> /home/s.b64`);
+    expect(await sh(page, term, `base64 -d /home/s.b64 > /home/${path} && echo ok`)).toBe("ok\n");
+  }
+  const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
+  for (const from of ["?file", "?mse"]) {
+    await sh(page, term, `WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' 'file:///home/seek.html${from}' &`);
+    await expect(win).toBeVisible({ timeout: 60_000 });
+    const count = () => win.locator("canvas").evaluate((c) => {
+      const d = (c as HTMLCanvasElement).getContext("2d")!.getImageData(0, 0, 256, 300).data, n = { red: 0, done: 0 };
+      for (let i = 0; i < d.length; i += 4) { if (d[i + 1] === 160 && d[i] === 0 && d[i + 2] === 0) n.done++; else if (d[i]! > 235 && d[i + 1]! < 40 && d[i + 2]! < 130) n.red++; }
+      return n;
+    });
+    await expect.poll(async () => { const { red, done } = await count(); return done > 6000 && red > 256 * 192 * 0.8; }, { timeout: 60_000 }).toBe(true);
+    await win.locator(".close").click();
+    await expect(win).toHaveCount(0, { timeout: 20_000 });
+    await term.click({ position: { x: 80, y: 80 } });
+    const said = await sh(page, term, "grep 'media-stats: ' /tmp/WebDog.log | tail -1"), [, browsers, copied] = /browser=(\d+) copied=(\d+)/.exec(said) ?? [];
+    expect(Number(copied), said).toBeGreaterThan(2);
+    expect(Number(browsers) - Number(copied), said).toBeGreaterThanOrEqual(21);
+  }
 });

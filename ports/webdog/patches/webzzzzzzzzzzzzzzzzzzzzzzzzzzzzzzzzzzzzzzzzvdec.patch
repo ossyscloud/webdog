@@ -4,12 +4,12 @@
   * or "never" (none) */
  NSOPTION_STRING(autoplay, "muted")
  
-+/** (OSSys) Experimental: video is decoded by the browser OSSys runs in (its
-+ * own decoder, WebCodecs) where that browser will take the stream, in place
-+ * of the decoder built into WebDog, which still takes over if the browser's
-+ * fails. 1 or 0, on or off; not set (-1), Configure's tick decides. Read when
-+ * WebDog starts: the front end's main starts the program again with
-+ * OSSYS_WEBCODECS=1 in its environment. */
++/** (OSSys) Whether video is decoded by the browser OSSys runs in (its own
++ * decoder, WebCodecs) where that browser will take the stream, in place of
++ * the decoder built into WebDog, which still takes over if the browser's
++ * fails. 1 or 0, on or off; not set (-1), Configure's tick decides (on as
++ * shipped). Read when WebDog starts: with 1 and no tick, main starts the
++ * program again with OSSYS_WEBCODECS=1 in its environment. */
 +NSOPTION_INTEGER(experimental_browser_video_decoder, -1)
 +
  /** Whether to allow Author level CSS. */
