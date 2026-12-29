@@ -13,6 +13,9 @@ f -f lavfi -i "color=c=red:s=64x48:r=10:d=3,hue=h=t*120" -f lavfi -i "sine=f=440
 # 2 s, no sound, its index (moov) at the end of the file
 f -f lavfi -i "color=c=blue:s=64x48:r=10:d=2,hue=h=t*120" -c:v mpeg4 -q:v 5 /m/late.mp4
 f -f lavfi -i "color=c=green:s=64x48:r=10:d=2" -c:v mpeg4 -q:v 5 /m/clip.mkv
+# pictures for 1.2 s, sound for the first 0.4 s of them
+f -f lavfi -i "color=c=red:s=64x48:r=10:d=1.2,hue=h=t*120" -f lavfi -i "sine=f=440:r=22050:d=0.4" \
+  -c:v mpeg4 -q:v 5 -c:a aac -b:a 16k -ac 1 -movflags +faststart /m/tail.mp4
 # 1 s of a 440 Hz tone: WAV, Ogg Vorbis, WebM Opus
 f -f lavfi -i "sine=f=440:r=22050:d=1" -c:a pcm_s16le /m/tone.wav
 f -f lavfi -i "sine=f=440:r=22050:d=1" -c:a libvorbis -q:a 0 /m/tone.ogg

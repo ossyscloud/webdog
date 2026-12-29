@@ -31,7 +31,8 @@
  * threads of its own: video_threads), converts pictures to the painter's
  * pixels, at the size they are drawn at, in four slots and writes sound to
  * /dev/dsp (non-blocking, so the one thread does both). The clock is the sound's (what was written less
- * what the device still holds), else the wall's. The main thread looks
+ * what the device still holds), else the wall's: with no sound, and after the
+ * last of it. The main thread looks
  * every 15 ms while anything is going on (never for a page without media,
  * nor for media paused and loaded): it shows the latest picture due, and
  * tells the script side by events.
@@ -1409,8 +1410,13 @@ static void *dec_thread(void *p)
 				end = fmax(end, d->dsp >= 0 ? written : d->a_end);
 			pthread_mutex_lock(&d->lock);
 			if (playing && d->dsp >= 0 && d->wrote && d->cur_serial == d->seek_serial) {
-				d->clock_pts = written - dsp_delay(d) / (double) d->bps;
-				d->clock_t = now();
+				/* (once the last of the sound has been heard the clock runs on by the wall's: pictures that go on
+				 * longer than the sound are shown, and the end comes) */
+				int delay = dsp_delay(d);
+				if (delay > 0 || !d->a_done || d->pcm_cur < d->pcm_len) {
+					d->clock_pts = written - delay / (double) d->bps;
+					d->clock_t = now();
+				}
 			}
 			/* (a seek is done once a picture of it, or its sound, is there, or at the end) */
 			if (d->done_serial != d->cur_serial && (d->ready || drained || d->eof))

@@ -302,3 +302,70 @@ else { var ms = new MediaSource(); ms.addEventListener("sourceopen", function ()
     expect(Number(browsers) - Number(copied), said).toBeGreaterThanOrEqual(21);
   }
 });
+
+// Sound that ends before the pictures (media/tail.mp4: 0.4 s of sound, 1.2 s of pictures): the clock was the sound's and
+// stood still at its end, so `ended` never came. As a file: paused and played again in the part without sound, played to the
+// end, from a place past the sound, and round twice as a loop; then from a MediaSource with a second of sound and two of
+// pictures, and the other way about. The strip turns green after all of it; its blue says which step was wrong.
+test("WebDog's video ends when its pictures go on longer than its sound, and the other way about", async ({ page }) => {
+  test.setTimeout(240_000);
+  await boot(page);
+  await page.locator("#iconbar").click({ position: { x: 5, y: 5 } }); // (the user's gesture, for the page's AudioContext)
+  const term = await openTerminal(page);
+  const clip = (name: string) => readFileSync(new URL(`media/${name}`, import.meta.url)).toString("base64");
+  const html = `<html><body style="margin:0;background:#fff"><video id=v muted width=64 height=48></video><div id=s style="width:200px;height:40px;background:#888"></div><script>
+var v = document.getElementById("v"), s = document.getElementById("s"), step = 0;
+function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+function told(name) { return new Promise(function (r) { v.addEventListener(name, r, { once: true }); }); }
+function check(ok) { step++; if (!ok) throw step; }
+function near(t) { return v.ended && Math.abs(v.currentTime - t) < 0.15; }
+function parts(b64) {
+  var u = Uint8Array.from(atob(b64), function (c) { return c.charCodeAt(0); }), out = [], start = 0;
+  for (var o = 0; o + 8 <= u.length; o += ((u[o] << 24) | (u[o + 1] << 16) | (u[o + 2] << 8) | u[o + 3]) >>> 0) {
+    var t = String.fromCharCode(u[o + 4], u[o + 5], u[o + 6], u[o + 7]);
+    if (t === "moof" || t === "mfra") { out.push(u.slice(start, o)); start = o; }
+  }
+  return out;
+}
+async function stream(video, sound) {
+  var ms = new MediaSource(), open = new Promise(function (r) { ms.addEventListener("sourceopen", r, { once: true }); });
+  v.src = URL.createObjectURL(ms); await open;
+  var of = [['video/mp4; codecs="avc1.64000a"', parts("${clip("mse-v.mp4")}"), video], ['audio/mp4; codecs="mp4a.40.2"', parts("${clip("mse-a.mp4")}"), sound]];
+  of.forEach(function (x) { x.push(ms.addSourceBuffer(x[0])); });
+  for (var k = 0; k < 2; k++) for (var i = 0; i <= of[k][2]; i++) {
+    var done = new Promise(function (r) { of[k][3].addEventListener("updateend", r, { once: true }); });
+    of[k][3].appendBuffer(of[k][1][i]); await done;
+  }
+  ms.endOfStream(); v.play(); await told("ended");
+}
+(async function () {
+  v.src = "tail.mp4"; v.play();
+  while (v.currentTime < 0.7) await sleep(20);
+  v.pause(); var at = v.currentTime; await sleep(300); check(v.currentTime === at && !v.ended);
+  v.play(); await told("ended"); check(near(1.2));
+  v.currentTime = 0.9; await told("seeked"); check(!v.ended); v.play(); await told("ended"); check(near(1.2));
+  v.loop = true; v.play();
+  for (var turns = 0, last = 0; turns < 2; last = v.currentTime) { await sleep(20); if (v.currentTime < last - 0.5) turns++; }
+  check(!v.ended); v.loop = false; await told("ended"); check(near(1.2));
+  await stream(2, 1); check(near(2.2));
+  await stream(1, 2); check(near(2));
+  s.style.background = "#00a000";
+})().catch(function (n) { s.style.background = "rgb(192,0," + (n > 0 ? n : 99) + ")"; });
+</script>`;
+  for (const [path, b64] of [["tail.html", Buffer.from(html).toString("base64")], ["tail.mp4", clip("tail.mp4")]] as const) {
+    await sh(page, term, ": > /home/s.b64");
+    for (let i = 0; i < b64.length; i += 2000) await sh(page, term, `printf %s '${b64.slice(i, i + 2000)}' >> /home/s.b64`);
+    expect(await sh(page, term, `base64 -d /home/s.b64 > /home/${path} && echo ok`)).toBe("ok\n");
+  }
+  await sh(page, term, "'/apps/Internet/!WebDog/!Run' file:///home/tail.html &");
+  const canvas = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') }).locator("canvas");
+  await expect(canvas).toBeVisible({ timeout: 60_000 });
+  // (the strip's colour, once it is one of the two: 6000 pixels or more of it)
+  const strip = () => canvas.evaluate((c) => {
+    const d = (c as HTMLCanvasElement).getContext("2d")!.getImageData(0, 0, 256, 300).data, n = new Map<string, number>();
+    for (let i = 0; i < d.length; i += 4) { const k = `${d[i]},${d[i + 1]},${d[i + 2]}`; n.set(k, (n.get(k) ?? 0) + 1); }
+    return [...n].find(([k, count]) => count > 6000 && /^(0,160,0|192,0,\d+)$/.test(k))?.[0] ?? "";
+  });
+  await expect.poll(strip, { timeout: 60_000 }).not.toBe("");
+  expect(await strip()).toBe("0,160,0");
+});
