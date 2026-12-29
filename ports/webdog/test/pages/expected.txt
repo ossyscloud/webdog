@@ -87,6 +87,7 @@ events.EventTarget-prototype
 events.EventTarget-one-prototype
 events.EventTarget-prototype-added
 events.EventTarget-subclass
+events.no-handler
 events.kept-target
 events.window-onload-once
 events.img-load-once
@@ -1276,3 +1277,9 @@ mse.source-close
 msequota.quota
 msequota.evicts
 msequota.remove
+conns.all-come
+conns.room-left
+early.answers-after
+early.drawn-while-loading
+ahead.stops
+ahead.goes-on

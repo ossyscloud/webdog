@@ -1,0 +1,293 @@
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -38,6 +38,7 @@
+ #include <strings.h>
+ #include <time.h>
+ #include <sys/stat.h>
++#include <unistd.h>
+ 
+ #include <libwapcaplet/libwapcaplet.h>
+ #include <nsutils/time.h>
+@@ -268,6 +269,10 @@
+ 	long http_code; /**< HTTP result code from cURL. */
+ 
+ 	uint64_t last_progress_update;	/**< Time of last progress update */
++	bool parked;	/**< OSSys: refused a connection, and waiting to ask again */
++	int refused;	/**< OSSys: how often it was refused one, */
++	uint64_t refused_since; /**< and when first */
++	struct curl_fetch_info *parked_next;
+ 	int cert_depth; /**< deepest certificate in use */
+ 	struct cert_info cert_data[MAX_CERT_DEPTH]; /**< HTTPS certificate data */
+ };
+@@ -305,6 +310,43 @@
+ /** Interlock to prevent initiation during callbacks */
+ static bool inside_curl = false;
+ 
++/* OSSys: working within a limit on connections.
++ *
++ * A site's relay holds each account to a number of connections at once (8, say), over all its programs, and refuses
++ * one more at once: connect() then fails with EMFILE. libcurl keeps idle connections for the next request to their
++ * hosts, so a page of many hosts soon held every connection there was, idle, and each later host's fetch failed.
++ *
++ * Nothing says beforehand what the limit is, so it is found: until a connection is refused so, everything is as the
++ * options have it. Then the fetch is not failed but parked; a moment later, when those refused with it have been let
++ * go, the connections still held are what there was room for, and three quarters of them (6 of 8: the rest is other
++ * programs') become the most libcurl holds, which closes the oldest idle one when another host needs a connection,
++ * and the most fetches made at once; and the parked ones are begun again. A minute with none refused raises it by one.
++ */
++/** The connections open now. */
++static int conns_open;
++/** The least open since the refusal being looked at (an attempt under way is open too, and is closed when refused). */
++static int conns_least;
++/** The most held, as the options have it and now. */
++static int conns_most, conns_limit;
++/** The option max_fetchers as it was given. */
++static int fetchers_most;
++/** The fetches libcurl has. */
++static int fetches_running;
++/** The fetches parked, in the order they were refused. */
++static struct curl_fetch_info *parked;
++static void conns_settle(void *p);
++/** A refusal is waiting to be looked at (conns_settle), */
++static bool conns_settling;
++/** how many were looked at with nothing fetched between, */
++static int conns_rounds;
++/** and when the limit last changed. */
++static uint64_t conns_changed;
++
++/** A fetch refused so often, for so long, has failed. */
++#define REFUSED_MOST 12
++#define REFUSED_MS 30000
++#define CONNS_RAISE_MS 60000
++
+ 
+ /**
+  * Initialise a cURL fetcher.
+@@ -337,6 +379,7 @@
+ 		      "All cURL fetchers finalised, closing down cURL");
+ 
+ 		curl_easy_cleanup(fetch_blank_curl);
++		guit->misc->schedule(-1, conns_settle, NULL);
+ 
+ 		codem = curl_multi_cleanup(fetch_curl_multi);
+ 		if (codem != CURLM_OK)
+@@ -454,6 +497,8 @@
+ 	fetch->sent_ssl_chain = false;
+ 	fetch->had_headers = false;
+ 	fetch->abort = false;
++	fetch->parked = false;
++	fetch->refused = 0;
+ 	fetch->stopped = false;
+ 	fetch->only_2xx = false;
+ 	fetch->downgrade_tls = false;
+@@ -1313,6 +1358,94 @@
+ 	return CURLE_OK;
+ }
+ 
++/** A connection's socket was made (libcurl's sockopt callback). */
++static int conn_opened(void *p, curl_socket_t fd, curlsocktype purpose)
++{
++	conns_open++;
++	return CURL_SOCKOPT_OK;
++}
++
++/** A connection's socket is to be closed. */
++static int conn_closed(void *p, curl_socket_t fd)
++{
++	if (--conns_open < conns_least)
++		conns_least = conns_open;
++	return close(fd);
++}
++
++/** Sets the most connections held, and with it the most fetches made at once (the rest wait in fetch.c's queue). */
++static void conns_set_limit(int n)
++{
++	conns_limit = n;
++	nsu_getmonotonic_ms(&conns_changed);
++	curl_multi_setopt(fetch_curl_multi, CURLMOPT_MAXCONNECTS, (long) n);
++	curl_multi_setopt(fetch_curl_multi, CURLMOPT_MAX_TOTAL_CONNECTIONS, (long) n);
++	nsoption_set_int(max_fetchers, n < fetchers_most ? n : fetchers_most);
++	NSLOG(netsurf, INFO, "at most %d connections at once", n);
++}
++
++/** Begins parked fetches again, as many as there is room for. Never called from inside libcurl. */
++static void conns_release(void)
++{
++	while (parked != NULL && !conns_settling && fetches_running < conns_limit) {
++		struct curl_fetch_info *f = parked;
++		CURLMcode codem;
++
++		parked = f->parked_next;
++		f->parked = false;
++		codem = curl_multi_add_handle(fetch_curl_multi, f->curl_handle);
++		assert(codem == CURLM_OK || codem == CURLM_CALL_MULTI_PERFORM);
++		fetches_running++;
++	}
++}
++
++/** (Scheduled, a moment after a connection was refused:) what is held now is what there was room for. */
++static void conns_settle(void *p)
++{
++	int n = conns_least - conns_least / 4;
++
++	conns_settling = false;
++	conns_rounds++;
++	if (n < 2)
++		n = 2;
++	if (n < conns_limit)
++		conns_set_limit(n);
++	else
++		nsu_getmonotonic_ms(&conns_changed);
++	conns_release();
++}
++
++/** Whether a fetch failed because there may be no more connections now: it is then parked, to be begun again. */
++static bool conns_refused(struct curl_fetch_info *f)
++{
++	struct curl_fetch_info **at;
++	uint64_t now;
++	long os = 0;
++
++	if (curl_easy_getinfo(f->curl_handle, CURLINFO_OS_ERRNO, &os) != CURLE_OK || os != EMFILE)
++		return false;
++	nsu_getmonotonic_ms(&now);
++	if (f->refused == 0)
++		f->refused_since = now;
++	if (++f->refused > REFUSED_MOST && now - f->refused_since > REFUSED_MS)
++		return false;
++	NSLOG(netsurf, INFO, "no connection to be had for %s: waiting", nsurl_access(f->url));
++
++	curl_multi_remove_handle(fetch_curl_multi, f->curl_handle);
++	fetches_running--;
++	f->parked = true;
++	f->parked_next = NULL;
++	for (at = &parked; *at != NULL; at = &(*at)->parked_next)
++		;
++	*at = f;
++	if (!conns_settling) {
++		conns_settling = true;
++		conns_least = conns_open;
++		guit->misc->schedule(200 << (conns_rounds < 3 ? conns_rounds : 3), conns_settle, NULL);
++	}
++	return true;
++}
++
+ /**
+  * Initiate a fetch from the queue.
+  *
+@@ -1323,6 +1456,8 @@
+ static bool
+ fetch_curl_initiate_fetch(struct curl_fetch_info *fetch, CURL *handle)
+ {
++	uint64_t now;
++
+ 	CURLcode code;
+ 	CURLMcode codem;
+ 
+@@ -1341,6 +1476,13 @@
+ 	/* add to the global curl multi handle */
+ 	codem = curl_multi_add_handle(fetch_curl_multi, fetch->curl_handle);
+ 	assert(codem == CURLM_OK || codem == CURLM_CALL_MULTI_PERFORM);
++	fetches_running++;
++
++	if (conns_limit < conns_most) {
++		nsu_getmonotonic_ms(&now);
++		if (now - conns_changed > CONNS_RAISE_MS)
++			conns_set_limit(conns_limit + 1);
++	}
+ 
+ 	return true;
+ }
+@@ -1444,10 +1586,19 @@
+ 	NSLOG(netsurf, INFO, "fetch %p, url '%s'", f, nsurl_access(f->url));
+ 
+ 	if (f->curl_handle) {
+-		/* remove from curl multi handle */
+-		codem = curl_multi_remove_handle(fetch_curl_multi,
+-				f->curl_handle);
+-		assert(codem == CURLM_OK);
++		if (f->parked) {
++			struct curl_fetch_info **at = &parked;
++			while (*at != f)
++				at = &(*at)->parked_next;
++			*at = f->parked_next;
++			f->parked = false;
++		} else {
++			/* remove from curl multi handle */
++			codem = curl_multi_remove_handle(fetch_curl_multi,
++					f->curl_handle);
++			assert(codem == CURLM_OK);
++			fetches_running--;
++		}
+ 		/* Put this curl handle into the cache if wanted. */
+ 		fetch_curl_cache_handle(f->curl_handle, f->host);
+ 		f->curl_handle = 0;
+@@ -1466,7 +1617,7 @@
+ 	assert(f);
+ 	NSLOG(netsurf, INFO, "fetch %p, url '%s'", f, nsurl_access(f->url));
+ 	if (f->curl_handle) {
+-		if (inside_curl) {
++		if (inside_curl && !f->parked) {
+ 			NSLOG(netsurf, DEBUG, "Deferring cleanup");
+ 			f->abort = true;
+ 		} else {
+@@ -1589,6 +1740,7 @@
+ 	bool error = false;
+ 	bool cert = false;
+ 	bool abort_fetch;
++	bool full = false;
+ 	struct curl_fetch_info *f;
+ 	char **_hideous_hack = (char **) (void *) &f;
+ 	CURLcode code;
+@@ -1601,6 +1753,14 @@
+ 	abort_fetch = f->abort;
+ 	NSLOG(netsurf, INFO, "done %s", nsurl_access(f->url));
+ 
++	if (result == CURLE_COULDNT_CONNECT && !abort_fetch) {
++		if (conns_refused(f))
++			return;
++		full = f->refused > REFUSED_MOST;
++	} else if (result == CURLE_OK) {
++		conns_rounds = 0;
++	}
++
+ 	if ((abort_fetch == false) &&
+ 	    (result == CURLE_OK ||
+ 	     ((result == CURLE_WRITE_ERROR) && (f->stopped == false)))) {
+@@ -1677,7 +1837,8 @@
+ 
+ 		default:
+ 			msg.type = FETCH_ERROR;
+-			msg.data.error = curl_easy_strerror(result);
++			msg.data.error = full ? "The network relay gives no more connections: too many are open at once" :
++				curl_easy_strerror(result);
+ 		}
+ 
+ 		fetch_send_callback(&msg, f->fetch_handle);
+@@ -1763,6 +1924,7 @@
+ 		curl_msg = curl_multi_info_read(fetch_curl_multi, &queue);
+ 	}
+ 	inside_curl = false;
++	conns_release();
+ }
+ 
+ 
+@@ -2046,6 +2208,9 @@
+ 		int maxconnects = nsoption_int(max_fetchers) +
+ 				nsoption_int(max_cached_fetch_handles);
+ 
++		fetchers_most = nsoption_int(max_fetchers);
++		conns_most = conns_limit = maxconnects;
++
+ #undef SETOPT
+ #define SETOPT(option, value) \
+ 	mcode = curl_multi_setopt(fetch_curl_multi, option, value);	\
+@@ -2088,6 +2253,8 @@
+ 	/* Currently we explode if curl uses HTTP2, so force 1.1. */
+ 	SETOPT(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+ 
++	SETOPT(CURLOPT_SOCKOPTFUNCTION, conn_opened);
++	SETOPT(CURLOPT_CLOSESOCKETFUNCTION, conn_closed);
+ 	SETOPT(CURLOPT_WRITEFUNCTION, fetch_curl_data);
+ 	SETOPT(CURLOPT_HEADERFUNCTION, fetch_curl_header);
+ 	SETOPT(NSCURLOPT_PROGRESS_FUNCTION, fetch_curl_progress);

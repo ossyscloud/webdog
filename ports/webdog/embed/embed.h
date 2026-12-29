@@ -36,9 +36,11 @@ struct nsurl;
 void embed_set_identity(const char *origin);
 
 /**
- * The player page for an address, if it is one that has one and there is an
- * identity to give: about:youtube/<id> for a YouTube watch address
- * (about:youtube-nocookie/<id> for an embed address of youtube-nocookie.com).
+ * The page to show in place of an address, if there is one and there is an
+ * identity to give: for a video's page, the site's own watch page, which the
+ * player is put in (embed_frame_for; NULL when the address is that one), or
+ * about:youtube/<id> with the option video_player_page; for an embed address,
+ * about:youtube/<id>, or about:youtube-nocookie/<id> for youtube-nocookie.com's.
  *
  * \return a new reference, or NULL
  */
@@ -56,7 +58,24 @@ bool embed_from_player(struct nsurl *referrer);
  *
  * \return a new reference, or NULL
  */
-struct nsurl *embed_referrer(struct nsurl *page);
+struct nsurl *embed_referrer(struct nsurl *page, struct nsurl *framed);
+
+/**
+ * The player to put in a page of the site's own: a watch address's (none when
+ * there is no identity). The option video_player_page says which of the two
+ * pages a video opens in, not what is in them.
+ *
+ * \param src       receives the frame's address
+ * \param places    receives selectors, separated by |, of where the page keeps
+ *                  its own player
+ * \param media     receives the domain the site's media comes from, which the
+ *                  page's own player, that does not play here, is not to ask
+ * \param below     receives a selector of what is under the player, where a
+ *                  link to our player page goes first
+ * \param page      receives the address of our player page for the video
+ */
+bool embed_frame_for(struct nsurl *url, char *src, size_t size,
+		const char **places, const char **media, const char **below, char *page, size_t page_size);
 
 /**
  * Whether an address is a player page's (about:youtube/..., about:youtube-nocookie/...).

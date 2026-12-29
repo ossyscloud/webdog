@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>reading ahead</title><script src="check.js"></script></head>
+<body>
+<script>
+// film.wav is 4 minutes of sound, 23 MB, from a server that takes ranges and sends as fast as it can: it is read about a
+// minute ahead of the place it is played at and no further, and on from there when that is nearly reached.
+var a = new Audio("/media/film.wav?ranges&key=ahead");
+a.muted = true;
+function end() { return a.buffered.length ? a.buffered.end(a.buffered.length - 1) : 0; }
+function until(ok, ms, then) { var t0 = Date.now(); (function look() { var v = ok(); if (v || Date.now() - t0 > ms) then(v); else setTimeout(look, 50); })(); }
+a.addEventListener("canplaythrough", function () {
+  until(function () { return a.networkState === 1; }, 8000, function () {
+    var held = end();
+    setTimeout(function () {
+      R("ahead.stops", held >= 60 && held < 150 && end() === held, held + " s held, then " + end() + ", of " + a.duration);
+      a.currentTime = held - 20;
+      a.play();
+      until(function () { return end() > held + 30 && a.buffered.length === 1 && a.networkState === 1; }, 8000, function (ok) {
+        fetch("/media-ranges?key=ahead").then(function (r) { return r.text(); }).then(function (t) {
+          R("ahead.goes-on", !!ok && end() < a.duration - 10 && /^whole\nbytes=\d+-$/.test(t), held + " then " + end() + " s, " + t.replace(/\n/g, " "));
+          a.pause();
+        });
+      });
+    }, 700);
+  });
+}, { once: true });
+</script>
+</body></html>

@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>few connections</title><script src="check.js"></script></head>
+<body>
+<script>
+// The runner's relay gives this page 8 connections at once and refuses the ninth, as a site's relay does (?many= is the
+// port of a server on every loopback address, so that each picture is another host's and wants a connection of its own).
+// Every picture comes all the same, from more hosts than there are connections, twice over; and the runner looks at how
+// many connections WebDog then holds: room is left for other programs.
+var port = /many=(\d+)/.exec(location.search)[1], hosts = 20;
+function round(k, then) {
+  var came = 0, failed = 0;
+  for (var i = 0; i < hosts; i++) {
+    var p = new Image();
+    p.onload = function () { came++; look(); };
+    p.onerror = function () { failed++; look(); };
+    p.src = "http://127.0.0." + (i + 2) + ":" + port + "/img/00c000.png?w=8&h=8&round=" + k;
+  }
+  function look() { if (came + failed === hosts) then(came); }
+}
+round(1, function (a) {
+  round(2, function (b) { R("conns.all-come", a === hosts && b === hosts, a + " and " + b + " of " + hosts); });
+});
+</script>
+</body></html>

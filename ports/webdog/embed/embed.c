@@ -51,10 +51,12 @@
 
 #include "utils/errors.h"
 #include "utils/nsurl.h"
+#include "utils/nsoption.h"
 #include "desktop/embed.h"
 
 #define PAGE "about:youtube/"
 #define PAGE_NC "about:youtube-nocookie/"
+#define WATCH "https://www.youtube.com/watch?"
 #define ID_LEN 11
 
 /** The identity: "http[s]://host[:port]", or "" for none. */
@@ -251,6 +253,49 @@ bool embed_is_page(nsurl *url)
 			strncmp(nsurl_access(url), PAGE_NC, strlen(PAGE_NC)) == 0);
 }
 
+/** Whether an address is of the site's own page for a video, which has a list beside it: not an embed address. */
+static bool has_own_page(nsurl *url)
+{
+	lwc_string *path = nsurl_get_component(url, NSURL_PATH);
+	bool embed = path != NULL && lwc_string_length(path) > strlen("/embed/") &&
+		memcmp(lwc_string_data(path), "/embed/", strlen("/embed/")) == 0;
+
+	if (path != NULL)
+		lwc_string_unref(path);
+	return !embed;
+}
+
+/** Whether an address is of the page we put a player in: www.youtube.com/watch?... */
+static bool is_watch_page(nsurl *url)
+{
+	return strncmp(nsurl_access(url), WATCH, strlen(WATCH)) == 0;
+}
+
+/* exported interface documented in desktop/embed.h */
+bool embed_frame_for(nsurl *url, char *src, size_t size, const char **places, const char **media, const char **below, char *page, size_t page_size)
+{
+	/* (where the site's page keeps its own player: the first of them that has a size) */
+	static const char where[] = "ytd-watch-flexy #full-bleed-container|ytd-watch-flexy #player-container-outer|#player-api";
+	char id[ID_LEN + 1];
+	unsigned long start;
+	bool nocookie;
+
+	if (identity[0] == '\0' || url == NULL || !is_watch_page(url) ||
+	    !video_of(url, false, id, &start, &nocookie))
+		return false;
+	if (start > 0) {
+		snprintf(src, size, "https://www.youtube.com/embed/%s?start=%lu", id, start);
+		snprintf(page, page_size, "%s%s?start=%lu", PAGE, id, start);
+	} else {
+		snprintf(src, size, "https://www.youtube.com/embed/%s", id);
+		snprintf(page, page_size, "%s%s", PAGE, id);
+	}
+	*places = where;
+	*media = "googlevideo.com";
+	*below = "ytd-watch-flexy #below";
+	return true;
+}
+
 /* exported interface documented in desktop/embed.h */
 nsurl *embed_page_for(nsurl *url)
 {
@@ -261,7 +306,15 @@ nsurl *embed_page_for(nsurl *url)
 
 	if (identity[0] == '\0' || url == NULL || !video_of(url, false, id, &start, &nocookie))
 		return NULL;
-	if (start > 0)
+	if (!nsoption_bool(video_player_page) && has_own_page(url)) {
+		/* (the site's own page, which the player is put in: embed_frame_for) */
+		if (is_watch_page(url))
+			return NULL;
+		if (start > 0)
+			snprintf(text, sizeof text, "%sv=%s&t=%lus", WATCH, id, start);
+		else
+			snprintf(text, sizeof text, "%sv=%s", WATCH, id);
+	} else if (start > 0)
 		snprintf(text, sizeof text, "%s%s?start=%lu", nocookie ? PAGE_NC : PAGE, id, start);
 	else
 		snprintf(text, sizeof text, "%s%s", nocookie ? PAGE_NC : PAGE, id);
@@ -294,12 +347,17 @@ bool embed_from_player(nsurl *referrer)
 }
 
 /* exported interface documented in desktop/embed.h */
-nsurl *embed_referrer(nsurl *page)
+nsurl *embed_referrer(nsurl *page, nsurl *framed)
 {
-	char text[sizeof identity + 2];
+	char text[sizeof identity + 2], id[ID_LEN + 1];
+	unsigned long start;
+	bool nocookie, ours = embed_is_page(page);
 	nsurl *who;
 
-	if (identity[0] == '\0' || !embed_is_page(page))
+	/* (the player we put in the site's own page is framed by us as well) */
+	if (!ours && page != NULL && framed != NULL && is_watch_page(page))
+		ours = video_of(framed, false, id, &start, &nocookie) && !has_own_page(framed);
+	if (identity[0] == '\0' || !ours)
 		return NULL;
 	snprintf(text, sizeof text, "%s/", identity);
 	if (nsurl_create(text, &who) != NSERROR_OK)

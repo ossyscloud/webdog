@@ -54,6 +54,8 @@
 // @property, at-rules inside one another, inset and selectors that never match; jsonmodules.html JSON and CSS modules.
 // diag.html checks that a script's error names what was missing (obj.a.go is not a function).
 // workers.html (with wkecho.js, wkmod.js) checks dedicated workers: messages, transfers, fetch, errors, terminate().
+// conns.html is loaded through a relay that gives 8 connections at once and refuses more: pictures from 20 hosts all come,
+// and room is left. ahead.html: a long file is read a minute ahead of the place it is played at, and on from there.
 // The server also makes fonts (/font/: DejaVu as TrueType, WOFF and WOFF2) and pictures (/img/rrggbb.png).
 // The checks named in pages/expected.txt must pass, or the run fails.
 import { createServer, type Server } from "node:http";
@@ -284,8 +286,8 @@ const preflights = new Map<string, number>();
 const metaSeen = new Map<string, string[]>();
 // (media.html: the Range of each request for a clip asked for with ?key=, by key)
 const mediaRanges = new Map<string, string[]>();
-function longWav(): Buffer {
-  const rate = 22050, n = rate * 10, b = Buffer.alloc(44 + n * 2);
+function longWav(rate = 22050, seconds = 10): Buffer {
+  const n = rate * seconds, b = Buffer.alloc(44 + n * 2);
   b.write("RIFF", 0); b.writeUInt32LE(36 + n * 2, 4); b.write("WAVEfmt ", 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20);
   b.writeUInt16LE(1, 22); b.writeUInt32LE(rate, 24); b.writeUInt32LE(rate * 2, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34);
   b.write("data", 36); b.writeUInt32LE(n * 2, 40);
@@ -305,6 +307,7 @@ function padMdat(mp4: Buffer, pad: number): Buffer {
   }
   return mp4;
 }
+let film: Buffer | undefined;
 const beacons = new Map<string, string>();
 const metaKept = (req: import("node:http").IncomingMessage, key: string) =>
   metaSeen.set(key, [...new Set([...(metaSeen.get(key) ?? []), ["dest", "mode", "site", "user"].map((n) => req.headers[`sec-fetch-${n}`] ?? "-").join(" ")])]);
@@ -380,14 +383,14 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
     const file = new URL(`../../../tests/media/${url.pathname.slice(7).replace(/[^a-z0-9.-]/gi, "")}`, import.meta.url);
     const types: Record<string, string> = { mp4: "video/mp4", mkv: "video/x-matroska", wav: "audio/wav", ogg: "audio/ogg", webm: "audio/webm" };
     // (long.wav is made here: 10 s of a 440 Hz tone, 22050 Hz, 16 bits, one channel: 441 kB, far more than FFmpeg reads
-    // through rather than seek)
-    const made = url.pathname === "/media/long.wav";
+    // through rather than seek; film.wav likewise, 4 minutes and 23 MB)
+    const made = url.pathname === "/media/long.wav" ? () => longWav() : url.pathname === "/media/film.wav" ? () => (film ??= longWav(48000, 240)) : undefined;
     if (!made && !existsSync(file)) { res.writeHead(404, { "content-type": "text/plain" }); res.end("not found"); return; }
     // (?chunked: no Content-Length, so a length guessed is no more than that. ?ranges: Accept-Ranges, and a Range of
     // bytes=N- answered with 206 (?ranges=ignored: said, and the whole sent all the same). ?rate=N: N bytes a second, in
     // tenths. ?key=K: each request's Range kept, for /media-ranges?key=K. ?pad=N: an MP4's mdat made N bytes longer at
     // its end (nothing refers to them), so that its index after it is far from its start.)
-    let body = made ? longWav() : readFileSync(file);
+    let body = made ? made() : readFileSync(file);
     const pad = Number(url.searchParams.get("pad") ?? 0);
     if (pad > 0) body = padMdat(body, pad);
     const type = types[url.pathname.split(".").pop()!] ?? "application/octet-stream";
@@ -418,6 +421,7 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
     return;
   }
   if (url.pathname === "/media-ranges") { res.writeHead(200, { "content-type": "text/plain" }); res.end((mediaRanges.get(url.searchParams.get("key") ?? "") ?? []).join("\n")); return; }
+  if (url.pathname === "/early.js") { setTimeout(() => { res.writeHead(200, { "content-type": "text/javascript" }); res.end("earlyScript();"); }, 2500); return; }
   if (url.pathname === "/data.json") { res.writeHead(200, { "content-type": "application/json" }); res.end('{"hello":"world","n":3}'); return; }
   // (/beacon?key=: keeps what a POST brought, "<type> <body>"; /beacon-seen?key= says it, or "-")
   if (url.pathname === "/beacon" || url.pathname === "/beacon-seen") {
@@ -513,6 +517,10 @@ const lanServer: Server = createServer(handler);
 if (lanAddress) await new Promise<void>((r) => lanServer.listen(0, lanAddress, r));
 const lanHost = lanAddress ? `${lanAddress}:${(lanServer.address() as { port: number }).port}` : "";
 
+// (conns.html: a server on every loopback address, 127.0.0.2 and so on, each a host of its own to a browser)
+const manyServer: Server = createServer(handler);
+const FEW = 8;
+
 if (argv.includes("--idle")) {
   await idle(listAfter("--idle"));
   server.close(); otherServer.close();
@@ -570,7 +578,7 @@ const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
 // (state.html: what stateInput saw of its inline SVG, hovered and after)
 let stateSvg = { hovered: -1, before: -1, left: -1, leftHovered: -1 };
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["forms.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []], ["media.html", []], ["mse.html", []], ["msequota.html", []] /* (media) */, ["composite.html", []] /* (composite) */, ["gaps15.html", []], ["parts.html", []], ["subgrid.html", []]] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["conns.html", []], ["early.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["forms.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []], ["media.html", []], ["ahead.html", []], ["mse.html", []], ["msequota.html", []] /* (media) */, ["composite.html", []] /* (composite) */, ["gaps15.html", []], ["watching.html", []], ["parts.html", []], ["subgrid.html", []]] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -594,13 +602,16 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     : page === "layers.html" ? ["layers.backdrop-drawn", "layers.modal-drawn"] // (layers)
     : page === "paint.html" ? ["paint.round", "paint.corner", "paint.shadow", "paint.inset", "paint.blur", "paint.grayscale", "paint.clip-circle", "paint.mask-gradient", "paint.clip-polygon", "paint.object-position", "paint.group-opacity", "paint.z-index", "paint.flex-clip", "paint.child-rounded"] // (paint)
     : page === "media.html" ? ["media.frame-changed"] // (media)
+    : page === "conns.html" ? ["conns.room-left"]
+    : page === "early.html" ? ["early.drawn-while-loading"]
     : page === "anim.html" ? ["anim.opacity-drawn", "anim.opacity-zero-hidden", "anim.moved-drawn"]
     : page === "objects.html" ? ["objects.fit-fill", "objects.fit-contain", "objects.fit-cover", "objects.fit-none", "objects.fit-scale-down", "objects.fit-cover-clipped", "objects.image-set-drawn"]
     : page === "elements.html" ? ["ce.drawn", "ce.defined-css", "ce.not-defined-css", "shadow.shown", "shadow.host-styled", "shadow.style-own", "shadow.changed-shown", "shadow.fallback-shown", "shadow.unassigned-hidden", "shadow.adopted-shown", "dom.template-hidden"] : [];
   // (msequota.html: each track of a MediaSource's buffer keeps 4 KiB, so that the clips' few fragments fill it)
   if (page === "msequota.html") await s.run("*set WEBDOG_MSE_BUDGET 4,4");
+  if (page === "conns.html") { await new Promise<void>((r) => manyServer.listen(0, "0.0.0.0", r)); relay.maxStreams = FEW; relay.refused = 0; }
   const t0 = performance.now();
-  const r = await webdog(`${process.env.WEBDOG_ARGS ?? ""} ${base}${page}${page === "cors.html" || page === "windows.html" ? `?other=${otherPort}` : page === "fetchmeta.html" ? `?other=${otherPort}${lanHost ? `&lan=${lanHost}` : ""}` : ""}`.trim(), async (since, out) => {
+  const r = await webdog(`${process.env.WEBDOG_ARGS ?? ""} ${base}${page}${page === "conns.html" ? `?many=${(manyServer.address() as { port: number }).port}` : ""}${page === "cors.html" || page === "windows.html" ? `?other=${otherPort}` : page === "fetchmeta.html" ? `?other=${otherPort}${lanHost ? `&lan=${lanHost}` : ""}` : ""}`.trim(), async (since, out) => {
     const id = await windowOf(since);
     if (id < 0) return ["no window was opened"];
     const t1 = performance.now();
@@ -619,6 +630,8 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
         if (!framesSeen.a && "frames.load-events" in got) { await sleep(500); framesSeen.a = colours(id); }
         if (!framesSeen.b && "frames.srcdoc-rewritten" in got) { await sleep(700); framesSeen.b = colours(id); }
       }
+      // (early.html: its green box seen before its script, which comes late and makes it blue, has run)
+      if (page === "early.html" && early <= 0 && !("early.answers-after" in got)) early = colours(id).get(0x20c040) ?? 0;
       if (page === "webfonts.html" && early < 0 && "webfonts.block-early" in got) early = colours(id).get(0xd02020) ?? 0;
       // (media.html: the video's picture paused near its start, and after a seek two seconds on)
       if (page === "media.html") {
@@ -662,6 +675,10 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       results["frames.srcdoc-changed-drawn"] = { ok: at(0x40c040) > 3000 && at(0x8040c0) === 0, info: `${at(0x40c040)} new, ${at(0x8040c0)} old pixels` };
       results["frames.written-drawn"] = { ok: has(framesSeen.a, 0x40c0c0) > 3000 && at(0x40c0c0) > 3000, info: `${has(framesSeen.a, 0x40c0c0)} pixels` };
       results["frames.dom-drawn"] = { ok: has(framesSeen.a, 0xc0c040) > 3000 && at(0xc0c040) > 3000, info: `${has(framesSeen.a, 0xc0c040)} pixels` };
+    } else if (page === "early.html") {
+      await sleep(500);
+      const at = colours(id).get(0x20c040) ?? 0;
+      results["early.drawn-while-loading"] = { ok: early > 5000 && at === 0, info: `${early} green pixels as it loaded, ${at} after` };
     } else if (page === "media.html") {
       // (the clip's hue turns 120 degrees a second: red at the start, about blue two seconds on)
       const [a, b] = [mediaSeen.a ?? [], mediaSeen.b ?? []];
@@ -932,6 +949,9 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
       results["partial.moved-no-trail"] = { ok: at(0x2080d0) === 2400, info: `${at(0x2080d0)} blue pixels` };
       results["partial.hidden-gone"] = { ok: at(0x9050c0) === 0, info: `${at(0x9050c0)} purple pixels` };
       results["partial.shown-drawn"] = { ok: at(0x30b050) === 4000, info: `${at(0x30b050)} green pixels` };
+    } else if (page === "conns.html") {
+      const held = relay.sessions.reduce((n, x) => n + x.session.streams.size, 0);
+      results["conns.room-left"] = { ok: relay.refused > 0 && held > 0 && held <= FEW - 2, info: `${relay.refused} refused, then ${held} held of ${FEW}` };
     } else if (page === "calc.html") {
       // (A box 100 pixels narrower than its 500-pixel parent, 40 high: 400 by 40 of pink.)
       await sleep(1000);
@@ -1002,6 +1022,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     return [];
   });
   if (page === "msequota.html") await s.run("*unset WEBDOG_MSE_BUDGET");
+  if (page === "conns.html") { relay.maxStreams = 256; manyServer.close(); manyServer.closeAllConnections(); }
   timing[page] = Math.round(performance.now() - t0);
   if (page === "anim.html") s.host.user({ type: "theme-values", values: [["reduced-motion", "off"]] });
   // (What WebDog said, kept for looking at: .cache/webdog-suite/pages/<page>.log)

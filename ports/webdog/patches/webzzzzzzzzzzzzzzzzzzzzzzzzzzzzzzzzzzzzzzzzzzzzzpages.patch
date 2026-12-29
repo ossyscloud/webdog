@@ -1,0 +1,2295 @@
+--- a/content/handlers/css/css.c
++++ b/content/handlers/css/css.c
+@@ -41,7 +41,7 @@
+ #undef NSCSS_IMPORT_TRACE
+ 
+ /** Screen DPI in fixed point units: defaults to 90, which RISC OS uses */
+-css_fixed nscss_screen_dpi = F_90;
++css_fixed nscss_screen_dpi = F_96; /* OSSys: a CSS pixel is a pixel */
+ 
+ struct content_css_data;
+ 
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -416,6 +416,155 @@
+ }
+ 
+ 
++static inline bool box__is_flex(const struct box *box);
++static void box_text_transform(char *s, unsigned int len,
++		enum css_text_transform_e tt);
++
++/* (OSSys) The text a pseudo-element's content makes: its strings, attr()s and
++ * quotes put together (a counter gives nothing yet). *image is the last
++ * picture named, or NULL. To be freed; NULL on memory exhaustion. */
++static char *
++box_generated_text(dom_node *n, const css_computed_content_item *item,
++		lwc_string **image)
++{
++	char *text = calloc(1, 1);
++	size_t len = 0;
++
++	*image = NULL;
++	for (; text != NULL && item != NULL &&
++			item->type != CSS_COMPUTED_CONTENT_NONE; item++) {
++		const char *add = NULL;
++		size_t n_add = 0;
++		dom_string *value = NULL, *name = NULL;
++		char *more;
++
++		switch (item->type) {
++		case CSS_COMPUTED_CONTENT_STRING:
++			add = lwc_string_data(item->data.string);
++			n_add = lwc_string_length(item->data.string);
++			break;
++		case CSS_COMPUTED_CONTENT_URI:
++			*image = item->data.uri;
++			break;
++		case CSS_COMPUTED_CONTENT_ATTR:
++			if (dom_string_create_interned((const uint8_t *)
++					lwc_string_data(item->data.attr),
++					lwc_string_length(item->data.attr),
++					&name) == DOM_NO_ERR) {
++				if (dom_element_get_attribute(n, name,
++						&value) == DOM_NO_ERR &&
++						value != NULL) {
++					add = dom_string_data(value);
++					n_add = dom_string_byte_length(value);
++				}
++				dom_string_unref(name);
++			}
++			break;
++		case CSS_COMPUTED_CONTENT_OPEN_QUOTE:
++			add = "\342\200\234";
++			n_add = 3;
++			break;
++		case CSS_COMPUTED_CONTENT_CLOSE_QUOTE:
++			add = "\342\200\235";
++			n_add = 3;
++			break;
++		default:
++			break;
++		}
++		if (n_add > 0) {
++			more = realloc(text, len + n_add + 1);
++			if (more != NULL) {
++				memcpy(more + len, add, n_add);
++				len += n_add;
++				more[len] = '\0';
++			} else {
++				free(text);
++			}
++			text = more;
++		}
++		if (value != NULL)
++			dom_string_unref(value);
++	}
++	return text;
++}
++
++
++/* (OSSys) Text of a pseudo-element, on a line (container) of its own style. */
++static void
++box_generated_add_text(html_content *content, struct box *container,
++		const css_computed_style *style, const char *text)
++{
++	enum css_white_space_e ws = css_computed_white_space(style);
++	char *t;
++	struct box *box;
++
++	if (ws == CSS_WHITE_SPACE_NORMAL || ws == CSS_WHITE_SPACE_NOWRAP) {
++		t = squash_whitespace(text);
++	} else {
++		t = strdup(text);
++		for (char *c = t; c != NULL && *c != '\0'; c++)
++			if (*c == '\t' || *c == '\n' || *c == '\r')
++				*c = ' ';
++	}
++	if (t == NULL)
++		return;
++	if (t[0] == '\0' || ((ws == CSS_WHITE_SPACE_NORMAL ||
++			ws == CSS_WHITE_SPACE_NOWRAP) &&
++			t[0] == ' ' && t[1] == '\0')) {
++		if (t[0] != '\0' && container->last != NULL)
++			container->last->space = UNKNOWN_WIDTH;
++		free(t);
++		return;
++	}
++	if (ws == CSS_WHITE_SPACE_NORMAL || ws == CSS_WHITE_SPACE_NOWRAP) {
++		if (t[0] == ' ') {
++			if (container->last != NULL)
++				container->last->space = UNKNOWN_WIDTH;
++			memmove(t, t + 1, strlen(t));
++		}
++	}
++	box = box_create(NULL, (css_computed_style *) style, false, NULL, NULL,
++			NULL, NULL, content->bctx);
++	if (box != NULL) {
++		box->type = BOX_TEXT;
++		box->text = talloc_strdup(box, t);
++		if (box->text != NULL) {
++			box->length = strlen(box->text);
++			if (box->length > 1 && box->text[box->length - 1] == ' ' &&
++					(ws == CSS_WHITE_SPACE_NORMAL ||
++					ws == CSS_WHITE_SPACE_NOWRAP)) {
++				box->space = UNKNOWN_WIDTH;
++				box->length--;
++			}
++			if (css_computed_text_transform(style) !=
++					CSS_TEXT_TRANSFORM_NONE)
++				box_text_transform(box->text, box->length,
++					css_computed_text_transform(style));
++			box_add_child(container, box);
++		}
++	}
++	free(t);
++}
++
++
++/* (OSSys) The line that ends a box, or a new one. */
++static struct box *
++box_generated_line(html_content *content, struct box *container)
++{
++	struct box *line = container->last;
++
++	if (line != NULL && line->type == BOX_INLINE_CONTAINER)
++		return line;
++	line = box_create(NULL, NULL, false, NULL, NULL, NULL, NULL,
++			content->bctx);
++	if (line != NULL) {
++		line->type = BOX_INLINE_CONTAINER;
++		box_add_child(container, line);
++	}
++	return line;
++}
++
++
+ /**
+  * Construct the box required for a generated element.
+  *
+@@ -424,8 +573,11 @@
+  * \param box      Box which may have generated content
+  * \param style    Complete computed style for pseudo element, or NULL
+  *
+- * \todo This is currently incomplete. It just does enough to support
+- * the clearfix hack. (http://www.positioniseverything.net/easyclearing.html )
++ * (OSSys: ::before and ::after as an element of their own would be, the
++ * first or the last in theirs: inline, a block, an inline-block, out of the
++ * flow or a float, with the text or the picture of their content. Counters
++ * and lists of items are not made. The box of the element is in the tree;
++ * an inline one's goes on the line it ends.)
+  */
+ static void
+ box_construct_generate(dom_node *n,
+@@ -433,46 +585,211 @@
+ 		       struct box *box,
+ 		       const css_computed_style *style)
+ {
+-	struct box *gen = NULL;
+-	enum css_display_e computed_display;
+-	const css_computed_content_item *c_item;
++	struct box *gen, *line, *holder = box;
++	enum css_display_e display;
++	const css_computed_content_item *c_item = NULL;
++	lwc_string *image = NULL;
++	bool out, floats, on_line = false, flex, edges = false;
++	char *text;
+ 
+-	/* Nothing to generate if the parent box is not a block */
+-	if (box->type != BOX_BLOCK)
++	if (style == NULL || css_computed_content(style, &c_item) !=
++			CSS_CONTENT_SET) {
++		/* No pseudo element */
++		return;
++	}
++	display = ns_computed_display(style, false);
++	if (display == CSS_DISPLAY_NONE || display == CSS_DISPLAY_CONTENTS)
+ 		return;
+ 
+-	/* To determine if an element has a pseudo element, we select
+-	 * for it and test to see if the returned style's content
+-	 * property is set to normal. */
+-	if (style == NULL ||
+-			css_computed_content(style, &c_item) ==
+-			CSS_CONTENT_NORMAL) {
+-		/* No pseudo element */
++	switch (box->type) {
++	case BOX_BLOCK:
++	case BOX_FLEX:
++	case BOX_INLINE_BLOCK:
++	case BOX_INLINE_FLEX:
++	case BOX_TABLE_CELL:
++		break;
++	case BOX_INLINE:
++		on_line = true;
++		holder = box->parent != NULL ? box->parent->parent : NULL;
++		if (holder == NULL)
++			return;
++		break;
++	default:
+ 		return;
+ 	}
++	if (box->gadget != NULL) {
++		/* (only a button's contents are its element's) */
++		if (box->gadget->type != GADGET_BUTTON &&
++				box->gadget->type != GADGET_SUBMIT &&
++				box->gadget->type != GADGET_RESET)
++			return;
++	} else if ((box->flags & (IS_REPLACED | IFRAME)) || box->object != NULL) {
++		return;
++	}
++
++	out = css_computed_position(style) == CSS_POSITION_ABSOLUTE ||
++			css_computed_position(style) == CSS_POSITION_FIXED;
++	/* (an inline element does not hold what is absolute in it: one would
++	 * be laid over the page instead, and take its clicks) */
++	if (out && on_line && css_computed_position(box->style) !=
++			CSS_POSITION_STATIC)
++		return;
++	flex = !on_line && box__is_flex(box);
++	floats = !out && !flex &&
++			(css_computed_float(style) == CSS_FLOAT_LEFT ||
++			 css_computed_float(style) == CSS_FLOAT_RIGHT);
++
++	text = box_generated_text(n, c_item, &image);
++	if (text == NULL)
++		return;
+ 
+-	/* create box for this element */
+-	computed_display = ns_computed_display(style, box_is_root(n));
+-	if (computed_display == CSS_DISPLAY_BLOCK ||
+-			computed_display == CSS_DISPLAY_GRID ||
+-			computed_display == CSS_DISPLAY_TABLE) {
+-		/* currently only support block level boxes */
+-
+-		/** \todo Not wise to drop const from the computed style */
+-		gen = box_create(NULL, (css_computed_style *) style,
+-				false, NULL, NULL, NULL, NULL, content->bctx);
+-		if (gen == NULL) {
++	/* (each box has the style of the pseudo-element, which the element's
++	 * box owns) */
++	/** \todo Not wise to drop const from the computed style */
++	gen = box_create(NULL, (css_computed_style *) style, false, box->href,
++			box->target, NULL, NULL, content->bctx);
++	if (gen == NULL) {
++		free(text);
++		return;
++	}
++
++	switch (display) {
++	case CSS_DISPLAY_FLEX:
++	case CSS_DISPLAY_INLINE_FLEX:
++		gen->type = BOX_FLEX;
++		break;
++	case CSS_DISPLAY_TABLE:
++		gen->type = text[strspn(text, " \t\r\n")] == '\0' &&
++				image == NULL && !flex && !on_line &&
++				!out && !floats ? BOX_TABLE : BOX_BLOCK;
++		break;
++	default:
++		gen->type = BOX_BLOCK;
++		break;
++	}
++	if (!out && !floats && !flex && (display == CSS_DISPLAY_INLINE))
++		gen->type = BOX_INLINE;
++	else if ((on_line && !floats) || (!out && !floats && !flex &&
++			(display == CSS_DISPLAY_INLINE_BLOCK ||
++			 display == CSS_DISPLAY_INLINE_FLEX ||
++			 display == CSS_DISPLAY_INLINE_GRID ||
++			 display == CSS_DISPLAY_INLINE_TABLE)))
++		/* (a block in an inline element too) */
++		gen->type = gen->type == BOX_FLEX ? BOX_INLINE_FLEX :
++				BOX_INLINE_BLOCK;
++
++	if (gen->type == BOX_INLINE) {
++		struct box *end;
++		css_fixed l = 0;
++		css_unit u = CSS_UNIT_PX;
++		edges = css_computed_padding_left(style, &l, &u) ==
++				CSS_PADDING_SET && l != 0;
++		l = 0;
++		edges |= css_computed_padding_right(style, &l, &u) ==
++				CSS_PADDING_SET && l != 0;
++		if (text[0] == '\0' && image == NULL && !edges) {
++			/* (nothing to be seen, clear() apart) */
++			free(text);
+ 			return;
+ 		}
++		line = box_generated_line(content, holder);
++		if (line == NULL) {
++			free(text);
++			return;
++		}
++		box_add_child(line, gen);
++		if (on_line)
++			box->flags |= GENERATED;
++		if (image != NULL) {
++			gen->flags |= IS_REPLACED;
++		} else {
++			box_generated_add_text(content, line, style, text);
++			end = box_create(NULL, (css_computed_style *) style,
++					false, box->href, box->target, NULL,
++					NULL, content->bctx);
++			if (end != NULL) {
++				end->type = BOX_INLINE_END;
++				box_add_child(line, end);
++				gen->inline_end = end;
++				end->inline_end = gen;
++			}
++		}
++	} else {
++		struct box *into = holder;
++		if (gen->type == BOX_INLINE_BLOCK ||
++				gen->type == BOX_INLINE_FLEX || floats) {
++			into = box_generated_line(content, holder);
++			if (into == NULL) {
++				free(text);
++				return;
++			}
++			if (on_line)
++				box->flags |= GENERATED;
++		}
++		if (floats) {
++			struct box *flt = box_create(NULL, NULL, false, NULL,
++					NULL, NULL, NULL, content->bctx);
++			if (flt == NULL) {
++				free(text);
++				return;
++			}
++			flt->type = css_computed_float(style) ==
++					CSS_FLOAT_LEFT ? BOX_FLOAT_LEFT :
++					BOX_FLOAT_RIGHT;
++			box_add_child(into, flt);
++			into = flt;
++		}
++		box_add_child(into, gen);
++		if (gen->type != BOX_TABLE &&
++				(image != NULL ||
++				 text[strspn(text, " \t\r\n")] != '\0')) {
++			line = box_generated_line(content, gen);
++			if (line != NULL && image == NULL)
++				box_generated_add_text(content, line, style,
++						text);
++			else if (line != NULL) {
++				struct box *pic = box_create(NULL,
++						(css_computed_style *) style,
++						false, NULL, NULL, NULL, NULL,
++						content->bctx);
++				if (pic != NULL) {
++					pic->type = BOX_INLINE;
++					pic->flags |= IS_REPLACED;
++					box_add_child(line, pic);
++				}
++				gen = pic;
++			}
++		}
++	}
++	free(text);
+ 
+-		/* set box type from computed display */
+-		gen->type = box_map[ns_computed_display(
+-				style, box_is_root(n))];
+-		/* (OSSys: a generated grid is a block, as it was) */
+-		if (computed_display == CSS_DISPLAY_GRID)
+-			gen->type = BOX_BLOCK;
+-
+-		box_add_child(box, gen);
++	if (image != NULL && gen != NULL) {
++		nsurl *url = NULL;
++		if (nsurl_create(lwc_string_data(image), &url) == NSERROR_OK) {
++			html_fetch_object(content, url, gen, image_types, false);
++			nsurl_unref(url);
++		}
++	} else if (gen != NULL) {
++		/* its background's picture */
++		lwc_string *bg = NULL;
++		nsurl *url = NULL;
++		if (css_computed_background_image(style, &bg) ==
++				CSS_BACKGROUND_IMAGE_IMAGE && bg != NULL &&
++				!html_gradient_is(bg) &&
++				nsoption_bool(background_images) == true) {
++			if (ossys_image_set_is(bg))
++				url = ossys_image_set_url(content, bg,
++						&gen->bg_density);
++			else if (nsurl_create(lwc_string_data(bg), &url) !=
++					NSERROR_OK)
++				url = NULL;
++			if (url != NULL) {
++				html_fetch_object(content, url, gen,
++						image_types, true);
++				nsurl_unref(url);
++			}
++		}
++		html_paint_fetch_mask(content, gen);
+ 	}
+ }
+ 
+@@ -576,6 +893,14 @@
+ 	return box->type == BOX_FLEX || box->type == BOX_INLINE_FLEX;
+ }
+ 
++/* (OSSys) Whether a node is an HTML element of a type. */
++static bool box_is_tag(dom_node *n, dom_html_element_type type)
++{
++	dom_html_element_type is = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++	return n != NULL && dom_html_element_get_tag_type(n, &is) ==
++			DOM_NO_ERR && is == type;
++}
++
+ static inline bool box__containing_block_is_flex(
+ 		const struct box_construct_props *props)
+ {
+@@ -685,6 +1010,28 @@
+ 	if (props.node_is_root)
+ 		ctx->root_box = box;
+ 
++	/* (OSSys) The root's overflow, or if that is visible the body's, is
++	 * the window's, which scrolls: it is no scroller in the page. (One
++	 * that hides both ways still clips the element itself.) */
++	if (props.node_is_root || (props.containing_block != NULL &&
++			box_is_tag(ctx->n, DOM_HTML_ELEMENT_TYPE_BODY) &&
++			box_is_tag(props.containing_block->node,
++					DOM_HTML_ELEMENT_TYPE_HTML) &&
++			css_computed_overflow_x(props.containing_block->style) ==
++					CSS_OVERFLOW_VISIBLE &&
++			css_computed_overflow_y(props.containing_block->style) ==
++					CSS_OVERFLOW_VISIBLE)) {
++		uint8_t ox = css_computed_overflow_x(box->style);
++		uint8_t oy = css_computed_overflow_y(box->style);
++		if (oy == CSS_OVERFLOW_AUTO || oy == CSS_OVERFLOW_SCROLL ||
++				ox == CSS_OVERFLOW_AUTO ||
++				ox == CSS_OVERFLOW_SCROLL) {
++			box->flags |= VIEW_SCROLLS;
++			if (ox == CSS_OVERFLOW_HIDDEN)
++				box->flags |= VIEW_CLIPS_X;
++		}
++	}
++
+ 	/* Deal with colspan/rowspan */
+ 	err = dom_element_get_attribute(ctx->n, corestring_dom_colspan, &s);
+ 	if (err != DOM_NO_ERR)
+@@ -806,12 +1153,6 @@
+ 		return false;
+ 	}
+ 
+-	/* Handle the :before pseudo element */
+-	if (!(box->flags & IS_REPLACED)) {
+-		box_construct_generate(ctx->n, ctx->content, box,
+-				box->styles->styles[CSS_PSEUDO_ELEMENT_BEFORE]);
+-	}
+-
+ 	if (box->type == BOX_NONE || (ns_computed_display(box->style,
+ 			props.node_is_root) == CSS_DISPLAY_NONE &&
+ 			props.node_is_root == false)) {
+@@ -968,6 +1309,11 @@
+ 		}
+ 	}
+ 
++	/* Handle the :before pseudo element */
++	if (*convert_children)
++		box_construct_generate(ctx->n, ctx->content, box,
++				box->styles->styles[CSS_PSEUDO_ELEMENT_BEFORE]);
++
+ 	return true;
+ }
+ 
+@@ -1003,6 +1349,16 @@
+ 		}
+ 		(void)err;
+ 
++		/* Handle the :after pseudo element */
++		if (box->type == BOX_INLINE && (box->flags & CONVERT_CHILDREN))
++			box_construct_generate(n, content, box,
++				box->styles->styles[CSS_PSEUDO_ELEMENT_AFTER]);
++		if (box->flags & GENERATED) {
++			has_children = true;
++			/* (it may have made the line) */
++			box_extract_properties(n, &props);
++		}
++
+ 		if (has_children == false ||
+ 				(box->flags & CONVERT_CHILDREN) == 0) {
+ 			/* No children, or didn't want children converted */
+@@ -1036,7 +1392,7 @@
+ 			box->inline_end = inline_end;
+ 			inline_end->inline_end = box;
+ 		}
+-	} else if (!(box->flags & IS_REPLACED)) {
++	} else if (box->flags & CONVERT_CHILDREN) {
+ 		/* Handle the :after pseudo element */
+ 		box_construct_generate(n, content, box,
+ 				box->styles->styles[CSS_PSEUDO_ELEMENT_AFTER]);
+@@ -1215,6 +1571,13 @@
+ 	if (err != DOM_NO_ERR || content == NULL)
+ 		return false;
+ 
++	/* (OSSys) an empty text has no box: scripts leave them as place marks,
++	 * and each was a line of its own */
++	if (dom_string_byte_length(content) == 0) {
++		dom_string_unref(content);
++		return true;
++	}
++
+ 	if (css_computed_white_space(props.parent_style) ==
+ 			CSS_WHITE_SPACE_NORMAL ||
+ 			css_computed_white_space(props.parent_style) ==
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -93,7 +93,10 @@
+ 	IS_REPLACED = 1 << 12,	/* box is a replaced element */
+ 	HINT_DIM    = 1 << 13,	/* (OSSys) picture not here: width and height attributes give its ratio */
+ 	STRETCHED_H = 1 << 14,	/* (OSSys) height stretched by its flex or grid container: definite for percentages */
+-	FIXED_VIEW  = 1 << 15	/* (OSSys) position: fixed, laid out against the viewport: drawn moved by its scroll */
++	FIXED_VIEW  = 1 << 15,	/* (OSSys) position: fixed, laid out against the viewport: drawn moved by its scroll */
++	GENERATED   = 1 << 16,	/* (OSSys) an inline element with a ::before or ::after on its line */
++	VIEW_SCROLLS = 1 << 17,	/* (OSSys) the root or the body, whose overflow is the window's: its own is visible */
++	VIEW_CLIPS_X = 1 << 18	/* (OSSys) with it, and overflow-x: hidden: the page is no wider than the window */
+ } box_flags;
+ 
+ 
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -168,7 +168,7 @@
+ 		*physically = true;
+ 		return true;
+ 	}
+-	if ((box->style && css_computed_overflow_x(box->style) ==
++	if ((box->style && box_overflow_x(box) ==
+ 	     CSS_OVERFLOW_VISIBLE) || !box->style) {
+ 		if (box->descendant_x0 <= x &&
+ 		    x < box->descendant_x1) {
+@@ -176,7 +176,7 @@
+ 			return true;
+ 		}
+ 	}
+-	if ((box->style && css_computed_overflow_y(box->style) ==
++	if ((box->style && box_overflow_y(box) ==
+ 	     CSS_OVERFLOW_VISIBLE) || !box->style) {
+ 		if (box->descendant_y0 <= y &&
+ 		    y < box->descendant_y1) {
+@@ -965,3 +965,18 @@
+ 
+ 	return text_box;
+ }
++
++
++/* (OSSys) exported interface documented in html/box_inspect.h */
++uint8_t box_overflow_x(const struct box *box)
++{
++	return (box->flags & VIEW_SCROLLS) ? CSS_OVERFLOW_VISIBLE :
++			css_computed_overflow_x(box->style);
++}
++
++/* (OSSys) exported interface documented in html/box_inspect.h */
++uint8_t box_overflow_y(const struct box *box)
++{
++	return (box->flags & VIEW_SCROLLS) ? CSS_OVERFLOW_VISIBLE :
++			css_computed_overflow_y(box->style);
++}
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -158,4 +158,12 @@
+ 	return count;
+ }
+ 
++/**
++ * (OSSys) A box's overflow as it is used: visible for the root or the body when
++ * theirs is the window's (CSS Overflow 3.3), else as its style has it. The box
++ * must have a style.
++ */
++uint8_t box_overflow_x(const struct box *box);
++uint8_t box_overflow_y(const struct box *box);
++
+ #endif
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -37,10 +37,79 @@
+ #include "html/form_internal.h"
+ #include "html/interaction.h"
+ #include "html/box.h"
++#include "html/box_construct.h"
+ #include "html/box_manipulate.h"
+ #include "html/box_inspect.h"
+ 
+ 
++/* (OSSys) How far an element's box was scrolled when it was let go. */
++struct html_scroll_kept {
++	struct html_scroll_kept *next;
++	dom_node *node;
++	int x, y;
++};
++
++/* (OSSys) Remembers how far a box about to go is scrolled, for the one its
++ * element has next. */
++static void box_scroll_keep(struct box *b)
++{
++	int x = scrollbar_get_offset(b->scroll_x);
++	int y = scrollbar_get_offset(b->scroll_y);
++	struct html_scrollbar_data *data;
++	struct html_scroll_kept *k;
++	html_content *html;
++
++	if ((x == 0 && y == 0) || b->node == NULL || b->gadget != NULL)
++		return;
++	data = scrollbar_get_data(b->scroll_y != NULL ? b->scroll_y :
++			b->scroll_x);
++	html = (html_content *) data->c;
++	for (k = html->scrolls_kept; k != NULL; k = k->next)
++		if (k->node == b->node)
++			break;
++	if (k == NULL) {
++		k = calloc(1, sizeof *k);
++		if (k == NULL)
++			return;
++		dom_node_ref(b->node);
++		k->node = b->node;
++		k->next = html->scrolls_kept;
++		html->scrolls_kept = k;
++	}
++	k->x = x;
++	k->y = y;
++}
++
++/* (OSSys) exported interface documented in html/box_manipulate.h */
++void box_scrolls_restore(struct html_content *html, bool now)
++{
++	struct html_scroll_kept *k;
++
++	while ((k = html->scrolls_kept) != NULL) {
++		struct box *b = now ? box_for_node(k->node) : NULL;
++		html->scrolls_kept = k->next;
++		if (b != NULL && b->style != NULL && b->parent != NULL &&
++				b->gadget == NULL && b->object == NULL) {
++			uint8_t ox = box_overflow_x(b), oy = box_overflow_y(b);
++			bool bottom = ox == CSS_OVERFLOW_SCROLL ||
++					(ox == CSS_OVERFLOW_AUTO &&
++					box_hscrollbar_present(b));
++			bool right = oy == CSS_OVERFLOW_SCROLL ||
++					(oy == CSS_OVERFLOW_AUTO &&
++					box_vscrollbar_present(b));
++			if (box_handle_scrollbars((struct content *) html, b,
++					bottom, right) == NSERROR_OK) {
++				if (b->scroll_x != NULL)
++					scrollbar_set(b->scroll_x, k->x, false);
++				if (b->scroll_y != NULL)
++					scrollbar_set(b->scroll_y, k->y, false);
++			}
++		}
++		dom_node_unref(k->node);
++		free(k);
++	}
++}
++
+ /**
+  * Destructor for box nodes which own styles
+  *
+@@ -68,6 +137,8 @@
+ 		lwc_string_unref(b->id);
+ 	}
+ 
++	box_scroll_keep(b);
++
+ 	if (b->node != NULL) {
+ 		dom_node_unref(b->node);
+ 	}
+--- a/content/handlers/html/box_manipulate.h
++++ b/content/handlers/html/box_manipulate.h
+@@ -103,4 +103,12 @@
+ 		bool bottom, bool right);
+ 
+ 
++/**
++ * (OSSys) The elements that were scrolled when their boxes were let go are
++ * scrolled as far again, in the boxes they have now that these are laid out;
++ * with now false, how far they were is only forgotten.
++ */
++struct html_content;
++void box_scrolls_restore(struct html_content *html, bool now);
++
+ #endif
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -848,7 +848,17 @@
+ 
+ 	/* (OSSys) a block when its display says so (a flex or grid item is
+ 	 * blockified), as for text inputs */
+-	box->type = box_gadget_type(box);
++	switch (css_computed_display_static(box->style)) {
++	case CSS_DISPLAY_FLEX:
++		box->type = BOX_FLEX;
++		break;
++	case CSS_DISPLAY_INLINE_FLEX:
++		box->type = BOX_INLINE_FLEX;
++		break;
++	default:
++		box->type = box_gadget_type(box);
++		break;
++	}
+ 
+ 	/* Just render the contents */
+ 
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -69,6 +69,7 @@
+ #include "html/html_save.h"
+ #include "html/interaction.h"
+ #include "html/box.h"
++#include "html/box_manipulate.h"
+ #include "html/box_construct.h"
+ #include "html/box_special.h"
+ #include "html/box_inspect.h"
+@@ -1124,6 +1125,17 @@
+  * Reformat a CONTENT_HTML to a new width.
+  */
+ 
++/* (OSSys) content/handlers/javascript/duktape/ossys_native.c */
++void ossys_native_laid_out(struct html_content *c);
++
++/* (OSSys) Whether the root or the body hides what is right of the window
++ * (overflow-x: hidden with a scrolling overflow-y, box_construct.c). */
++static bool html_cut_at_right(const struct box *root)
++{
++	return (root->flags & VIEW_CLIPS_X) != 0 || (root->children != NULL &&
++			(root->children->flags & VIEW_CLIPS_X) != 0);
++}
++
+ static void html_reformat(struct content *c, int width, int height)
+ {
+ 	html_content *htmlc = (html_content *) c;
+@@ -1165,16 +1177,23 @@
+ 		layout->margin[BOTTOM];
+ 
+ 	/* if boxes overflow right or bottom edge, expand to contain it */
+-	if (c->width < layout->x + layout->descendant_x1)
++	if (c->width < layout->x + layout->descendant_x1 &&
++			!html_cut_at_right(layout))
+ 		c->width = layout->x + layout->descendant_x1;
+ 	if (c->height < layout->y + layout->descendant_y1)
+ 		c->height = layout->y + layout->descendant_y1;
+ 
+ 	selection_reinit(htmlc->sel);
+ 
++	/* (OSSys) what scrolls in the page, where it was */
++	box_scrolls_restore(htmlc, true);
++
+ 	htmlc->reflowing = false;
+ 	htmlc->had_initial_layout = true;
+ 
++	/* (OSSys) what observes sizes, and what is in view */
++	ossys_native_laid_out(htmlc);
++
+ 	/* (OSSys) containers whose size changed: their insides styled again */
+ 	if (htmlc->cq != NULL)
+ 		RELAYOUT_TIMED(RELAYOUT_CQ, html_cq_laid_out(htmlc));
+@@ -1606,7 +1625,8 @@
+ 	c->base.height = layout->y + layout->padding[TOP] + layout->height +
+ 		layout->padding[BOTTOM] + layout->border[BOTTOM].width +
+ 		layout->margin[BOTTOM];
+-	if (c->base.width < layout->x + layout->descendant_x1)
++	if (c->base.width < layout->x + layout->descendant_x1 &&
++			!html_cut_at_right(layout))
+ 		c->base.width = layout->x + layout->descendant_x1;
+ 	if (c->base.height < layout->y + layout->descendant_y1)
+ 		c->base.height = layout->y + layout->descendant_y1;
+@@ -1825,6 +1845,7 @@
+ 		 */
+ 		talloc_free(htmlc->bctx);
+ 	}
++	box_scrolls_restore(htmlc, false);
+ }
+ 
+ /**
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1712,6 +1712,9 @@
+ }
+ 
+ 
++/* (OSSys) content/handlers/javascript/duktape/ossys_native.c */
++void ossys_native_scrolled(struct html_content *c, struct dom_node *node);
++
+ /**
+  * Callback for in-page scrollbars.
+  */
+@@ -1735,6 +1738,9 @@
+ 		}
+ 
+ 		html__redraw_a_box(html, box);
++		/* (OSSys) its scroll event */
++		if (box->node != NULL)
++			ossys_native_scrolled(html, box->node);
+ 		break;
+ 	case SCROLLBAR_MSG_SCROLL_START:
+ 	{
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1440,6 +1440,69 @@
+ }
+ 
+ 
++/* (OSSys) Whether a box is out of the flow: absolute or fixed. */
++static bool out_of_flow(const struct box *b)
++{
++	return b->style != NULL && (css_computed_position(b->style) ==
++			CSS_POSITION_ABSOLUTE ||
++			css_computed_position(b->style) == CSS_POSITION_FIXED);
++}
++
++/* (OSSys) Whether an inline container has nothing on a line of it: only absolute
++ * and fixed boxes, spaces, and inline elements with nothing in them and no
++ * edges. Margins collapse through it (CSS 2.1 9.4.2: such a line is as if it
++ * were not there). */
++static bool nothing_in_flow(const struct box *container)
++{
++	const struct box *b;
++
++	for (b = container->children; b != NULL; b = b->next) {
++		if (out_of_flow(b))
++			continue;
++		if (b->object != NULL || b->gadget != NULL)
++			return false;
++		if (b->type == BOX_TEXT) {
++			if (b->style != NULL) {
++				enum css_white_space_e ws =
++					css_computed_white_space(b->style);
++				if (b->length > 0 &&
++						(ws == CSS_WHITE_SPACE_PRE ||
++						ws == CSS_WHITE_SPACE_PRE_WRAP))
++					return false;
++			}
++			for (size_t i = 0; i < b->length; i++)
++				if (b->text[i] != ' ')
++					return false;
++			continue;
++		}
++		if (b->type != BOX_INLINE && b->type != BOX_INLINE_END)
++			return false;
++		for (int i = 0; i < 4; i++)
++			if (b->padding[i] != 0 || b->border[i].width != 0 ||
++					(b->margin[i] != 0 &&
++					 b->margin[i] != AUTO))
++				return false;
++	}
++	return true;
++}
++
++/* (OSSys) A box's bottom margin taken into the margin that is collapsing. An
++ * absolute or fixed box's is none of it: it is out of the flow, and what is in
++ * margin[] is from its own layout (or AUTO, a very large negative number). */
++static void bottom_margin(const struct box *box, int *max_pos_margin,
++		int *max_neg_margin)
++{
++	int m = box->margin[BOTTOM];
++
++	if (m == AUTO || out_of_flow(box))
++		return;
++	if (*max_pos_margin < m)
++		*max_pos_margin = m;
++	else if (*max_neg_margin < -m)
++		*max_neg_margin = -m;
++}
++
++
+ /**
+  * Find next block that current margin collapses to.
+  *
+@@ -1488,15 +1551,19 @@
+ 			}
+ 
+ 			/* Check whether box is the box current margin collapses
+-			 * to */
++			 * to. (OSSys: a flex or grid container's margins are
++			 * its own: they collapse neither with its items'
++			 * nor through it) */
+ 			if (box->flags & MAKE_HEIGHT ||
++					box->type == BOX_FLEX ||
+ 					box->border[TOP].width ||
+ 					box->padding[TOP] ||
+ 					(box->style &&
+-					css_computed_overflow_y(box->style) !=
++					box_overflow_y(box) !=
+ 					CSS_OVERFLOW_VISIBLE) ||
+ 					(box->type == BOX_INLINE_CONTAINER &&
+-					!box_is_first_child(box))) {
++					!box_is_first_child(box) &&
++					!nothing_in_flow(box))) {
+ 				/* Collapse to this box; return it */
+ 				return box;
+ 			}
+@@ -1505,10 +1572,11 @@
+ 
+ 		/* Find next box */
+ 		if (box->type == BOX_BLOCK && !box->object && box->children &&
+-				box->style &&
+-				css_computed_overflow_y(box->style) ==
++				box->style && !out_of_flow(box) &&
++				box_overflow_y(box) ==
+ 				CSS_OVERFLOW_VISIBLE) {
+-			/* Down into children. */
++			/* Down into children (OSSys: not of a box out of the
++			 * flow, whose margins are no part of this one). */
+ 			box = box->children;
+ 		} else {
+ 			if (!box->next) {
+@@ -1516,14 +1584,8 @@
+ 				 * Go up to first ancestor with a sibling. */
+ 				do {
+ 					/* Apply bottom margin */
+-					if (*max_pos_margin <
+-							box->margin[BOTTOM])
+-						*max_pos_margin =
+-							box->margin[BOTTOM];
+-					else if (*max_neg_margin <
+-							-box->margin[BOTTOM])
+-						*max_neg_margin =
+-							-box->margin[BOTTOM];
++					bottom_margin(box, max_pos_margin,
++							max_neg_margin);
+ 
+ 					box = box->parent;
+ 				} while (box != block && !box->next);
+@@ -1537,10 +1599,7 @@
+ 			}
+ 
+ 			/* Apply bottom margin */
+-			if (*max_pos_margin < box->margin[BOTTOM])
+-				*max_pos_margin = box->margin[BOTTOM];
+-			else if (*max_neg_margin < -box->margin[BOTTOM])
+-				*max_neg_margin = -box->margin[BOTTOM];
++			bottom_margin(box, max_pos_margin, max_neg_margin);
+ 
+ 			/* To next sibling. */
+ 			box = box->next;
+@@ -1864,8 +1923,8 @@
+ 	if (box->style == NULL || box_scrollbar_hidden(box))
+ 		return;
+ 
+-	overflow_x = css_computed_overflow_x(box->style);
+-	overflow_y = css_computed_overflow_y(box->style);
++	overflow_x = box_overflow_x(box);
++	overflow_y = box_overflow_y(box);
+ 
+ 	if (which == BOTTOM &&
+ 			(overflow_x == CSS_OVERFLOW_SCROLL ||
+@@ -1994,8 +2053,8 @@
+ 						c->style, 0, 0, 0, 0, 0, 0,
+ 						0, c->padding, c->border);
+ 
+-				overflow_x = css_computed_overflow_x(c->style);
+-				overflow_y = css_computed_overflow_y(c->style);
++				overflow_x = box_overflow_x(c);
++				overflow_y = box_overflow_y(c);
+ 				if (box_scrollbar_hidden(c))	/* (OSSys) */
+ 					overflow_x = overflow_y =
+ 						CSS_OVERFLOW_HIDDEN;
+@@ -2791,8 +2850,10 @@
+ 	int *margin = box->margin;
+ 	int *padding = box->padding;
+ 	struct box_border *border = box->border;
+-	enum css_overflow_e overflow_x = css_computed_overflow_x(style);
+-	enum css_overflow_e overflow_y = css_computed_overflow_y(style);
++	enum css_overflow_e overflow_x = box == NULL ?
++			css_computed_overflow_x(style) : box_overflow_x(box);
++	enum css_overflow_e overflow_y = box == NULL ?
++			css_computed_overflow_y(style) : box_overflow_y(box);
+ 	/* (OSSys: none with scrollbar-width: none) */
+ 	bool bars = css_computed_scrollbar_width(style) !=
+ 			CSS_SCROLLBAR_WIDTH_NONE;
+@@ -3141,10 +3202,30 @@
+ 
+ static int layout_inline_block_baseline(const struct box *d);
+ 
++/* exported interface documented in html/layout.h */
++float layout_text_baseline(const css_computed_style *style, float height,
++		float *em)
++{
++	css_fixed fs = 0;
++	css_unit fu = CSS_UNIT_PX;
++	float size = height / 1.2f;
++
++	if (style != NULL) {
++		css_computed_font_size(style, &fs, &fu);
++		if (fu == CSS_UNIT_PX && fs > 0)
++			size = FIXTOFLT(fs);
++	}
++	if (em != NULL)
++		*em = size;
++	/* (a font's ascent less its descent is near 0.69 em: Roboto, DejaVu
++	 * and Liberation alike) */
++	return height / 2 + 0.345f * size;
++}
++
+ /**
+  * (OSSys) A box's first or last baseline: from the top of its padding box
+  * (where its children's coordinates start), or -1 if it has none. Text's
+- * is three quarters of the way down its line, as it is drawn; a line's is
++ * is layout_text_baseline's, as it is drawn; a line's is
+  * that of its text, or of an inline-block or replaced box in it; a
+  * block's, that of the first or last of its children in flow that has
+  * one; an inline-block or a scroll container has none of its own when
+@@ -3159,7 +3240,8 @@
+ 		for (c = b->children; c != NULL; c = c->next) {
+ 			int bl = -1;
+ 			if (c->type == BOX_TEXT && c->height > 0)
+-				bl = c->y + c->height * 3 / 4;
++				bl = c->y + (int) layout_text_baseline(
++						c->style, c->height, NULL);
+ 			else if (c->type == BOX_INLINE_BLOCK && c->style != NULL &&
+ 					css_computed_position(c->style) !=
+ 					CSS_POSITION_ABSOLUTE &&
+@@ -3235,9 +3317,8 @@
+ 			d->border[BOTTOM].width + d->margin[BOTTOM];
+ 	int bl = -1;
+ 	if (d->type == BOX_INLINE_BLOCK && d->style != NULL &&
+-			(d->gadget != NULL || (css_computed_overflow_y(
+-			d->style) == CSS_OVERFLOW_VISIBLE &&
+-			css_computed_overflow_x(d->style) ==
++			(d->gadget != NULL || (box_overflow_y(d) == CSS_OVERFLOW_VISIBLE &&
++			box_overflow_x(d) ==
+ 			CSS_OVERFLOW_VISIBLE)))
+ 		bl = layout_box_baseline(d, true);
+ 	return bl >= 0 ? top + bl : outer;
+@@ -3312,10 +3393,31 @@
+ 	return 0;
+ }
+ 
++/* (OSSys) Whether a box of a line is text, or the edge of an inline element,
++ * on the baseline. */
++static bool layout_line_text_aligned(const struct box *d)
++{
++	css_fixed value = 0;
++	css_unit unit = CSS_UNIT_PX;
++
++	if (d->type != BOX_TEXT || d->style == NULL)
++		return false;
++	switch (css_computed_vertical_align(d->style, &value, &unit)) {
++	case CSS_VERTICAL_ALIGN_SUPER:
++	case CSS_VERTICAL_ALIGN_TOP:
++	case CSS_VERTICAL_ALIGN_TEXT_TOP:
++	case CSS_VERTICAL_ALIGN_SUB:
++	case CSS_VERTICAL_ALIGN_BOTTOM:
++	case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
++		return false;
++	default:
++		return true;
++	}
++}
++
+ /**
+  * (OSSys) Places the boxes of a line on it by their vertical-align: the
+- * text as it was (three quarters of the way down the strut and the
+- * tallest text), and the inline-blocks and replaced boxes on the same
++ * text on one baseline (layout_text_baseline's), and the inline-blocks and replaced boxes on the same
+  * baseline (or at the top, the bottom, the middle, raised or lowered),
+  * the line made as tall as they need, and moved down if any would rise
+  * above it. Returns the line's height.
+@@ -3323,21 +3425,35 @@
+ static int layout_line_align(struct box *first, struct box *end,
+ 		int text_height, int used_height)
+ {
+-	double bt = 0.75 * text_height, base = bt, em = text_height / 1.2;
+-	int top_shift = 0, used = 0, n_blocks = 0;
+-	struct box *d;
+ 	const css_computed_style *ps = first->parent != NULL &&
+ 			first->parent->parent != NULL ?
+ 			first->parent->parent->style : NULL;
+-	if (ps != NULL) {
+-		css_fixed fs = 0;
+-		css_unit fu = CSS_UNIT_PX;
+-		css_computed_font_size(ps, &fs, &fu);
+-		if (fu == CSS_UNIT_PX && fs > 0)
+-			em = FIXTOFLT(fs);
+-	}
++	float size;
++	double bt = layout_text_baseline(ps, text_height, &size);
++	double base, em = size, below = text_height - bt;
++	int top_shift = 0, used = 0, n_blocks = 0;
++	struct box *d;
++
++	/* the baseline: the lowest that text in it has (its font or its line
++	 * may be larger than the others') */
++	for (d = first; d != end; d = d->next) {
++		if (layout_line_text_aligned(d)) {
++			float b = layout_text_baseline(d->style, d->height,
++					NULL);
++			if (b > bt)
++				bt = b;
++			if (d->height - b > below)
++				below = d->height - b;
++		}
++	}
++	/* (a line is made higher for it, but not for a pixel) */
++	if (bt + below >= text_height + 2)
++		text_height = (int) (bt + below);
++	if (used_height < text_height)
++		used_height = text_height;
++	base = bt;
+ 
+-	/* the baseline: the text's, or lower for an inline-block's */
++	/* or lower for an inline-block's */
+ 	for (d = first; d != end; d = d->next) {
+ 		bool aligned;
+ 		double raise, a;
+@@ -3349,36 +3465,6 @@
+ 		if (aligned && a > base)
+ 			base = a;
+ 	}
+-	if (n_blocks == 0) {
+-		/* (the text alone: as NetSurf has always placed it) */
+-		for (d = first; d != end; d = d->next) {
+-			if ((d->type == BOX_INLINE && d->inline_end) ||
+-					d->type == BOX_BR ||
+-					d->type == BOX_TEXT ||
+-					d->type == BOX_INLINE_END) {
+-				css_fixed value = 0;
+-				css_unit unit = CSS_UNIT_PX;
+-				switch (css_computed_vertical_align(d->style,
+-						&value, &unit)) {
+-				case CSS_VERTICAL_ALIGN_SUPER:
+-				case CSS_VERTICAL_ALIGN_TOP:
+-				case CSS_VERTICAL_ALIGN_TEXT_TOP:
+-					break;
+-				case CSS_VERTICAL_ALIGN_SUB:
+-				case CSS_VERTICAL_ALIGN_BOTTOM:
+-				case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
+-					d->y += used_height - d->height;
+-					break;
+-				default:
+-				case CSS_VERTICAL_ALIGN_BASELINE:
+-					d->y += 0.75 * (used_height -
+-							d->height);
+-					break;
+-				}
+-			}
+-		}
+-		return used_height;
+-	}
+ 
+ 	/* where each block goes, from the top of the line (before any
+ 	 * shift): a box above the line moves the whole line down */
+@@ -3420,8 +3506,11 @@
+ 				break;
+ 			default:
+ 			case CSS_VERTICAL_ALIGN_BASELINE:
+-				d->y += (int) (0.75 * (text_height - d->height) +
+-						(base - bt)) + top_shift;
++				/* (sub-pixels rounded, so that text of one
++				 * size and line has no offset at all) */
++				d->y += (int) floor(base - layout_text_baseline(
++						d->style, d->height, NULL) +
++						0.5) + top_shift;
+ 				break;
+ 			}
+ 		} else if (layout_line_block_item(d)) {
+@@ -4158,8 +4247,10 @@
+ 			if (d->type == BOX_TEXT && d->height > text_height)
+ 				text_height = d->height;
+ 		} else if ((d->type == BOX_INLINE) ||
+-				d->type == BOX_INLINE_BLOCK) {
+-			/* replaced inlines and inline-blocks */
++				d->type == BOX_INLINE_BLOCK ||
++				d->type == BOX_INLINE_FLEX) {
++			/* replaced inlines and inline-blocks (OSSys: and
++			 * inline flex containers and grids) */
+ 			d->x += x0;
+ 			d->y = *y + d->border[TOP].width + d->margin[TOP];
+ 			h = d->margin[TOP] + d->border[TOP].width +
+@@ -4408,8 +4499,8 @@
+ 
+ 		/* Find box's overflow properties */
+ 		if (box->style) {
+-			overflow_x = css_computed_overflow_x(box->style);
+-			overflow_y = css_computed_overflow_y(box->style);
++			overflow_x = box_overflow_x(box);
++			overflow_y = box_overflow_y(box);
+ 		}
+ 
+ 		/* Blocks establishing a block formatting context get minimum
+@@ -4507,7 +4598,8 @@
+ 		     box->type == BOX_FLEX ||
+ 		     box->type == BOX_TABLE ||
+ 		     (box->type == BOX_INLINE_CONTAINER &&
+-		      !box_is_first_child(box)) ||
++		      !box_is_first_child(box) &&
++		      !nothing_in_flow(box)) ||
+ 		     margin_collapse == box) &&
+ 		    in_margin == true) {
+ 			/* Margin goes above this box. */
+@@ -4667,10 +4759,8 @@
+ 				}
+ 
+ 				/* Apply bottom margin */
+-				if (max_pos_margin < box->margin[BOTTOM])
+-					max_pos_margin = box->margin[BOTTOM];
+-				else if (max_neg_margin < -box->margin[BOTTOM])
+-					max_neg_margin = -box->margin[BOTTOM];
++				bottom_margin(box, &max_pos_margin,
++						&max_neg_margin);
+ 
+ 				box = box->parent;
+ 				if (box == block)
+@@ -4738,10 +4828,7 @@
+ 			margin_collapse = NULL;
+ 		}
+ 
+-		if (max_pos_margin < box->margin[BOTTOM])
+-			max_pos_margin = box->margin[BOTTOM];
+-		else if (max_neg_margin < -box->margin[BOTTOM])
+-			max_neg_margin = -box->margin[BOTTOM];
++		bottom_margin(box, &max_pos_margin, &max_neg_margin);
+ 
+ 		box = box->next;
+ 		box->y = y;
+@@ -4775,6 +4862,17 @@
+ 		layout_apply_minmax_height(&content->unit_len_ctx, block, NULL);
+ 	}
+ 
++	/* (OSSys) a button higher than what is in it has that in its middle */
++	if (block->gadget && (block->gadget->type == GADGET_BUTTON ||
++			block->gadget->type == GADGET_SUBMIT ||
++			block->gadget->type == GADGET_RESET)) {
++		int over = block->height - (cy - block->padding[TOP]);
++		if (block->height != AUTO && over > 1) {
++			for (box = block->children; box; box = box->next)
++				box->y += over / 2;
++		}
++	}
++
+ 	if (block->gadget &&
+ 			(block->gadget->type == GADGET_TEXTAREA ||
+ 			block->gadget->type == GADGET_PASSWORD ||
+@@ -6080,7 +6178,7 @@
+ 	/* To stop the top of text getting clipped when css line-height is
+ 	 * reduced, we increase the top of the descendant bbox. */
+ 	if (box->type == BOX_BLOCK && box->style != NULL &&
+-			css_computed_overflow_y(box->style) ==
++			box_overflow_y(box) ==
+ 					CSS_OVERFLOW_VISIBLE &&
+ 			box->object == NULL) {
+ 		css_fixed font_size = 0;
+@@ -6126,8 +6224,8 @@
+ 	enum css_overflow_e overflow_y = CSS_OVERFLOW_VISIBLE;
+ 
+ 	if (child->style != NULL) {
+-		overflow_x = css_computed_overflow_x(child->style);
+-		overflow_y = css_computed_overflow_y(child->style);
++		overflow_x = box_overflow_x(child);
++		overflow_y = box_overflow_y(child);
+ 	}
+ 
+ 	/* Get child's border edge */
+@@ -6262,9 +6360,9 @@
+ 
+ 		layout_calculate_descendant_bboxes(unit_len_ctx, child);
+ 
+-		if (box->style && css_computed_overflow_x(box->style) ==
++		if (box->style && box_overflow_x(box) ==
+ 				CSS_OVERFLOW_HIDDEN &&
+-				css_computed_overflow_y(box->style) ==
++				box_overflow_y(box) ==
+ 				CSS_OVERFLOW_HIDDEN)
+ 			continue;
+ 
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -277,6 +277,25 @@
+ 			b->margin[LEFT] != AUTO && b->margin[RIGHT] != AUTO;
+ }
+ 
++/* (OSSys) Whether an item has min-width: auto (or of a column, min-height) and
++ * lets what is in it show outside it (CSS Flexbox 4.5). */
++static bool layout_flex__automatic_minimum(const struct box *b, bool row)
++{
++	css_fixed length = 0;
++	css_unit unit = CSS_UNIT_PX;
++
++	if (b->style == NULL)
++		return !row;
++	/* (hidden or scrolling one way, it is no longer visible the other) */
++	if (box_overflow_x(b) != CSS_OVERFLOW_VISIBLE ||
++	    box_overflow_y(b) != CSS_OVERFLOW_VISIBLE)
++		return false;
++	return row ? css_computed_min_width(b->style, &length, &unit) ==
++			CSS_MIN_WIDTH_AUTO :
++			css_computed_min_height(b->style, &length, &unit) ==
++			CSS_MIN_HEIGHT_AUTO;
++}
++
+ /**
+  * Calculate an item's base and target main sizes.
+  *
+@@ -352,7 +371,18 @@
+ 
+ 	if (ctx->horizontal) {
+ 		item->base_size = min(item->base_size, available_width);
+-		item->base_size = max(item->base_size, content_min_width);
++		/* (OSSys) an item's automatic minimum is what is in it, unless
++		 * it scrolls or cuts that off or has a minimum of its own; its
++		 * base size is its basis, however small */
++		if (layout_flex__automatic_minimum(b, true)) {
++			int least = content_min_width - delta_outer_main;
++			if (item->max_main >= 0 && least > item->max_main)
++				least = item->max_main;
++			if (item->min_main < least)
++				item->min_main = least;
++		}
++		if (item->base_size < delta_outer_main)
++			item->base_size = delta_outer_main;
+ 	}
+ 
+ 	item->target_main_size = item->base_size;
+@@ -637,6 +667,9 @@
+ 	for (size_t i = line->first; i < item_count; i++) {
+ 		struct flex_item_data *item = &ctx->item.data[i];
+ 		int target_main_size = item->target_main_size;
++		/* (OSSys: sizes here are of the margin box; min and max are
++		 * of the content) */
++		int delta = lh__delta_outer_main(ctx->flex, item->box);
+ 
+ 		NSLOG(flex, DEEPDEBUG, "item %p: target_main_size: %i",
+ 					item->box, target_main_size);
+@@ -646,25 +679,25 @@
+ 		}
+ 
+ 		if (item->max_main > 0 &&
+-		    target_main_size > item->max_main) {
+-			target_main_size = item->max_main;
++		    target_main_size > item->max_main + delta) {
++			target_main_size = item->max_main + delta;
+ 			item->max_violation = true;
+ 			NSLOG(flex, DEEPDEBUG, "Violation: max_main: %i",
+ 					item->max_main);
+ 		}
+ 
+-		if (target_main_size < item->min_main) {
+-			target_main_size = item->min_main;
++		if (target_main_size < item->min_main + delta) {
++			target_main_size = item->min_main + delta;
+ 			item->min_violation = true;
+ 			NSLOG(flex, DEEPDEBUG, "Violation: min_main: %i",
+ 					item->min_main);
+ 		}
+ 
+ 		/* (OSSys) the least size along a column is the item's height
+-		 * as laid out, not its least width */
+-		int least = ctx->horizontal ? item->box->min_width :
+-				item->box->height +
+-				lh__delta_outer_main(ctx->flex, item->box);
++		 * as laid out, not its least width (a row's is in min_main) */
++		int least = ctx->horizontal ||
++				!layout_flex__automatic_minimum(item->box, false) ?
++				0 : item->box->height + delta;
+ 		if (target_main_size < least) {
+ 			target_main_size = least;
+ 			item->min_violation = true;
+@@ -922,6 +955,7 @@
+ 	}
+ 
+ 	int dir = ctx->main_reversed ? -1 : 1;
++	int main_begin = main_pos;
+ 	int between = 0, between_remainder = 0, seen = 0;
+ 
+ 	if (ctx->available_main != AUTO &&
+@@ -996,14 +1030,15 @@
+ 		} else if (ctx->available_main != AUTO &&
+ 				!lh__box_is_absolute(b) &&
+ 				item->target_main_size -
+-					lh__delta_outer_main(ctx->flex, b) >
++					lh__delta_outer_main(ctx->flex, b) !=
+ 					b->height) {
+ 			/* (OSSys) an item a column of definite height grew
+-			 * takes its flexed height, which is definite for what
+-			 * it holds (it is never made shorter than its
+-			 * content, its least size by default) */
+-			int h = item->target_main_size -
+-					lh__delta_outer_main(ctx->flex, b);
++			 * or shrank takes its flexed height, which is definite
++			 * for what it holds (it is made shorter than its
++			 * content only if that scrolls or is cut off, or it
++			 * has a min-height) */
++			int h = max(0, item->target_main_size -
++					lh__delta_outer_main(ctx->flex, b));
+ 			b->height = h;
+ 			if (b->type == BOX_FLEX || lh__pct_height_child(b)) {
+ 				b->flags |= STRETCHED_H;
+@@ -1041,6 +1076,28 @@
+ 					 lh__delta_outer_main(ctx->flex, b));
+ 		}
+ 
++		if (lh__box_is_absolute(b)) {
++			/* (OSSys) where an absolute box with no offsets is: as
++			 * if it were the container's only item */
++			int size = box_size_main +
++					lh__delta_outer_main(ctx->flex, b);
++			int free = ctx->available_main == AUTO ||
++					ctx->available_main == UNKNOWN_WIDTH ?
++					0 : ctx->available_main - size;
++			uint8_t justify = css_computed_justify_content(
++					ctx->flex->style);
++			int off = justify == CSS_JUSTIFY_CONTENT_FLEX_END ?
++					free : justify ==
++					CSS_JUSTIFY_CONTENT_CENTER ?
++					free / 2 : 0;
++			*box_pos_main = (ctx->main_reversed ?
++					main_begin - size - off :
++					main_begin + off) +
++					lh__non_auto_margin(b, main_start) +
++					b->border[main_start].width;
++			continue;
++		}
++
+ 		*box_pos_main = main_pos + lh__non_auto_margin(b, main_start) +
+ 				extra_pre + b->border[main_start].width;
+ 
+@@ -1306,7 +1363,7 @@
+ bool layout_flex(struct box *flex, int available_width,
+ 		html_content *content)
+ {
+-	int max_height, min_height;
++	int max_height, min_height, column_height = -1;
+ 	struct flex_ctx *ctx;
+ 	bool success = false;
+ 
+@@ -1380,12 +1437,49 @@
+ 
+ 	layout_flex_ctx__populate_item_data(ctx, flex, available_width);
+ 
++	/* (OSSys) A single-line column of no set height is as high as its items,
++	 * within its least and greatest heights: when one of those decides, its
++	 * items shrink or grow to that. */
++	if (!ctx->horizontal && ctx->wrap == CSS_FLEX_WRAP_NOWRAP &&
++			ctx->available_main == AUTO) {
++		int high = 0, items = 0;
++		for (size_t i = 0; i < ctx->item.count; i++) {
++			if (lh__box_is_absolute(ctx->item.data[i].box))
++				continue;
++			high += items++ > 0 ? ctx->main_gap : 0;
++			if (layout_flex__automatic_minimum(
++					ctx->item.data[i].box, false))
++				high += max(ctx->item.data[i].main_size,
++					ctx->item.data[i].box->height +
++					lh__delta_outer_main(flex,
++						ctx->item.data[i].box));
++			else
++				high += ctx->item.data[i].main_size;
++		}
++		if (max_height >= 0 && high > max_height)
++			high = max_height;
++		if (high < min_height)
++			high = min_height;
++		ctx->available_main = column_height = high;
++	}
++
+ 	/* Place items onto lines. */
+ 	success = layout_flex__collect_items_into_lines(ctx);
+ 	if (!success) {
+ 		goto cleanup;
+ 	}
+ 
++	/* (OSSys) A single-line container's line is of the container's own cross
++	 * size, if that is set, though an item is larger: such an item is
++	 * centred over it, or ends with it. */
++	if (ctx->wrap == CSS_FLEX_WRAP_NOWRAP && ctx->line.count == 1 &&
++			ctx->available_cross >= 0 &&
++			ctx->line.data[0].cross_size > ctx->available_cross) {
++		ctx->cross_size -= ctx->line.data[0].cross_size -
++				ctx->available_cross;
++		ctx->line.data[0].cross_size = ctx->available_cross;
++	}
++
+ 	/* (OSSys) A single-line row of no set height: its line is as high as
+ 	 * the container's least and greatest heights allow, so that its items
+ 	 * are aligned in that height. */
+@@ -1405,7 +1499,8 @@
+ 
+ 	if (flex->height == AUTO) {
+ 		flex->height = ctx->horizontal ?
+-				ctx->cross_size :
++				ctx->cross_size : column_height >= 0 ?
++				max(column_height, ctx->main_size) :
+ 				ctx->main_size;
+ 	}
+ 
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -42,4 +42,14 @@
+  */
+ bool layout_document(struct html_content *content, int width, int height);
+ 
++/**
++ * (OSSys) Where a line of text of a style has its baseline, from the top of
++ * its line box, of that height: the space a line-height adds is half above
++ * and half below, so that text is in the middle of a line higher than it.
++ *
++ * \param em  if not NULL, updated to the font's size in px
++ */
++float layout_text_baseline(const css_computed_style *style, float height,
++		float *em);
++
+ #endif
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -642,9 +642,15 @@
+ 			if (NS_PCTLIKE(unit, value)) {
+ 				enum css_height_e cbhtype;
+ 
+-				if (css_computed_position(box->style) ==
+-						CSS_POSITION_ABSOLUTE &&
+-						box->parent) {
++				/* (OSSys: or a fixed one, against the
++				 * viewport or what holds it) */
++				bool out_of_flow = box->float_container &&
++					(css_computed_position(box->style) ==
++						CSS_POSITION_ABSOLUTE ||
++					css_computed_position(box->style) ==
++						CSS_POSITION_FIXED);
++
++				if (out_of_flow && box->parent) {
+ 					/* Box is absolutely positioned */
+ 					assert(box->float_container);
+ 					containing_block = box->float_container;
+@@ -684,8 +690,7 @@
+ 
+ 				if (containing_block &&
+ 					containing_block->height != AUTO &&
+-					(css_computed_position(box->style) ==
+-							CSS_POSITION_ABSOLUTE ||
++					(out_of_flow ||
+ 						cbhtype == CSS_HEIGHT_SET ||
+ 						(containing_block->flags &
+ 							STRETCHED_H))) {
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -208,6 +208,10 @@
+ 		int x0, y0, x1, y1;
+ 	} sticky_seen[16];
+ 	unsigned int sticky_overflow;
++	/** (OSSys) How far the scrolling elements whose boxes went with a
++	 * rebuild were scrolled, until their new ones are laid out
++	 * (box_manipulate.c). */
++	struct html_scroll_kept *scrolls_kept;
+ 
+ 	/** Frameset information */
+ 	struct content_html_frames *frameset;
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -162,6 +162,7 @@
+  * \param y         y ordinate at which to plot text
+  * \param clip      pointer to current clip rectangle
+  * \param height    height of text string
++ * \param baseline  where its baseline is in that height (OSSys)
+  * \param scale     current display scale (1.0 = 100%)
+  * \param excluded  exclude this text string from the selection
+  * \param c         Content being redrawn.
+@@ -181,6 +182,7 @@
+ 	    int y,
+ 	    const struct rect *clip,
+ 	    int height,
++	    float baseline,
+ 	    float scale,
+ 	    bool excluded,
+ 	    struct content *c,
+@@ -267,7 +269,7 @@
+ 			    (ctx->plot->text(ctx,
+ 					     &plot_fstyle,
+ 					     x,
+-					     y + (int)(height * 0.75 * scale),
++					     y + (int)(baseline * scale),
+ 					     utf8_text,
+ 					     start_idx) != NSERROR_OK))
+ 				return false;
+@@ -313,7 +315,7 @@
+ 			    (ctx->plot->text(ctx,
+ 					     &fstyle_hback,
+ 					     x,
+-					     y + (int)(height * 0.75 * scale),
++					     y + (int)(baseline * scale),
+ 					     utf8_text,
+ 					     endtxt_idx) != NSERROR_OK)) {
+ 				return false;
+@@ -338,7 +340,7 @@
+ 					res = ctx->plot->text(ctx,
+ 							      &plot_fstyle,
+ 							      x,
+-							      y + (int)(height * 0.75 * scale),
++							      y + (int)(baseline * scale),
+ 							      utf8_text,
+ 							      utf8_len);
+ 					if (res != NSERROR_OK) {
+@@ -358,7 +360,7 @@
+ 		res = ctx->plot->text(ctx,
+ 				      &plot_fstyle,
+ 				      x,
+-				      y + (int) (height * 0.75 * scale),
++				      y + (int) (baseline * scale),
+ 				      utf8_text,
+ 				      utf8_len);
+ 		if (res != NSERROR_OK) {
+@@ -582,7 +584,8 @@
+ 		x = x + 4;
+ 	}
+ 
+-	res = ctx->plot->text(ctx, &fstyle, x, y + height * 0.75, text, length);
++	res = ctx->plot->text(ctx, &fstyle, x, y + layout_text_baseline(
++			box->style, height / scale, NULL) * scale, text, length);
+ 	if (res != NSERROR_OK) {
+ 		return false;
+ 	}
+@@ -1016,6 +1019,14 @@
+ }
+ 
+ 
++/* (OSSys) Where a text box has a line drawn, that many ems below its
++ * baseline, from the top of the box. */
++static float line_of_text(const struct box *b, float ems)
++{
++	float em, base = layout_text_baseline(b->style, b->height, &em);
++	return base + ems * em;
++}
++
+ /**
+  * Plot text decoration for an inline box.
+  *
+@@ -1024,7 +1035,7 @@
+  * \param  y       y coordinate of parent of box
+  * \param  scale   scale for redraw
+  * \param  colour  colour for decorations
+- * \param  ratio   position of line as a ratio of line height
++ * \param  ratio   position of line from the baseline, in ems
+  * \param  ctx	   current redraw context
+  * \return true if successful, false otherwise
+  */
+@@ -1052,9 +1063,9 @@
+ 			continue;
+ 		}
+ 		rect.x0 = (x + c->x) * scale;
+-		rect.y0 = (y + c->y + c->height * ratio) * scale;
++		rect.y0 = (y + c->y + line_of_text(c, ratio)) * scale;
+ 		rect.x1 = (x + c->x + c->width) * scale;
+-		rect.y1 = (y + c->y + c->height * ratio) * scale;
++		rect.y1 = (y + c->y + line_of_text(c, ratio)) * scale;
+ 		res = ctx->plot->line(ctx, &plot_style_box, &rect);
+ 		if (res != NSERROR_OK) {
+ 			return false;
+@@ -1072,7 +1083,7 @@
+  * \param  y       y coordinate of box
+  * \param  scale   scale for redraw
+  * \param  colour  colour for decorations
+- * \param  ratio   position of line as a ratio of line height
++ * \param  ratio   position of line from the baseline, in ems
+  * \param  ctx	   current redraw context
+  * \return true if successful, false otherwise
+  */
+@@ -1097,9 +1108,9 @@
+ 	for (c = box->children; c; c = c->next) {
+ 		if (c->type == BOX_TEXT) {
+ 			rect.x0 = (x + c->x) * scale;
+-			rect.y0 = (y + c->y + c->height * ratio) * scale;
++			rect.y0 = (y + c->y + line_of_text(c, ratio)) * scale;
+ 			rect.x1 = (x + c->x + c->width) * scale;
+-			rect.y1 = (y + c->y + c->height * ratio) * scale;
++			rect.y1 = (y + c->y + line_of_text(c, ratio)) * scale;
+ 			res = ctx->plot->line(ctx, &plot_style_box, &rect);
+ 			if (res != NSERROR_OK) {
+ 				return false;
+@@ -1134,7 +1145,7 @@
+ 	static const enum css_text_decoration_e decoration[] = {
+ 		CSS_TEXT_DECORATION_UNDERLINE, CSS_TEXT_DECORATION_OVERLINE,
+ 		CSS_TEXT_DECORATION_LINE_THROUGH };
+-	static const float line_ratio[] = { 0.9, 0.1, 0.5 };
++	static const float line_ratio[] = { 0.13, -0.83, -0.32 };
+ 	colour fgcol;
+ 	unsigned int i;
+ 	css_color col;
+@@ -1212,6 +1223,7 @@
+ 			 x, y,
+ 			 clip,
+ 			 box->height,
++			 layout_text_baseline(box->style, box->height, NULL),
+ 			 scale,
+ 			 excluded,
+ 			 (struct content *)html,
+@@ -1552,8 +1564,8 @@
+ 	}
+ 
+ 	if (box->style != NULL) {
+-		overflow_x = css_computed_overflow_x(box->style);
+-		overflow_y = css_computed_overflow_y(box->style);
++		overflow_x = box_overflow_x(box);
++		overflow_y = box_overflow_y(box);
+ 	}
+ 
+ 	/* avoid trivial FP maths */
+--- a/content/handlers/javascript/duktape/dukky.c
++++ b/content/handlers/javascript/duktape/dukky.c
+@@ -1268,7 +1268,12 @@
+ 		/* ... node */
+ 		dukky_push_handler_code_(ctx, name, et);
+ 		/* ... node handlercode? */
+-		/* TODO: If this is null, clean up and propagate */
++		/* (OSSys: with no handler there is nothing to compile; an empty
++		 * function was, for every event at every element on its way) */
++		if (duk_get_length(ctx, -1) == 0) {
++			duk_pop_2(ctx);
++			return false;
++		}
+ 		/* ... node handlercode */
+ 		/** @todo This is entirely wrong, but it's hard to get right */
+ 		duk_push_string(ctx, "function (event) {");
+@@ -1291,6 +1296,10 @@
+ 		/* ... node handler */
+ 		duk_insert(ctx, -2);
+ 		/* ... handler node */
++	} else if (!duk_is_function(ctx, -1)) {
++		/* (OSSys: one set to null, or to what cannot be called, is none) */
++		duk_pop_3(ctx);
++		return false;
+ 	} else {
+ 		/* ... node handlers handler */
+ 		duk_insert(ctx, -3);
+@@ -1384,10 +1393,7 @@
+ #if defined(NETSURF_USE_QUICKJS)
+ 		dukky_dump_error(ctx);
+ #endif
+-		exc = dom_event_stop_immediate_propagation(evt);
+-		if (exc != DOM_NO_ERR)
+-			NSLOG(dukky, DEBUG,
+-			      "WORSE! could not stop propagation");
++		/* (OSSys: the error is reported, and the event goes on) */
+ 		duk_get_prop_string(ctx, -1, "name");
+ 		duk_get_prop_string(ctx, -2, "message");
+ 		duk_get_prop_string(ctx, -3, "fileName");
+@@ -1486,10 +1492,7 @@
+ #if defined(NETSURF_USE_QUICKJS)
+ 			dukky_dump_error(ctx);
+ #endif
+-			exc = dom_event_stop_immediate_propagation(evt);
+-			if (exc != DOM_NO_ERR)
+-				NSLOG(dukky, DEBUG,
+-				      "WORSE! could not stop propagation");
++			/* (OSSys: the error is reported, and the event goes on) */
+ 			duk_get_prop_string(ctx, -1, "name");
+ 			duk_get_prop_string(ctx, -2, "message");
+ 			duk_get_prop_string(ctx, -3, "fileName");
+--- a/desktop/browser_history.c
++++ b/desktop/browser_history.c
+@@ -535,6 +535,12 @@
+ 		}
+ 	}
+ 
++	/* (OSSys) the page's own entries first */
++	if (bw != NULL && !new_window && bw->in_page.back > 0) {
++		bw->in_page.go(bw, -1);
++		return NSERROR_OK;
++	}
++
+ 	if (!bw || !bw->history || !bw->history->current ||
+ 	    !bw->history->current->back) {
+ 		return NSERROR_BAD_PARAMETER;
+@@ -549,6 +555,11 @@
+ nserror browser_window_history_forward(struct browser_window *bw,
+ 				       bool new_window)
+ {
++	if (bw != NULL && !new_window && bw->in_page.forward > 0) {
++		bw->in_page.go(bw, 1);
++		return NSERROR_OK;
++	}
++
+ 	if (!bw || !bw->history || !bw->history->current ||
+ 	    !bw->history->current->forward_pref) {
+ 		return NSERROR_BAD_PARAMETER;
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -285,6 +285,15 @@
+ 	/** current javascript context */
+ 	struct jsheap *jsheap;
+ 
++	/** (OSSys) The address and the entries a page's script gave itself
++	 * (history.pushState): how many it can go back and forward by, and
++	 * what goes there. */
++	struct {
++		struct nsurl *url; /**< its address now, NULL: as fetched */
++		int back, forward;
++		void (*go)(struct browser_window *bw, int by);
++	} in_page;
++
+ 	/** cache of the currently displayed status text. */
+ 	struct {
+ 		char *text; /**< Current status bar text. */
+@@ -296,6 +305,24 @@
+ 
+ 
+ /**
++ * (OSSys) A page's script changed the page's address without a fetch.
++ *
++ * \param bw The window the page is shown in.
++ * \param url The address now.
++ * \param back How many entries of its own there are before this one.
++ * \param forward How many there are after it.
++ * \param go What goes to one of them.
++ */
++void browser_window_in_page(struct browser_window *bw, struct nsurl *url,
++		int back, int forward,
++		void (*go)(struct browser_window *bw, int by));
++
++/**
++ * (OSSys) Forgets that (another page is shown).
++ */
++void browser_window_in_page_end(struct browser_window *bw);
++
++/**
+  * Initialise common parts of a browser window
+  *
+  * \param flags     Flags to control operation
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -929,6 +929,7 @@
+ 		hlcache_handle_release(bw->current_content);
+ 	}
+ 
++	browser_window_in_page_end(bw);
+ 	bw->current_content = bw->loading_content;
+ 	bw->loading_content = NULL;
+ 
+@@ -1550,6 +1551,49 @@
+ 	return guit->window->set_url(bw->window, url);
+ }
+ 
++/* (OSSys) The address of the page shown, as its script may have changed it. */
++static nsurl *browser_window_shown_url(struct browser_window *bw)
++{
++	return bw->in_page.url != NULL ? bw->in_page.url :
++			hlcache_handle_get_url(bw->current_content);
++}
++
++/* (OSSys) exported interface documented in desktop/browser_private.h */
++void browser_window_in_page_end(struct browser_window *bw)
++{
++	if (bw->in_page.url != NULL)
++		nsurl_unref(bw->in_page.url);
++	memset(&bw->in_page, 0, sizeof bw->in_page);
++}
++
++/* (OSSys) exported interface documented in desktop/browser_private.h */
++void browser_window_in_page(struct browser_window *bw, struct nsurl *url,
++		int back, int forward,
++		void (*go)(struct browser_window *bw, int by))
++{
++	nsurl *was = bw->in_page.url;
++
++	bw->in_page.url = nsurl_ref(url);
++	bw->in_page.back = back;
++	bw->in_page.forward = forward;
++	bw->in_page.go = go;
++	if (was != NULL)
++		nsurl_unref(was);
++	/* (come back to from another page, it is fetched from here) */
++	if (bw->history != NULL && bw->history->current != NULL) {
++		struct history_page *page = &bw->history->current->page;
++		nsurl_unref(page->url);
++		page->url = nsurl_ref(url);
++		if (page->frag_id != NULL) {
++			lwc_string_unref(page->frag_id);
++			page->frag_id = NULL;
++		}
++	}
++	browser_window_refresh_url_bar_internal(bw, url);
++	if (bw->window != NULL)
++		guit->window->event(bw->window, GW_EVENT_NEW_CONTENT);
++}
++
+ 
+ /**
+  * Browser window content event callback handler.
+@@ -1954,6 +1998,7 @@
+ {
+ 	assert(bw);
+ 
++	browser_window_in_page_end(bw);
+ 	browser_window_destroy_children(bw);
+ 	browser_window_destroy_iframes(bw);
+ 
+@@ -3407,6 +3452,10 @@
+ 		/* Throbbing and we have loading parameters, use those */
+ 		url = bw->loading_parameters.url;
+ 		ret = browser_window_refresh_url_bar_internal(bw, url);
++	} else if (bw->in_page.url != NULL && !bw->internal_nav) {
++		/* (OSSys) as the page's script has it */
++		ret = browser_window_refresh_url_bar_internal(bw,
++						bw->in_page.url);
+ 	} else if (bw->frag_id == NULL) {
+ 		if (bw->internal_nav) {
+ 			url = bw->loading_parameters.url;
+@@ -3584,7 +3633,7 @@
+ 		    (hlcache_handle_get_url(bw->current_content) != NULL)) {
+ 			same_url = nsurl_compare(
+ 				url,
+-				hlcache_handle_get_url(bw->current_content),
++				browser_window_shown_url(bw),
+ 				NSURL_COMPLETE);
+ 		}
+ 
+@@ -4337,7 +4386,7 @@
+ 
+ 	content_invalidate_reuse_data(bw->current_content);
+ 
+-	reload_url = hlcache_handle_get_url(bw->current_content);
++	reload_url = browser_window_shown_url(bw);
+ 
+ 	return browser_window_navigate(bw,
+ 				       reload_url,
+@@ -4721,14 +4770,16 @@
+ 		/* Internal nav, back is possible */
+ 		return true;
+ 	}
+-	return (bw && bw->history && browser_window_history_back_available(bw));
++	return (bw && (bw->in_page.back > 0 || (bw->history &&
++			browser_window_history_back_available(bw))));
+ }
+ 
+ 
+ /* exported interface documented in netsurf/browser_window.h */
+ bool browser_window_forward_available(struct browser_window *bw)
+ {
+-	return (bw && bw->history && browser_window_history_forward_available(bw));
++	return (bw && (bw->in_page.forward > 0 || (bw->history &&
++			browser_window_history_forward_available(bw))));
+ }
+ 
+ /* exported interface documented in netsurf/browser_window.h */
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -56,6 +56,9 @@
+ 		bool height);
+ 
+ 
++/* (OSSys) content/handlers/javascript/duktape/ossys_native.c */
++void ossys_native_window_scrolled(struct browser_window *bw);
++
+ /**
+  * Callback for (i)frame scrollbars.
+  */
+@@ -78,6 +81,8 @@
+ 
+ 			browser_window_invalidate_rect(bw, &rect);
+ 		}
++		/* (OSSys) its document's scroll event */
++		ossys_native_window_scrolled(bw);
+ 		break;
+ 	case SCROLLBAR_MSG_SCROLL_START:
+ 	{
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -61,13 +61,13 @@
+ NSOPTION_STRING(http_proxy_noproxy, "localhost")
+ 
+ /** Default treeview font size (unit: 0.1pt) */
+-NSOPTION_INTEGER(treeview_font_size, 110)
++NSOPTION_INTEGER(treeview_font_size, 103)
+ 
+ /** Default font size (unit: 0.1pt) */
+-NSOPTION_INTEGER(font_size, 128)
++NSOPTION_INTEGER(font_size, 120)
+ 
+ /** Minimum font size. */
+-NSOPTION_INTEGER(font_min_size, 85)
++NSOPTION_INTEGER(font_min_size, 75)
+ 
+ /** Default sans serif font */
+ NSOPTION_STRING(font_sans, NULL)
+--- a/frontends/framebuffer/fbtk.h
++++ b/frontends/framebuffer/fbtk.h
+@@ -27,7 +27,7 @@
+ #define FB_COLOUR_WHITE 0xFFFFFFFF
+ 
+ #define FBTK_WIDGET_PADDING 30 /**< percentage of widget size used for padding */ 
+-#define FBTK_DPI 90 /**< screen DPI */
++#define FBTK_DPI 96 /**< screen DPI */
+ 
+ typedef struct fbtk_widget_s fbtk_widget_t;
+ 
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -21,6 +21,7 @@
+ 
+ #include <ft2build.h>
+ #include FT_CACHE_H
++#include FT_MULTIPLE_MASTERS_H
+ 
+ #include "netsurf/inttypes.h"
+ #include "utils/filepath.h"
+@@ -54,6 +55,7 @@
+         char *fontfile; /* path to font */
+         int index; /* index of font */
+         int cidx; /* character map index for unicode */
++        int weight; /* (OSSys) a variable font at this weight, or 0 */
+ } fb_faceid_t;
+ 
+ 
+@@ -76,6 +78,32 @@
+ 
+ static fb_faceid_t *fb_faces[FB_FACE_COUNT];
+ 
++/* (OSSys) A variable font at a weight (its "wght" axis; 0 leaves it as it is).
++ * One file often stands for all of a family's weights. */
++static void fb_face_weigh(FT_Face face, int weight)
++{
++	FT_MM_Var *mm = NULL;
++	FT_Fixed at[16];
++
++	if (weight == 0 || !FT_HAS_MULTIPLE_MASTERS(face) ||
++			FT_Get_MM_Var(face, &mm) != 0)
++		return;
++	if (mm->num_axis <= 16) {
++		for (FT_UInt i = 0; i < mm->num_axis; i++) {
++			at[i] = mm->axis[i].def;
++			if (mm->axis[i].tag == FT_MAKE_TAG('w', 'g', 'h', 't')) {
++				at[i] = (FT_Fixed) weight * 65536;
++				if (at[i] < mm->axis[i].minimum)
++					at[i] = mm->axis[i].minimum;
++				if (at[i] > mm->axis[i].maximum)
++					at[i] = mm->axis[i].maximum;
++			}
++		}
++		FT_Set_Var_Design_Coordinates(face, mm->num_axis, at);
++	}
++	FT_Done_MM_Var(face->glyph->library, mm);
++}
++
+ /**
+  * map cache manager handle to face id
+  */
+@@ -93,6 +121,7 @@
+         if (error) {
+                 NSLOG(netsurf, INFO, "Could not find font (code %d)", error);
+         } else {
++		fb_face_weigh(*face, fb_face->weight);
+ 
+                 error = FT_Select_Charmap(*face, FT_ENCODING_UNICODE);
+                 if (error) {
+@@ -373,16 +402,21 @@
+ 	struct fb_webface *next;
+ 	char *path;
+ 	fb_faceid_t *face;
++	bool variable;	/* one file of many weights: a face for each */
+ } *fb_webfaces;
+ 
+-static fb_faceid_t *fb_webface(const char *path)
++static fb_faceid_t *fb_webface_at(const char *path, int weight,
++		struct fb_webface **entry)
+ {
+ 	struct fb_webface *w;
+ 	FT_Face aface;
+ 
+ 	for (w = fb_webfaces; w != NULL; w = w->next)
+-		if (strcmp(w->path, path) == 0)
++		if (strcmp(w->path, path) == 0 &&
++				(w->face == NULL || w->face->weight == weight)) {
++			*entry = w;
+ 			return w->face;
++		}
+ 	w = calloc(1, sizeof *w);
+ 	if (w == NULL)
+ 		return NULL;
+@@ -395,6 +429,7 @@
+ 		return NULL;
+ 	}
+ 	w->face->fontfile = strdup(path);
++	w->face->weight = weight;
+ 	if (w->face->fontfile == NULL ||
+ 			FTC_Manager_LookupFace(ft_cmanager, (FTC_FaceID)w->face,
+ 			&aface) != 0) {
+@@ -403,16 +438,30 @@
+ 		free(w->face->fontfile);
+ 		free(w->face);
+ 		w->face = NULL;
++	} else {
++		w->variable = FT_HAS_MULTIPLE_MASTERS(aface);
+ 	}
+ 	w->next = fb_webfaces;
+ 	fb_webfaces = w;
++	*entry = w;
+ 	return w->face;
+ }
+ 
++static fb_faceid_t *fb_webface(const char *path, int weight)
++{
++	struct fb_webface *w = NULL;
++	fb_faceid_t *face = fb_webface_at(path, 0, &w), *at;
++
++	if (face == NULL || w == NULL || !w->variable || weight == 0)
++		return face;
++	at = fb_webface_at(path, weight, &w);
++	return at != NULL ? at : face;
++}
++
+ /* (OSSys) a face for a font file, for wd_text.c */
+ static FTC_FaceID fb_face_for_file(const char *path)
+ {
+-	return (FTC_FaceID)fb_webface(path);
++	return (FTC_FaceID)fb_webface(path, 0);
+ }
+ 
+ /**
+@@ -424,7 +473,7 @@
+ 	const char *webfont = html_webfont_file(fstyle->families);
+ 
+ 	if (webfont != NULL) {
+-		fb_faceid_t *wf = fb_webface(webfont);
++		fb_faceid_t *wf = fb_webface(webfont, fstyle->weight);
+ 		if (wf != NULL) {
+ 			srec->face_id = (FTC_FaceID)wf;
+ 			srec->width = srec->height =
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -74,6 +74,10 @@
+ }
+ 
+ 
++/* OSSys: the clip set last lies outside the screen, and nothing is drawn. It is no error: an error ends the painting of
++ * the page, and what comes after a box that is out of sight (a closed side menu) was never drawn. */
++static bool clip_nothing;
++
+ /**
+  * \brief Sets a clip rectangle for subsequent plot operations.
+  *
+@@ -86,6 +90,7 @@
+ framebuffer_plot_clip(const struct redraw_context *ctx, const struct rect *clip)
+ {
+ 	nsfb_bbox_t nsfb_clip;
++	clip_nothing = false;
+ 	nsfb_clip.x0 = clip->x0;
+ 	nsfb_clip.y0 = clip->y0;
+ 	nsfb_clip.x1 = clip->x1;
+@@ -95,9 +100,7 @@
+ 		fbz_clip(&nsfb_clip);
+ 		return NSERROR_OK;
+ 	}
+-	if (!nsfb_plot_set_clip(nsfb, &nsfb_clip)) {
+-		return NSERROR_INVALID;
+-	}
++	clip_nothing = !nsfb_plot_set_clip(nsfb, &nsfb_clip);
+ 	return NSERROR_OK;
+ }
+ 
+@@ -123,6 +126,8 @@
+ 	       const plot_style_t *style,
+ 	       int x, int y, int radius, int angle1, int angle2)
+ {
++	if (clip_nothing)
++		return NSERROR_OK;
+ 	if (fb_layer(style->fill_colour)) {
+ 		fbz_arc(x, y, radius, angle1, angle2, style->fill_colour);
+ 		return NSERROR_OK;
+@@ -151,6 +156,8 @@
+ 		const plot_style_t *style,
+ 		int x, int y, int radius)
+ {
++	if (clip_nothing)
++		return NSERROR_OK;
+ 	nsfb_bbox_t ellipse;
+ 	ellipse.x0 = x - radius;
+ 	ellipse.y0 = y - radius;
+@@ -188,6 +195,8 @@
+ 		const plot_style_t *style,
+ 		const struct rect *line)
+ {
++	if (clip_nothing)
++		return NSERROR_OK;
+ 	nsfb_bbox_t rect;
+ 	nsfb_plot_pen_t pen;
+ 
+@@ -240,6 +249,8 @@
+ 		     const plot_style_t *style,
+ 		     const struct rect *nsrect)
+ {
++	if (clip_nothing)
++		return NSERROR_OK;
+ 	nsfb_bbox_t rect;
+ 	bool dotted = false;
+ 	bool dashed = false;
+@@ -300,6 +311,8 @@
+ 		   const int *p,
+ 		   unsigned int n)
+ {
++	if (clip_nothing)
++		return NSERROR_OK;
+ 	if (fb_layer(style->fill_colour)) {
+ 		fbz_polygon(p, n, style->fill_colour);
+ 		return NSERROR_OK;
+@@ -331,6 +344,8 @@
+ 		unsigned int n,
+ 		const float transform[6])
+ {
++	if (clip_nothing)
++		return NSERROR_OK;
+ 	/* (OSSys) drawn by the drawing layer, smoothed */
+ 	fbz_path(nsfb, pstyle, p, n, transform);
+ 	return NSERROR_OK;
+@@ -370,6 +385,8 @@
+ 		  colour bg,
+ 		  bitmap_flags_t flags)
+ {
++	if (clip_nothing)
++		return NSERROR_OK;
+ 	nsfb_bbox_t loc;
+ 	nsfb_bbox_t clipbox;
+ 	bool repeat_x = (flags & BITMAPF_REPEAT_X);
+@@ -573,6 +590,8 @@
+ 		const char *text,
+ 		size_t length)
+ {
++	if (clip_nothing)
++		return NSERROR_OK;
+ 	/* (OSSys) text whose web font is coming, in its block period */
+ 	if (html_webfont_hidden(fstyle->families))
+ 		return NSERROR_OK;
+@@ -605,6 +624,8 @@
+ 		const char *text,
+ 		size_t length)
+ {
++	if (clip_nothing)
++		return NSERROR_OK;
+     enum fb_font_style style = fb_get_font_style(fstyle);
+     int size = fb_get_font_size(fstyle);
+     const uint8_t *chrp;
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -60,6 +60,10 @@
+ #include "desktop/download.h"
+ #include "netsurf/download.h"
+ #include "html/webinput.h"
++
++/* (OSSys) content/handlers/javascript/duktape/ossys_native.c: the page's scroll event */
++void ossys_native_window_scrolled(struct browser_window *bw);
++
+ #include "desktop/embed.h"
+ #include <ossys/abi.h>
+ 
+@@ -236,6 +240,7 @@
+ 	fbtk_request_redraw(gw->browser);
+ 
+ 	fbtk_set_scroll_position(gw->vscroll, bwidget->scrolly + bwidget->pany);
++	ossys_native_window_scrolled(gw->bw);
+ }
+ 
+ /* queue a window scroll */
+@@ -273,6 +278,7 @@
+ 	fbtk_request_redraw(gw->browser);
+ 
+ 	fbtk_set_scroll_position(gw->hscroll, bwidget->scrollx + bwidget->panx);
++	ossys_native_window_scrolled(gw->bw);
+ }
+ 
+ /* (OSSys) content/handlers/html/webinput.c */
+@@ -2418,6 +2424,10 @@
+ 		gui_window_stop_throbber(gw);
+ 		break;
+ 
++	case GW_EVENT_NEW_CONTENT:
++		fb_update_back_forward(gw);
++		break;
++
+ 	default:
+ 		break;
+ 	}

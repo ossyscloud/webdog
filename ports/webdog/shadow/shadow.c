@@ -111,6 +111,8 @@ void shadow_mark_defined(dom_node *n)
 	if (keys()) dom_node_set_user_data(n, key_defined, (void *)1, NULL, &old);
 }
 
+bool shadow_undefined_seen;
+
 bool shadow_is_defined(dom_node *n)
 {
 	dom_string *name = NULL;
@@ -120,7 +122,9 @@ bool shadow_is_defined(dom_node *n)
 	bool maybe = memchr(dom_string_data(name), '-', dom_string_byte_length(name)) != NULL;
 	dom_string_unref(name);
 	if (!maybe && (dom_element_has_attribute(n, attr_is, &has) != DOM_NO_ERR || !has)) return true;
-	return dom_node_get_user_data(n, key_defined, &d) == DOM_NO_ERR && d != NULL;
+	if (dom_node_get_user_data(n, key_defined, &d) == DOM_NO_ERR && d != NULL) return true;
+	shadow_undefined_seen = true;
+	return false;
 }
 
 /* ---- libdom's tree ------------------------------------------------------------------ */

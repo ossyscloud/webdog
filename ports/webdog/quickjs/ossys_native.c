@@ -92,6 +92,7 @@
 #include "html/box_manipulate.h"
 #include "html/box_construct.h"
 #include "html/shadow.h"
+#include "desktop/embed.h"
 #include "html/webinput.h"
 #include "html/webstate.h"	/* (OSSys element state) */
 #include "html/restyle.h"
@@ -145,6 +146,14 @@ struct page {
 	struct dom_node *current_script;
 	/* the time spent bringing the layout up to date for scripts, in the second since the first */
 	uint64_t layout_since, layout_spent;
+	unsigned layout_more, layout_none, layout_fixed;
+	/* (ResizeObserver and IntersectionObserver: looked at after each layout) */
+	bool watching, watch_due;
+	/* (what was scrolled, whose scroll events are due: elements, and the document) */
+	struct dom_node *scrolled[8];
+	int nscrolled;
+	bool doc_scrolled, scroll_due;
+	unsigned watch_took, scroll_took;
 	/* custom elements: 1 once one is defined, 2 once a customized built-in is (is=) */
 	int ce_flags;
 	/* when the user last clicked in the page or pressed a key in it (ms, monotonic; 0 for never) */
@@ -952,6 +961,44 @@ static duk_ret_t n_set_location(duk_context *ctx)
 		nsurl_unref(to);
 	}
 	duk_push_string(ctx, nsurl_access(loc != NULL ? loc->url : now));
+	return 1;
+}
+
+static struct page *page_of_bw(struct browser_window *bw);
+
+/* A Back or Forward of the window's that is within the page. */
+static void in_page_go(struct browser_window *bw, int by)
+{
+	struct page *p = page_of_bw(bw);
+	if (p == NULL) return;
+	duk_context *ctx = p->ctx;
+	bool now = duk_quickjs_depth(ctx) == 0;
+	if (now) duk_quickjs_prepare(ctx);
+	duk_get_global_string(ctx, "__ossys");
+	duk_get_prop_string(ctx, -1, "historyMove");
+	duk_push_int(ctx, by);
+	dukky_pcall(ctx, 1, now);
+	duk_pop_2(ctx);
+}
+
+/* historyAt(back, forward) -> whether it is the page the window shows: the address location has now goes in the
+ * address bar, and the window's Back and Forward go to the page's own entries first, of which there are so many. */
+static duk_ret_t n_history_at(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	bool shown = p != NULL && p->win != NULL && p->win->parent == NULL && p->htmlc != NULL &&
+			p->win->current_content != NULL && content_get_type(p->win->current_content) == CONTENT_HTML &&
+			(struct html_content *)hlcache_handle_get_content(p->win->current_content) == p->htmlc;
+	if (shown) {
+		duk_push_global_object(ctx);
+		duk_get_prop_string(ctx, -1, "location");
+		duk_get_prop_string(ctx, -1, PRIVATE_MAGIC);
+		location_private_t *loc = duk_get_pointer(ctx, -1);
+		duk_pop_3(ctx);
+		if (loc != NULL && loc->url != NULL)
+			browser_window_in_page(p->win, loc->url, duk_to_int(ctx, 0), duk_to_int(ctx, 1), in_page_go);
+	}
+	duk_push_boolean(ctx, shown);
 	return 1;
 }
 
@@ -2160,6 +2207,7 @@ static duk_ret_t n_ce_defined(duk_context *ctx)
 	struct dom_node *n = node_arg(ctx, 0);
 	if (n == NULL) return 0;
 	shadow_mark_defined(n);
+	if (!shadow_undefined_seen) return 0;
 	html_relayout_why("custom element");
 	if (p != NULL && p->htmlc != NULL) html_dom_changed(p->htmlc);
 	return 0;
@@ -2362,10 +2410,10 @@ static void modules_close(struct page *p)
  * first layout nothing has a place: everything is 0. */
 
 /* Whether the page is laid out, brought up to date first. (A script that changes the page and asks
- * where things are, again and again, has the whole page laid out each time: after a quarter of a
- * second of that in a second, it is told where things were until the second is over; what went over
- * the quarter is carried into the next second, so that layouts that each take longer than the second
- * still take no more than a quarter of the time. Once the window is to close, nothing more is laid
+ * where things are, again and again, has the whole page laid out each time: after half a second
+ * of that in a second, a quarter while the page loads, it is told where things were until the second
+ * is over; what went over is carried into the next second, so that layouts that each take longer than
+ * the second still take no more than half of the time. Once the window is to close, nothing more is laid
  * out.) */
 extern bool dukky_should_stop(void);
 static uint64_t cpu_ms(void)
@@ -2380,7 +2428,7 @@ static uint64_t cpu_ms(void)
 }
 
 static const char *laid_out_by;
-static bool laid_out_(struct page *p)
+static bool laid_out_within(struct page *p, uint64_t most)
 {
 	uint64_t t0 = 0, c0, c1;
 	if (p == NULL || p->htmlc == NULL) return false;
@@ -2391,12 +2439,19 @@ static bool laid_out_(struct page *p)
 	 * that is busy makes a layout slow to finish, not costly.) */
 	nsu_getmonotonic_ms(&t0);
 	if (t0 - p->layout_since > 1000) {
-		uint64_t seconds = (t0 - p->layout_since) / 1000, allowed = 250 * seconds;
+		uint64_t seconds = (t0 - p->layout_since) / 1000, allowed = (p->htmlc->had_initial_layout ? 500 : 250) * seconds;
 		p->layout_since = t0;
+		p->layout_more = p->layout_none = p->layout_fixed = 0;
 		p->layout_spent = p->layout_spent > allowed ? p->layout_spent - allowed : 0;
 	}
 	bool ok;
-	if (p->layout_spent > 250 || dukky_should_stop()) {
+	if (p->layout_spent > most && p->htmlc->had_initial_layout && p->htmlc->box_conversion_context != NULL &&
+			!dukky_should_stop()) {
+		/* (The boxes are being built again, some at a time, and elements have those not laid out yet: what is
+		 * left of it would be done all the same, so it is done now and not counted. A script told that a
+		 * thing has no size meanwhile, for a second on a large page, would place it wrongly for good.) */
+		ok = html_layout_now(p->htmlc);
+	} else if (p->layout_spent > most || dukky_should_stop()) {
 		ok = html_layout_usable(p->htmlc);
 	} else {
 		double w0 = 0;
@@ -2416,12 +2471,47 @@ static bool laid_out_(struct page *p)
 	return ok && p->htmlc->box_conversion_context == NULL;
 }
 
+/* (Once the page has been laid out, half the time: a script that places a window by where it is told it
+ * is, places it wrongly for good if it is told where it was.) */
+static bool laid_out_(struct page *p)
+{
+	return laid_out_within(p, p != NULL && p->htmlc != NULL && p->htmlc->had_initial_layout ? 500 : 250);
+}
+
 #define laid_out(p) (laid_out_by = __func__, laid_out_(p))
+
+/* Whether an element is, or is in, a position: fixed box: a dialog, a menu, what scripts measure to place (its own style
+ * attribute may have made it one since it was laid out). */
+static bool in_fixed(struct dom_node *n, const struct box *b)
+{
+	dom_node_type type;
+	dom_string *style = NULL;
+	static dom_string *name;
+	if (name == NULL && dom_string_create_interned((const uint8_t *)"style", 5, &name) != DOM_NO_ERR) name = NULL;
+	if (name != NULL && dom_node_get_node_type(n, &type) == DOM_NO_ERR && type == DOM_ELEMENT_NODE &&
+	    dom_element_get_attribute(n, name, &style) == DOM_NO_ERR && style != NULL) {
+		bool fixed = strstr(dom_string_data(style), "position: fixed") != NULL;
+		dom_string_unref(style);
+		if (fixed) return true;
+	}
+	for (; b != NULL; b = b->parent)
+		if (b->style != NULL && css_computed_position(b->style) == CSS_POSITION_FIXED) return true;
+	return false;
+}
 
 static struct box *box_of_(struct page *p, struct dom_node *n)
 {
 	if (n == NULL || !laid_out_(p)) return NULL;
 	struct box *b = box_for_node(n);
+	/* (Told where the element was, as the time is spent, or that it has no box yet: a script that
+	 * measures a window to place it would place it wrongly for good. So a few such questions a second
+	 * are answered rightly all the same, and more of those of an element that has no box yet, as one just
+	 * shown has not: what it would be told is nothing at all; and of those of what is in a fixed box.) */
+	unsigned *of = b == NULL ? &p->layout_none : p->layout_more < 8 ? &p->layout_more : &p->layout_fixed;
+	if (html_layout_pending(p->htmlc) && *of < 24 && (of != &p->layout_fixed || in_fixed(n, b))) {
+		(*of)++;
+		if (laid_out_within(p, UINT64_MAX)) b = box_for_node(n);
+	}
 	/* (OSSys: a position: fixed box, and what is in it, where the scroll has it now) */
 	if (b != NULL) html_redraw_place_fixed(p->htmlc, b);
 	return b;
@@ -2553,6 +2643,302 @@ static duk_ret_t n_rects(duk_context *ctx)
 	push_numbers(ctx, v, n);
 	free(v);
 	return 1;
+}
+
+static void window_view(struct page *p, int *sx, int *sy, int *w, int *h);
+
+/* ---- what observers watch ---- */
+
+/* Whether a box cuts off, or scrolls, what is in it. */
+static bool box_cuts(const struct box *b)
+{
+	return b->style != NULL && b->parent != NULL && (b->type == BOX_BLOCK || b->type == BOX_INLINE_BLOCK ||
+			b->type == BOX_FLEX || b->type == BOX_INLINE_FLEX || b->type == BOX_TABLE_CELL) &&
+			(box_overflow_x(b) != CSS_OVERFLOW_VISIBLE || box_overflow_y(b) != CSS_OVERFLOW_VISIBLE);
+}
+
+/* sizes(element) -> [border box's width, height, content's width, height, padding left, top], of the layout as it is;
+ * null if the element has no box. */
+static duk_ret_t n_sizes(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	int v[6] = { 0 };
+	duk_push_null(ctx);
+	if (p == NULL || p->htmlc == NULL || !html_layout_usable(p->htmlc) || p->htmlc->box_conversion_context != NULL) return 1;
+	struct dom_node *n = node_arg(ctx, 0);
+	struct box *b = n != NULL ? box_for_node(n) : NULL;
+	if (b == NULL) return 1;
+	/* (an inline element that is not a picture or the like is of no size to an observer) */
+	if (b->type != BOX_INLINE || b->object != NULL || (b->flags & REPLACE_DIM)) {
+		int x, y;
+		border_box(b, &x, &y, &v[0], &v[1]);
+		v[2] = b->width; v[3] = b->height; v[4] = b->padding[LEFT]; v[5] = b->padding[TOP];
+	}
+	push_numbers(ctx, v, 6);
+	return 1;
+}
+
+/* connected(node): whether it is in a document, or in a shadow tree whose host is. */
+static duk_ret_t n_connected(duk_context *ctx)
+{
+	struct dom_node *n = node_arg(ctx, 0);
+	bool in = false;
+	if (n != NULL) dom_node_ref(n);
+	while (n != NULL) {
+		struct dom_node *up = NULL;
+		dom_node_type t;
+		if (dom_node_get_node_type(n, &t) == DOM_NO_ERR && t == DOM_DOCUMENT_NODE) { in = true; dom_node_unref(n); break; }
+		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR) up = NULL;
+		if (up == NULL && (up = shadow_host_of(n)) != NULL) dom_node_ref(up);
+		dom_node_unref(n);
+		n = up;
+	}
+	duk_push_boolean(ctx, in);
+	return 1;
+}
+
+/* A rectangle (left, top, right, bottom) with margins (top, right, bottom, left) added, some of them shares of it. */
+static void with_margins(const double r[4], const double by[4], const bool share[4], double out[4])
+{
+	double d[4];
+	for (int i = 0; i < 4; i++) d[i] = trunc(share[i] ? by[i] * (i % 2 ? r[2] - r[0] : r[3] - r[1]) / 100 : by[i]);
+	out[0] = r[0] - d[3]; out[1] = r[1] - d[0]; out[2] = r[2] + d[1]; out[3] = r[3] + d[2];
+}
+
+/* seen(element, root element or null, [top, right, bottom, left], [is a percentage, ...], it was not) -> [the element's
+ * x, y, width, height, what of it is seen in the root (the viewport if null, or the root's inside) with those margins,
+ * the root's, whether they meet], viewport coordinates, of the layout as it is; null if the element has no box or is
+ * not in the root; false if it was not seen in the window (`it was not`), and is not. */
+static duk_ret_t n_seen(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	int t[4], v[13], sx, sy, w, h;
+	double pc[4], m[4];
+	bool share[4];
+	duk_push_null(ctx);
+	if (p == NULL || p->htmlc == NULL || !html_layout_usable(p->htmlc) || p->htmlc->box_conversion_context != NULL) return 1;
+	struct dom_node *n = node_arg(ctx, 0), *rn = duk_is_null(ctx, 1) ? NULL : node_arg(ctx, 1);
+	struct box *b = n != NULL ? box_for_node(n) : NULL, *rb = rn != NULL ? box_for_node(rn) : NULL;
+	if (b == NULL || (rn != NULL && rb == NULL)) return 1;
+	html_redraw_place_fixed(p->htmlc, b);
+	border_box(b, &t[0], &t[1], &t[2], &t[3]);
+	transformed(&p->htmlc->unit_len_ctx, b, &t[0], &t[1], &t[2], &t[3]);
+	window_view(p, &sx, &sy, &w, &h);
+	double x0 = t[0], y0 = t[1], x1 = t[0] + t[2], y1 = t[1] + t[3], r[4] = { sx, sy, sx + w, sy + h };
+	bool meet = true, inside = rb == NULL;
+	for (int i = 0; i < 4; i++) {
+		duk_get_prop_index(ctx, 2, i);
+		pc[i] = duk_get_number(ctx, -1);
+		duk_pop(ctx);
+		duk_get_prop_index(ctx, 3, i);
+		share[i] = duk_to_boolean(ctx, -1);
+		duk_pop(ctx);
+	}
+	/* (Out of the window before, and out of it still, whatever else would cut it off: said shortly, as most are.) */
+	if (rb == NULL && duk_to_boolean(ctx, 4)) {
+		with_margins(r, pc, share, m);
+		if (x0 > m[2] || x1 < m[0] || y0 > m[3] || y1 < m[1]) { duk_push_boolean(ctx, 0); return 1; }
+	}
+	int skip = 0;	/* (what does not hold it: an absolute box's unpositioned ancestors, all but the root for a fixed one) */
+	for (struct box *a = b; a != NULL; a = a->parent) {
+		if (a != b) {
+			uint8_t pos = a->style != NULL ? css_computed_position(a->style) : CSS_POSITION_STATIC;
+			if (skip == 1 && pos != CSS_POSITION_STATIC && a->style != NULL) skip = 0;
+			if (a == rb) inside = true;
+			if (a == rb || (skip == 0 && box_cuts(a))) {
+				int ax, ay;
+				box_coords(a, &ax, &ay);
+				double c[4] = { ax, ay, ax + a->padding[LEFT] + a->width + a->padding[RIGHT], ay + a->padding[TOP] + a->height + a->padding[BOTTOM] };
+				if (a == rb) { memcpy(r, c, sizeof r); break; }
+				if (box_overflow_x(a) != CSS_OVERFLOW_VISIBLE) { if (c[0] > x0) x0 = c[0]; if (c[2] < x1) x1 = c[2]; }
+				if (box_overflow_y(a) != CSS_OVERFLOW_VISIBLE) { if (c[1] > y0) y0 = c[1]; if (c[3] < y1) y1 = c[3]; }
+				if (x1 < x0 || y1 < y0) meet = false;
+			}
+		}
+		if (skip == 0 && a->style != NULL) {
+			uint8_t pos = css_computed_position(a->style);
+			if (pos == CSS_POSITION_FIXED) skip = 2;
+			else if (pos == CSS_POSITION_ABSOLUTE) skip = 1;
+		}
+	}
+	if (!inside) return 1;
+	with_margins(r, pc, share, m);
+	memcpy(r, m, sizeof r);
+	if (r[0] > x0) x0 = r[0];
+	if (r[1] > y0) y0 = r[1];
+	if (r[2] < x1) x1 = r[2];
+	if (r[3] < y1) y1 = r[3];
+	if (x1 < x0 || y1 < y0) meet = false;
+	v[0] = t[0] - sx; v[1] = t[1] - sy; v[2] = t[2]; v[3] = t[3];
+	v[4] = meet ? (int)x0 - sx : 0; v[5] = meet ? (int)y0 - sy : 0; v[6] = meet ? (int)(x1 - x0) : 0; v[7] = meet ? (int)(y1 - y0) : 0;
+	v[8] = (int)r[0] - sx; v[9] = (int)r[1] - sy; v[10] = (int)(r[2] - r[0]); v[11] = (int)(r[3] - r[1]);
+	v[12] = meet;
+	push_numbers(ctx, v, 13);
+	return 1;
+}
+
+/* The page's observers look, now that it is laid out. */
+static void watch_run(void *pw)
+{
+	struct page *p = pw;
+	uint64_t t0, t1;
+	p->watch_due = false;
+	if (p->ctx == NULL || p->htmlc == NULL || !p->watching) return;
+	duk_context *ctx = p->ctx;
+	nsu_getmonotonic_ms(&t0);
+	bool now = duk_quickjs_depth(ctx) == 0;
+	if (now) duk_quickjs_prepare(ctx);
+	duk_get_global_string(ctx, "__ossys");
+	duk_get_prop_string(ctx, -1, "observers");
+	dukky_pcall(ctx, 0, now);
+	duk_pop_2(ctx);
+	nsu_getmonotonic_ms(&t1);
+	p->watch_took = (unsigned)(t1 - t0);
+}
+
+static void watch_soon(struct page *p)
+{
+	if (p == NULL || !p->watching || p->watch_due) return;
+	p->watch_due = true;
+	/* (at most a quarter of the time, however long they take) */
+	guit->misc->schedule(p->watch_took * 3 > 16 ? (int)(p->watch_took > 500 ? 1500 : p->watch_took * 3) : 16, watch_run, p);
+}
+
+/* exported interface documented in ossys_native.h */
+void ossys_native_laid_out(struct html_content *c)
+{
+	for (struct page *p = pages; p != NULL; p = p->next)
+		if (p->htmlc == c && c != NULL) watch_soon(p);
+}
+
+/* The scroll events of what was scrolled: one each, however far it went since the last. */
+static void scrolled_run(void *pw)
+{
+	struct page *p = pw;
+	uint64_t t0, t1;
+	p->scroll_due = false;
+	if (p->ctx == NULL || p->htmlc == NULL) return;
+	duk_context *ctx = p->ctx;
+	nsu_getmonotonic_ms(&t0);
+	bool now = duk_quickjs_depth(ctx) == 0;
+	if (now) duk_quickjs_prepare(ctx);
+	duk_get_global_string(ctx, "__ossys");
+	duk_get_prop_string(ctx, -1, "scrolled");
+	duk_push_boolean(ctx, p->doc_scrolled);
+	p->doc_scrolled = false;
+	int n = p->nscrolled;
+	p->nscrolled = 0;
+	for (int i = 0; i < n; i++) {
+		if (!dukky_push_node(ctx, p->scrolled[i])) duk_push_null(ctx);
+		dom_node_unref(p->scrolled[i]);
+	}
+	dukky_pcall(ctx, n + 1, now);
+	duk_pop_2(ctx);
+	nsu_getmonotonic_ms(&t1);
+	p->scroll_took = (unsigned)(t1 - t0);
+}
+
+/* exported interface documented in ossys_native.h */
+void ossys_native_scrolled(struct html_content *c, struct dom_node *node)
+{
+	struct page *p = page_of_htmlc(c);
+	if (p == NULL || p->ctx == NULL) return;
+	if (node == NULL) p->doc_scrolled = true;
+	else {
+		for (int i = 0; i < p->nscrolled; i++) if (p->scrolled[i] == node) node = NULL;
+		if (node != NULL && p->nscrolled < (int)(sizeof p->scrolled / sizeof p->scrolled[0])) {
+			dom_node_ref(node);
+			p->scrolled[p->nscrolled++] = node;
+		}
+	}
+	if (p->scroll_due) return;
+	p->scroll_due = true;
+	/* (at most half of the time, however long the page's handlers take) */
+	guit->misc->schedule(p->scroll_took > 16 ? (int)(p->scroll_took > 500 ? 500 : p->scroll_took) : 16, scrolled_run, p);
+}
+
+/* exported interface documented in ossys_native.h */
+void ossys_native_window_scrolled(struct browser_window *bw)
+{
+	if (bw != NULL && bw->current_content != NULL && content_get_type(bw->current_content) == CONTENT_HTML)
+		ossys_native_scrolled((struct html_content *)hlcache_handle_get_content(bw->current_content), NULL);
+}
+
+/* playerFor(address) -> [the player's address, the places of the page's own (selectors, split by |), our player page's
+ * address, the domain of the site's media, what is under the player (a selector)], the address of the page shown in
+ * place of this one, or ""], for the page the window shows; that last alone, a string, if no player goes in the page; null if it is
+ * no page of a video (desktop/embed.c). */
+static duk_ret_t n_player_for(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	char src[96], page[80];
+	const char *places, *media, *below;
+	nsurl *url = NULL, *other;
+	duk_push_null(ctx);
+	if (p == NULL || p->win == NULL || p->win->parent != NULL) return 1;
+	if (nsurl_create(duk_safe_to_string(ctx, 0), &url) != NSERROR_OK) return 1;
+	other = embed_page_for(url);
+	if (embed_frame_for(url, src, sizeof src, &places, &media, &below, page, sizeof page)) {
+		const char *all[] = { src, places, page, media, below, other != NULL ? nsurl_access(other) : "" };
+		duk_push_array(ctx);
+		for (int i = 0; i < 6; i++) {
+			duk_push_string(ctx, all[i]);
+			duk_put_prop_index(ctx, -2, i);
+		}
+	} else if (other != NULL) {
+		duk_push_string(ctx, nsurl_access(other));
+	}
+	if (other != NULL) nsurl_unref(other);
+	nsurl_unref(url);
+	return 1;
+}
+
+/* exported interface documented in ossys_native.h */
+bool ossys_native_player_page(struct html_content *c)
+{
+	char src[96], page[80];
+	const char *places, *media, *below;
+	struct page *p = page_of_htmlc(c);
+	return p != NULL && p->win != NULL && p->win->parent == NULL &&
+			embed_frame_for(content_get_url(&c->base), src, sizeof src, &places, &media, &below, page, sizeof page);
+}
+
+/* exported interface documented in ossys_native.h */
+void ossys_native_player_show(struct html_content *c)
+{
+	struct page *p = page_of_htmlc(c);
+	if (p == NULL || p->ctx == NULL) return;
+	duk_context *ctx = p->ctx;
+	bool now = duk_quickjs_depth(ctx) == 0;
+	if (now) duk_quickjs_prepare(ctx);
+	duk_get_global_string(ctx, "__ossys");
+	duk_get_prop_string(ctx, -1, "playerShow");
+	dukky_pcall(ctx, 0, now);
+	duk_pop_2(ctx);
+}
+
+static void scripts_go(void *pw)
+{
+	struct page *p = pw;
+	if (p->htmlc != NULL) html_scripts_go(p->htmlc);
+}
+
+/* scriptsGo(ms): the page's own scripts, kept while the player started, run then. */
+static duk_ret_t n_scripts_go(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	if (p != NULL && p->htmlc != NULL && p->htmlc->scripts_wait) guit->misc->schedule(duk_to_int(ctx, 0), scripts_go, p);
+	return 0;
+}
+
+/* watch(whether): observers are to look after every layout; and, when true, soon. */
+static duk_ret_t n_watch(duk_context *ctx)
+{
+	struct page *p = page_of(ctx);
+	if (p == NULL) return 0;
+	p->watching = duk_to_boolean(ctx, 0);
+	watch_soon(p);
+	return 0;
 }
 
 /* (OSSys) elementAt(x, y) (document coordinates) -> the element drawn there (the deepest under the point,
@@ -2694,6 +3080,16 @@ static duk_ret_t n_scroll_window(duk_context *ctx)
 	return 0;
 }
 
+/* htmldda(object): the object, from now on one that says it is undefined (document.all). */
+static duk_ret_t n_htmldda(duk_context *ctx)
+{
+	JSContext *qc = duk_quickjs_context(ctx);
+	JSValueConst v = duk_quickjs_value(ctx, 0);
+	JS_SetIsHTMLDDA(qc, v);
+	duk_quickjs_push(ctx, JS_DupValue(qc, v));
+	return 1;
+}
+
 /* scrollElement(element, left, top): a scrolling element's own scroll (where it has scroll bars). */
 static duk_ret_t n_scroll_element(duk_context *ctx)
 {
@@ -2702,7 +3098,7 @@ static duk_ret_t n_scroll_element(duk_context *ctx)
 	if (b == NULL) return 0;
 	/* (a scroll container not yet drawn has no scrollbars yet: made now, as drawing would) */
 	if (b->style != NULL && (b->scroll_x == NULL || b->scroll_y == NULL)) {
-		uint8_t ox = css_computed_overflow_x(b->style), oy = css_computed_overflow_y(b->style);
+		uint8_t ox = box_overflow_x(b), oy = box_overflow_y(b);
 		bool bottom = ox == CSS_OVERFLOW_SCROLL || (ox == CSS_OVERFLOW_AUTO && box_hscrollbar_present(b));
 		bool right = oy == CSS_OVERFLOW_SCROLL || (oy == CSS_OVERFLOW_AUTO && box_vscrollbar_present(b));
 		if (((bottom && b->scroll_x == NULL) || (right && b->scroll_y == NULL)) && b->parent != NULL)
@@ -3064,7 +3460,7 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 	}
 	if (boxed && css_computed_z_index(s, &z) == CSS_Z_INDEX_SET) {
 		char buf[16];
-		snprintf(buf, sizeof buf, "%d", (int)z);
+		snprintf(buf, sizeof buf, "%d", FIXTOINT(z));
 		put(ctx, "z-index", buf);
 	} else {
 		put(ctx, "z-index", "auto");
@@ -3233,8 +3629,8 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 	if (boxed) {
 		const char *kw;
 		uint8_t t;
-		if ((t = css_computed_min_width(s, &len, &unit)) == CSS_MIN_WIDTH_SET) put_len(ctx, p, s, "min-width", len, unit); else put(ctx, "min-width", (kw = size_keyword(t)) ? kw : "auto");
-		if ((t = css_computed_min_height(s, &len, &unit)) == CSS_MIN_HEIGHT_SET) put_len(ctx, p, s, "min-height", len, unit); else put(ctx, "min-height", (kw = size_keyword(t)) ? kw : "auto");
+		if ((t = css_computed_min_width(s, &len, &unit)) == CSS_MIN_WIDTH_SET) put_len(ctx, p, s, "min-width", len, unit); else put(ctx, "min-width", (kw = size_keyword(t)) ? kw : css_computed_display_static(s) == CSS_DISPLAY_FLEX || css_computed_display_static(s) == CSS_DISPLAY_INLINE_FLEX ? "auto" : "0px");
+		if ((t = css_computed_min_height(s, &len, &unit)) == CSS_MIN_HEIGHT_SET) put_len(ctx, p, s, "min-height", len, unit); else put(ctx, "min-height", (kw = size_keyword(t)) ? kw : css_computed_display_static(s) == CSS_DISPLAY_FLEX || css_computed_display_static(s) == CSS_DISPLAY_INLINE_FLEX ? "auto" : "0px");
 		if ((t = css_computed_max_width(s, &len, &unit)) == CSS_MAX_WIDTH_SET) put_len(ctx, p, s, "max-width", len, unit); else put(ctx, "max-width", (kw = size_keyword(t)) ? kw : "none");
 		if ((t = css_computed_max_height(s, &len, &unit)) == CSS_MAX_HEIGHT_SET) put_len(ctx, p, s, "max-height", len, unit); else put(ctx, "max-height", (kw = size_keyword(t)) ? kw : "none");
 	}
@@ -4353,12 +4749,12 @@ void ossys_native_install(duk_context *ctx, void *win_priv, void *doc_priv)
 		{ "storageGet", n_storage_get, 2 }, { "storageSet", n_storage_set, 3 },
 		{ "storageRemove", n_storage_remove, 2 }, { "storageClear", n_storage_clear, 1 },
 		{ "storageKeys", n_storage_keys, 1 }, { "fetch", n_fetch, 5 }, { "blobs", n_blobs, 3 }, { "download", n_download, 2 }, { "abort", n_abort, 1 },
-		{ "setLocation", n_set_location, 1 }, { "historyGo", n_history_go, 1 },
+		{ "setLocation", n_set_location, 1 }, { "historyGo", n_history_go, 1 }, { "historyAt", n_history_at, 2 },
 		{ "decode", n_decode, 1 }, { "encode", n_encode, 1 }, { "now", n_now, 0 },
 		{ "random", n_random, 1 }, { "currentScript", n_current_script, 0 },
 		{ "scriptAsync", n_script_async, 2 }, { "geometry", n_geometry, 1 }, { "rects", n_rects, 1 }, { "elementAt", n_element_at, 2 },
 		{ "anim", n_anim, DUK_VARARGS }, { "offsetParent", n_offset_parent, 1 }, { "viewport", n_viewport, 1 }, { "scrollWindow", n_scroll_window, 2 },
-		{ "scrollElement", n_scroll_element, 3 }, { "computedStyle", n_computed_style, 2 },
+		{ "scrollElement", n_scroll_element, 3 }, { "htmldda", n_htmldda, 1 }, { "seen", n_seen, 5 }, { "sizes", n_sizes, 1 }, { "connected", n_connected, 1 }, { "watch", n_watch, 1 }, { "playerFor", n_player_for, 1 }, { "scriptsGo", n_scripts_go, 1 }, { "computedStyle", n_computed_style, 2 },
 		{ "ceActive", n_ce_active, 1 }, { "ceDefined", n_ce_defined, 1 }, { "shadowAttach", n_shadow_attach, 2 },
 		{ "shadowAdopted", n_shadow_adopted, 2 }, { "inputDetails", n_input_details, 1 }, { "focused", n_focused, 0 },
 		{ "realm", n_realm, 0 }, { "frameWindow", n_frame_window, 1 }, { "relative", n_relative, 2 }, { "frameList", n_frame_list, 1 },
@@ -4412,6 +4808,11 @@ void ossys_native_close(duk_context *ctx)
 		request_free(r);
 	}
 	modules_close(p);
+	guit->misc->schedule(-1, watch_run, p);
+	p->watching = false;
+	guit->misc->schedule(-1, scrolled_run, p);
+	guit->misc->schedule(-1, scripts_go, p);
+	while (p->nscrolled > 0) dom_node_unref(p->scrolled[--p->nscrolled]);
 	blobs_close(p);
 	workers_close(p);	/* (OSSys workers) */
 	p->win = NULL;

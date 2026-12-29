@@ -2731,7 +2731,10 @@ static bool paint_boxes(struct paint *p, struct box *b, struct box *last,
 	for (; b != NULL; b = b->next) {
 		struct box *next_last = NULL;
 		dom_node *own = owner;
-		if (b->type == BOX_INLINE_END && b->inline_end != NULL) {
+		/* (a pseudo-element's boxes on a line have no node: they are of
+		 * the element they are in) */
+		if (b->type == BOX_INLINE_END && b->inline_end != NULL &&
+				b->inline_end->node != NULL) {
 			own = b->inline_end->node;
 			if (nopen > 0 && open[nopen - 1] == own)
 				nopen--;

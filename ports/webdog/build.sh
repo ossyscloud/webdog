@@ -185,7 +185,18 @@
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzembed.patch, with embed/embed.c and .h copied into desktop/): a
 # YouTube watch address opened at the top of a window is shown as about:youtube/<id>, a page of WebDog's own that
 # frames the site's embedded player, which is told that the site OSSys is served from frames it (the Wimp's
-# system.origin, read as WebDog starts; with none, no address is turned). The pointer and handlers
+# system.origin, read as WebDog starts; with none, no address is turned). The site's own watch page holds that
+# player too (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzplayer.patch, ossys.js and ossys_native.c's
+# playerFor): put over the place of the page's own, which does not play here, and started before the page's scripts,
+# which are kept until it has (content/handlers/html/script.c); a page being left makes no iframes again. A fetch refused a
+# connection (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzconns.patch: a relay
+# holds each account to so many) waits and is made again, with fewer held from then on; with no relay at all the
+# error page says so (webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzrelay.patch); and media
+# read a bounded way ahead (media/media.c). A page is shown as it is parsed, while its scripts are fetched and run
+# (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzearly.patch). What large pages of web components met
+# (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpages.patch and libcss-webzzzzzzzzzzzzzzzlogical.patch):
+# 96 dpi, the flex layout's automatic minimum and centring, an empty text without a box, scroll events, the root's
+# overflow, logical properties. The pointer and handlers
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpointer.patch, with input/webinput.c and ossys.js): an on...
 # handler, an attribute's or a property's, hears the whole event as a listener does; a drag's moves reach scripts
 # while NetSurf moves the page with the pointer, and a press a script prevented begins no drag of NetSurf's; a

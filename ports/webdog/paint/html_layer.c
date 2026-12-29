@@ -129,9 +129,9 @@ static uint8_t kind_of(const struct box *b, const css_computed_style *s,
 			b->type == BOX_BLOCK || b->type == BOX_INLINE_BLOCK ||
 			b->type == BOX_FLEX || b->type == BOX_INLINE_FLEX ||
 			b->type == BOX_TABLE_CELL)) {
-		if (css_computed_overflow_x(s) != CSS_OVERFLOW_VISIBLE)
+		if (box_overflow_x(b) != CSS_OVERFLOW_VISIBLE)
 			k |= L_CLIP_X;
-		if (css_computed_overflow_y(s) != CSS_OVERFLOW_VISIBLE)
+		if (box_overflow_y(b) != CSS_OVERFLOW_VISIBLE)
 			k |= L_CLIP_Y;
 	}
 	if (b->parent == NULL)
@@ -797,6 +797,11 @@ static struct box *hit_member(const html_content *html, struct box *s,
 	struct plot_rrect round[ROUND_MOST];
 	unsigned int nround;
 	int bx, by;
+	/* (one that stays put in the window is where the scroll has it now, not
+	 * where the last painting had it) */
+	if ((m->flags & FIXED_VIEW) || (m->style != NULL &&
+			css_computed_position(m->style) == CSS_POSITION_STICKY))
+		html_redraw_place_fixed((html_content *) html, m);
 	if (!member_place(html, s, m, cx, cy, 1, &all, &bx, &by, &within,
 			round, &nround) ||
 			px < within.x0 || px >= within.x1 ||

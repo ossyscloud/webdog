@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>shown while it loads</title><script src="check.js"></script>
+<style>div { width: 200px; height: 60px; background: #20c040; }</style></head>
+<body>
+<div id="box">Something to read</div>
+<script>
+// The next script is 2.5 s coming, and the page is not laid out for good until it has run: what there is of it (the green
+// box) is on the screen meanwhile, which the runner looks for. The script makes the box blue, and finds the page as it
+// would without that: where things are, and its pictures not fetched for it.
+var began = performance.now();
+function earlyScript() {
+  var box = document.getElementById("box"), r = box.getBoundingClientRect();
+  R("early.answers-after", r.width === 200 && r.height === 60 && performance.now() - began > 2000, r.width + "x" + r.height);
+  box.style.background = "#2050e0";
+}
+</script>
+<script src="early.js"></script>
+</body></html>

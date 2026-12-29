@@ -31,37 +31,39 @@ test("WebDog shows a local page, with what its script wrote", async ({ page, bro
   await expect(win).toHaveCount(0, { timeout: 20_000 });
 });
 
-// A YouTube watch address, in each of its forms, is shown as WebDog's own player page, about:youtube/<id>, which frames
-// the site's embedded player for that video (and tells it that this site frames it: the page's origin, the Wimp's
-// system.origin, without which WebDog makes no player page). Judged by WebDog's log: the page it loaded in place of the
-// address, and the frame that page asked for. Nothing of YouTube's is needed: the frame's fetch fails where there is
-// no network, after the line that says what was asked for.
-test("WebDog shows a YouTube watch address as its player page, which frames the embedded player", async ({ page, browserName }) => {
+// A YouTube video's address, in each of its forms, opens the site's own watch page (which the player is put in once it has
+// come: not tried here, it needs the internet), or, for an embed address and with the option video_player_page, WebDog's
+// own player page, about:youtube/<id>, which frames the site's embedded player for that video (and tells it that this site
+// frames it: the page's origin, the Wimp's system.origin, without which WebDog makes no player page). Judged by WebDog's
+// log: the page it loaded in place of the address, and the frame that page asked for. Nothing of YouTube's is needed: a
+// fetch fails where there is no network, after the line that says what was asked for.
+test("WebDog shows a YouTube video's address as the watch page, or as its player page, which frames the embedded player", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "Chromium only");
   test.setTimeout(360_000);
   await boot(page);
   const term = await openTerminal(page);
   const id = "aqz-KE-bpKQ";
-  const cases: [string, string][] = [
-    [`https://www.youtube.com/watch?v=${id}`, id],
-    [`https://m.youtube.com/watch?feature=share&v=${id}&t=1m30s`, `${id}?start=90`],
-    [`https://youtu.be/${id}?t=42`, `${id}?start=42`],
-    [`https://www.youtube.com/embed/${id}`, id],
-    [`https://www.youtube.com/shorts/${id}`, id],
-    [`https://www.youtube.com/live/${id}?t=15`, `${id}?start=15`],
+  const watch = "https://www.youtube.com/watch?v=", embed = "https://www.youtube.com/embed/";
+  const cases: [option: string, address: string, page: string, frame: string][] = [
+    ["0", `https://m.youtube.com/watch?feature=share&v=${id}&t=1m30s`, `${watch}${id}&t=90s`, ""],
+    ["0", `https://youtu.be/${id}`, `${watch}${id}`, ""],
+    ["0", `https://www.youtube.com/shorts/${id}`, `${watch}${id}`, ""],
+    ["0", `https://www.youtube.com/embed/${id}`, `about:youtube/${id}`, `${embed}${id}`],
+    ["1", `https://www.youtube.com/watch?v=${id}`, `about:youtube/${id}`, `${embed}${id}`],
+    ["1", `https://www.youtube.com/live/${id}?t=15`, `about:youtube/${id}?start=15`, `${embed}${id}?start=15`],
   ];
-  // (A script's work for each: WebDog's window takes the keyboard, so the wait for its log's two lines, the player page
-  // and the embedded player it frames, is the shell's, which then ends it. $1 the address, $2 what is wanted.)
+  // (A script's work for each: WebDog's window takes the keyboard, so the wait for its log's lines, the page and the
+  // embedded player it frames, is the shell's, which then ends it. $1 the option, $2 the address, $3 and $4 what is wanted.)
   const script = [
-    "WEBDOG_LOG=/tmp/yt.log '/apps/Internet/!WebDog/!RunImage' -v \"$1\" &",
-    "want=$2; lines() { grep -c -F -e \"Loading 'about:youtube/$want'\" -e \"Loading 'https://www.youtube.com/embed/$want'\" /tmp/yt.log 2>/dev/null; }",
-    "for i in $(seq 60); do [ \"$(lines)\" = 2 ] && break; sleep 1; done",
-    "echo \"lines: $(lines)\"; kill $!; wait; rm -f /tmp/yt.log",
+    "WEBDOG_LOG=/tmp/yt.log '/apps/Internet/!WebDog/!RunImage' -v --video_player_page=$1 \"$2\" &",
+    "a=$3; b=${4:-$3}; seen() { grep -q -F \"oading '$a'\" /tmp/yt.log && grep -q -F \"oading '$b'\" /tmp/yt.log; }",
+    "for i in $(seq 60); do seen 2>/dev/null && break; sleep 1; done",
+    "seen && echo both: shown; kill $!; wait; rm -f /tmp/yt.log",
   ].join("\n");
   await sh(page, term, `echo ${Buffer.from(script).toString("base64")} | base64 -d > /tmp/yt.sh`);
-  for (const [address, want] of cases) {
+  for (const [option, address, shown, frame] of cases) {
     await term.locator(".title").click(); // (the keyboard, which the last one's window had)
-    expect(await sh(page, term, `sh /tmp/yt.sh '${address}' '${want}' 2>/dev/null`, 90_000)).toContain("lines: 2");
+    expect(await sh(page, term, `sh /tmp/yt.sh ${option} '${address}' '${shown}' '${frame}' 2>/dev/null`, 90_000), address).toContain("both: shown");
   }
 });
 

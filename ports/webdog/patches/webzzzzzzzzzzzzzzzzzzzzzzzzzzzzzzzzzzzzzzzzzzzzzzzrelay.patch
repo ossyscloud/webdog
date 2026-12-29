@@ -1,0 +1,61 @@
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -39,6 +39,8 @@
+ #include <time.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#include <ossys.h>
++#include <ossys/abi.h>
+ 
+ #include <libwapcaplet/libwapcaplet.h>
+ #include <nsutils/time.h>
+@@ -1358,6 +1360,30 @@
+ 	return CURLE_OK;
+ }
+ 
++/**
++ * OSSys: why nothing could be fetched, when it is the network's state: programs' connections go through a relay, and
++ * without one only what the browser OSSys runs in will fetch for them comes, which most sites' servers refuse.
++ *
++ * \return what to tell the person, or NULL when there is a relay (or nothing to ask)
++ */
++static const char *no_relay(void)
++{
++	static ossys_handle net;
++	ossys_net_status_t st;
++
++	if (net == 0 && ossys_lookup(OSSYS_NET_NETWORK, &net) != 0) {
++		net = 0;
++		return NULL;
++	}
++	if (ossys_net_network_status(net, &st) != 0 || st.transport == OSSYS_NET_TRANSPORT_RELAY)
++		return NULL;
++	if (strcmp(st.mode, "Off") == 0)
++		return "OSSys's networking is off. Choose another mode in Configure, Network.";
++	if (strcmp(st.mode, "Browser only") == 0)
++		return "OSSys's networking is set to Browser only, and few sites can be reached so: WebDog needs a network relay. Choose Automatic in Configure, Network.";
++	return "OSSys has no network relay at present, and few sites can be reached without one. See Configure, Network.";
++}
++
+ /** A connection's socket was made (libcurl's sockopt callback). */
+ static int conn_opened(void *p, curl_socket_t fd, curlsocktype purpose)
+ {
+@@ -1825,7 +1851,8 @@
+ 		fetch_send_callback(&msg, f->fetch_handle);
+ 	} else if (error) {
+ 		fetch_msg msg;
+-		switch (result) {
++		const char *why = no_relay();
++		switch (why != NULL ? CURLE_FAILED_INIT : result) {
+ 		case CURLE_SSL_CONNECT_ERROR:
+ 			msg.type = FETCH_SSL_ERR;
+ 			break;
+@@ -1837,7 +1864,7 @@
+ 
+ 		default:
+ 			msg.type = FETCH_ERROR;
+-			msg.data.error = full ? "The network relay gives no more connections: too many are open at once" :
++			msg.data.error = why != NULL ? why : full ? "The network relay gives no more connections: too many are open at once" :
+ 				curl_easy_strerror(result);
+ 		}
+ 

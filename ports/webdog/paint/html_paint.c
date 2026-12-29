@@ -46,6 +46,7 @@
 
 #include "html/box.h"
 #include "html/private.h"
+#include "html/layout.h"
 #include "html/gradient.h"
 #include "html/transform.h"
 #include "html/html_paint.h"
@@ -282,6 +283,13 @@ bool html_paint_box(const struct html_content *html, struct box *box,
 		if (bounds.y0 < clip->y0 - g) bounds.y0 = clip->y0 - g;
 		if (bounds.x1 > clip->x1 + g) bounds.x1 = clip->x1 + g;
 		if (bounds.y1 > clip->y1 + g) bounds.y1 = clip->y1 + g;
+		if (bounds.x0 >= bounds.x1 || bounds.y0 >= bounds.y1) {
+			/* (nothing of it in the clip: not drawn; no plotter
+			 * takes an empty clip, and that refusal would end the
+			 * painting of the page) */
+			painting = was;
+			return true;
+		}
 		op.u.group.transformed = false;
 	} else {
 		/* Drawn where it would be untransformed, then through the
@@ -965,7 +973,8 @@ bool html_paint_text_shadow(const struct html_content *html,
 		}
 		if (ctx->plot->text(ctx, &f, x + (int) lroundf(v[0]),
 				y + (int) lroundf(v[1]) +
-				(int) (box->height * 0.75 * scale),
+				(int) (layout_text_baseline(box->style,
+						box->height, NULL) * scale),
 				box->text, box->length) != NSERROR_OK)
 			return false;
 		if (v[2] >= 1 && !html_paint_end(ctx))

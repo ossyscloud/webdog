@@ -1,0 +1,305 @@
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1633,6 +1633,55 @@
+ 	return html_provisional_build(c);
+ }
+ 
++/* Whether a box or one in it is something to see: text, or a colour or picture behind it. */
++static bool html_box_seen(struct box *b)
++{
++	css_color colour;
++	lwc_string *url;
++	for (; b != NULL; b = b->next) {
++		if (b->text != NULL && b->length > 0)
++			return true;
++		if (b->style != NULL && b->parent != NULL && b->parent->parent != NULL && b->width > 0 && b->height > 0 &&
++		    ((css_computed_background_color(b->style, &colour) == CSS_BACKGROUND_COLOR_COLOR &&
++		      nscss_color_is_transparent(colour) == false) ||
++		     (css_computed_background_image(b->style, &url) == CSS_BACKGROUND_IMAGE_IMAGE && url != NULL)))
++			return true;
++		if (b->children != NULL && html_box_seen(b->children))
++			return true;
++	}
++	return false;
++}
++
++/* exported interface documented in html/html.h */
++bool html_early_redraw(struct hlcache_handle *h, struct content_redraw_data *data, const struct rect *clip,
++		const struct redraw_context *ctx)
++{
++	html_content *c = (html_content *) hlcache_handle_get_content(h);
++	if (content_get_type(h) != CONTENT_HTML || c->base.status != CONTENT_STATUS_LOADING ||
++			!c->prov_built || c->layout == NULL || c->reflowing)
++		return true;
++	return html_redraw(&c->base, data, clip, ctx);
++}
++
++/* exported interface documented in html/html.h */
++int html_early_left(struct hlcache_handle *h)
++{
++	html_content *c = (html_content *) hlcache_handle_get_content(h);
++	return content_get_type(h) == CONTENT_HTML ? (int) c->base.active : 0;
++}
++
++/* exported interface documented in html/html.h */
++bool html_early_layout(struct hlcache_handle *h)
++{
++	html_content *c = (html_content *) hlcache_handle_get_content(h);
++	if (content_get_type(h) != CONTENT_HTML || c->base.status != CONTENT_STATUS_LOADING)
++		return false;
++	/* (nothing changed since the last; or it would be drawn without its styles) */
++	if ((c->prov_built && !c->prov_stale) || html_styles_pending(c))
++		return false;
++	return html_provisional_layout(c) && html_box_seen(c->layout->children);
++}
++
+ /* exported interface documented in html/private.h */
+ bool html_layout_usable(html_content *c)
+ {
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -208,6 +208,23 @@
+ void html_media_changed(struct hlcache_handle *h);
+ 
+ /**
++ * OSSys: lays out what has come of a page still loading, for it to be shown (desktop/browser_window.c).
++ *
++ * \param h  the page
++ * \return true if it was laid out anew and has something to see
++ */
++bool html_early_layout(struct hlcache_handle *h);
++
++/** OSSys: how many files a page still loading waits for. */
++int html_early_left(struct hlcache_handle *h);
++
++/** OSSys: draws the layout there is of a page still loading; nothing if there is none now. */
++struct content_redraw_data;
++struct redraw_context;
++bool html_early_redraw(struct hlcache_handle *h, struct content_redraw_data *data, const struct rect *clip,
++		const struct redraw_context *ctx);
++
++/**
+  * obtain html iframe content from handle
+  *
+  * used by core browser
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -404,6 +404,9 @@
+  */
+ bool html_layout_now(html_content *html);
+ 
++/** OSSys: whether a style sheet (a link element's, a style element's, or the user agent's) is still to come. */
++bool html_styles_pending(html_content *c);
++
+ /**
+  * OSSys: whether there is a layout to answer from (the throttled answer).
+  */
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -698,8 +698,8 @@
+ #if defined(OSSYS_SCRIPTS)
+ enum { SCRIPT_KIND_OTHER, SCRIPT_KIND_EMPTY, SCRIPT_KIND_MODULE, SCRIPT_KIND_IMPORTMAP };
+ 
+-/* Whether a style sheet (a link element's, a style element's, or the user agent's) is still to come. */
+-static bool html_styles_pending(html_content *c)
++/* exported interface documented in html/private.h */
++bool html_styles_pending(html_content *c)
+ {
+ 	unsigned int i;
+ 	for (i = 0; i != c->stylesheet_count; i++) {
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -850,11 +850,76 @@
+ }
+ 
+ 
++/* OSSys: a page while it loads.
++ *
++ * A page is laid out for good once every script and style sheet it names has come and run, which for a heavy page is
++ * many seconds: until then the window showed the page before, or nothing. So, from a moment after a page has begun to
++ * come, what there is of it is laid out as it is for a script that asks where things are (html_early_layout), and shown
++ * once there is something to see and no style sheet is awaited; and again as more comes, never more than a tenth of the
++ * time. It has no pictures yet and answers nothing: the mouse and keys wait for the page itself. The status line says
++ * meanwhile whose page it is and how many files are to come. */
++#define EARLY_FIRST_MS 500
++#define EARLY_EVERY_MS 250
++#define EARLY_APART_MS 1000
++
++static void browser_window_early(void *p)
++{
++	struct browser_window *bw = p;
++	uint64_t t0, t1;
++	lwc_string *host;
++	char text[160];
++	int left;
++
++	if (bw->loading_content == NULL)
++		return;
++	left = html_early_left(bw->loading_content);
++	nsu_getmonotonic_ms(&t0);
++	if (t0 >= bw->early_next) {
++		bool anew = html_early_layout(bw->loading_content);
++		nsu_getmonotonic_ms(&t1);
++		bw->early_next = anew || t1 - t0 > 20 ? t1 + EARLY_APART_MS + 10 * (t1 - t0) : t1;
++		if (anew) {
++			struct rect top = { 0, 0, 0, 0 };
++			int sx = 0, sy = 0;
++			if (!bw->early) {
++				NSLOG(netsurf, INFO, "first shown while it loads, laid out in %d ms", (int) (t1 - t0));
++				browser_window_remove_caret(bw, false);
++				if (guit->window->get_scroll(bw->window, &sx, &sy) && (sx != 0 || sy != 0))
++					browser_window_set_scroll(bw, &top);
++			}
++			bw->early = true;
++			guit->window->invalidate(bw->window, NULL);
++		}
++	}
++	host = nsurl_get_component(hlcache_handle_get_url(bw->loading_content), NSURL_HOST);
++	snprintf(text, sizeof text, left > 1 ? "Loading %.100s: %d files to come" : left == 1 ?
++			"Loading %.100s: 1 file to come" : "Loading %.100s",
++			host != NULL ? lwc_string_data(host) : "", left);
++	if (host != NULL)
++		lwc_string_unref(host);
++	browser_window_set_status(bw, text);
++	guit->misc->schedule(EARLY_EVERY_MS, browser_window_early, bw);
++}
++
++/* The page loading is ready, or will not be: what is in the window is current_content again. */
++static void browser_window_early_end(struct browser_window *bw, bool redraw)
++{
++	guit->misc->schedule(-1, browser_window_early, bw);
++	bw->early_next = 0;
++	if (!bw->early)
++		return;
++	bw->early = false;
++	if (redraw && bw->window != NULL)
++		guit->window->invalidate(bw->window, NULL);
++}
++
+ /**
+  * handle message for content ready on browser window
+  */
+ static nserror browser_window_content_ready(struct browser_window *bw)
+ {
++	browser_window_early_end(bw, false);
++
+ 	int width, height;
+ 	nserror res = NSERROR_OK;
+ 
+@@ -1425,6 +1490,9 @@
+ 	/* Unexpected OK? */
+ 	assert(code != NSERROR_OK);
+ 
++	if (c == bw->loading_content)
++		browser_window_early_end(bw, true);
++
+ 	if (message == NULL) {
+ 		message = messages_get_errorcode(code);
+ 	} else {
+@@ -1531,6 +1599,10 @@
+ 			bw->refresh_interval = -1;
+ 			browser_window_set_status(bw,
+ 						  content_get_status_message(c));
++			if (bw->window != NULL && content_get_type(c) == CONTENT_HTML) {
++				bw->early_next = 0;
++				guit->misc->schedule(EARLY_FIRST_MS, browser_window_early, bw);
++			}
+ 		}
+ 		break;
+ 
+@@ -1566,6 +1638,10 @@
+ 		if (event->data.explicit_status_text == NULL) {
+ 			/* Object content's status text updated */
+ 			const char *status = NULL;
++			if (bw->loading_content != NULL && bw->early_next != 0) {
++				/* (OSSys: browser_window_early says how it goes) */
++				break;
++			}
+ 			if (bw->loading_content != NULL) {
+ 				/* Give preference to any loading content */
+ 				status = content_get_status_message(
+@@ -1914,6 +1990,7 @@
+ 	 * we attempt any destructive cleanup.
+ 	 */
+ 
++	browser_window_early_end(bw, false);
+ 	if (bw->window) {
+ 		/* Only the root window has a GUI window */
+ 		guit->window->destroy(bw->window);
+@@ -2659,6 +2736,17 @@
+ 	x /= bw->scale;
+ 	y /= bw->scale;
+ 
++	if (bw->early && bw->loading_content != NULL) {
++		/* (OSSys) what has come of the page that is loading; between two layouts of it, what was drawn stays */
++		if (ctx->plot->option_knockout)
++			knockout_plot_start(ctx, &new_ctx);
++		data = (struct content_redraw_data) { .x = x, .y = y, .background_colour = 0xFFFFFF, .scale = bw->scale };
++		plot_ok = html_early_redraw(bw->loading_content, &data, clip, &new_ctx);
++		if (ctx->plot->option_knockout)
++			knockout_plot_end(ctx);
++		return plot_ok;
++	}
++
+ 	if ((bw->current_content == NULL) &&
+ 	    (bw->children == NULL)) {
+ 		/* Browser window has no content, render blank fill */
+@@ -3076,6 +3164,8 @@
+ 			       int x, int y,
+ 			       int scrx, int scry)
+ {
++	if (bw->early)
++		return true;
+ 	return browser_window_scroll_at_point_internal(bw,
+ 						       x / bw->scale,
+ 						       y / bw->scale,
+@@ -4171,6 +4261,7 @@
+ {
+ 	int children, index;
+ 
++	browser_window_early_end(bw, true);
+ 	if (bw->loading_content != NULL) {
+ 		hlcache_handle_abort(bw->loading_content);
+ 		hlcache_handle_release(bw->loading_content);
+@@ -4575,6 +4666,8 @@
+ 			   browser_mouse_state mouse,
+ 			   int x, int y)
+ {
++	if (bw->early)
++		return;	/* (OSSys: what is shown is not yet a page that answers) */
+ 	browser_window_mouse_track_internal(bw,
+ 					    mouse,
+ 					    x / bw->scale,
+@@ -4587,6 +4680,8 @@
+ 			   browser_mouse_state mouse,
+ 			   int x, int y)
+ {
++	if (bw->early)
++		return;
+ 	browser_window_mouse_click_internal(bw,
+ 					    mouse,
+ 					    x / bw->scale,
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -159,6 +159,10 @@
+ 
+ 	/** Busy indicator is active. */
+ 	bool throbbing;
++	/** OSSys: what has come of loading_content is shown in place of current_content (browser_window_early), */
++	bool early;
++	/** and when it may next be laid out again for that. */
++	uint64_t early_next;
+ 	/** Add loading_content to the window history when it loads. */
+ 	bool history_add;
+ 	/** Internal navigation, do not update URL etc */
+--- a/desktop/textinput.c
++++ b/desktop/textinput.c
+@@ -113,7 +113,7 @@
+ 	if (focus == NULL)
+ 		focus = bw;
+ 
+-	if (focus->current_content == NULL)
++	if (focus->current_content == NULL || bw->early)
+ 		return false;
+ 
+ 	return content_keypress(focus->current_content, key);

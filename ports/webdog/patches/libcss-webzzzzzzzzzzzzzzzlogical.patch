@@ -1,0 +1,355 @@
+--- a/src/parse/properties/properties.c
++++ b/src/parse/properties/properties.c
+@@ -242,7 +242,53 @@
+ 	css__parse_fill,
+ 	css__parse_stroke,
+ 	css__parse_stroke_width,
+-	css__parse_fill_rule
++	css__parse_fill_rule,
++	css__parse_margin_inline,
++	css__parse_margin_inline_start,
++	css__parse_margin_inline_end,
++	css__parse_margin_block,
++	css__parse_margin_block_start,
++	css__parse_margin_block_end,
++	css__parse_padding_inline,
++	css__parse_padding_inline_start,
++	css__parse_padding_inline_end,
++	css__parse_padding_block,
++	css__parse_padding_block_start,
++	css__parse_padding_block_end,
++	css__parse_inline_size,
++	css__parse_min_inline_size,
++	css__parse_max_inline_size,
++	css__parse_block_size,
++	css__parse_min_block_size,
++	css__parse_max_block_size,
++	css__parse_border_inline,
++	css__parse_border_inline_start,
++	css__parse_border_inline_end,
++	css__parse_border_inline_color,
++	css__parse_border_inline_start_color,
++	css__parse_border_inline_end_color,
++	css__parse_border_inline_style,
++	css__parse_border_inline_start_style,
++	css__parse_border_inline_end_style,
++	css__parse_border_inline_width,
++	css__parse_border_inline_start_width,
++	css__parse_border_inline_end_width,
++	css__parse_border_block,
++	css__parse_border_block_start,
++	css__parse_border_block_end,
++	css__parse_border_block_color,
++	css__parse_border_block_start_color,
++	css__parse_border_block_end_color,
++	css__parse_border_block_style,
++	css__parse_border_block_start_style,
++	css__parse_border_block_end_style,
++	css__parse_border_block_width,
++	css__parse_border_block_start_width,
++	css__parse_border_block_end_width,
++	css__parse_border_start_start_radius,
++	css__parse_border_start_end_radius,
++	css__parse_border_end_start_radius,
++	css__parse_border_end_end_radius
+ };
+ 
+ /** Mapping from property bytecode index to bytecode unit class mask. */
+--- a/src/parse/properties/properties.h
++++ b/src/parse/properties/properties.h
+@@ -327,6 +327,58 @@
+ css_error css__parse_stroke_width(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result);
++/* (OSSys) the logical names of edges and sizes, webprops.c */
++#define LOGICAL(name) css_error css__parse_##name(css_language *c, \
++		const parserutils_vector *vector, int32_t *ctx, \
++		css_style *result);
++LOGICAL(margin_inline)
++LOGICAL(margin_inline_start)
++LOGICAL(margin_inline_end)
++LOGICAL(margin_block)
++LOGICAL(margin_block_start)
++LOGICAL(margin_block_end)
++LOGICAL(padding_inline)
++LOGICAL(padding_inline_start)
++LOGICAL(padding_inline_end)
++LOGICAL(padding_block)
++LOGICAL(padding_block_start)
++LOGICAL(padding_block_end)
++LOGICAL(inline_size)
++LOGICAL(min_inline_size)
++LOGICAL(max_inline_size)
++LOGICAL(block_size)
++LOGICAL(min_block_size)
++LOGICAL(max_block_size)
++LOGICAL(border_inline)
++LOGICAL(border_inline_start)
++LOGICAL(border_inline_end)
++LOGICAL(border_inline_color)
++LOGICAL(border_inline_start_color)
++LOGICAL(border_inline_end_color)
++LOGICAL(border_inline_style)
++LOGICAL(border_inline_start_style)
++LOGICAL(border_inline_end_style)
++LOGICAL(border_inline_width)
++LOGICAL(border_inline_start_width)
++LOGICAL(border_inline_end_width)
++LOGICAL(border_block)
++LOGICAL(border_block_start)
++LOGICAL(border_block_end)
++LOGICAL(border_block_color)
++LOGICAL(border_block_start_color)
++LOGICAL(border_block_end_color)
++LOGICAL(border_block_style)
++LOGICAL(border_block_start_style)
++LOGICAL(border_block_end_style)
++LOGICAL(border_block_width)
++LOGICAL(border_block_start_width)
++LOGICAL(border_block_end_width)
++LOGICAL(border_start_start_radius)
++LOGICAL(border_start_end_radius)
++LOGICAL(border_end_start_radius)
++LOGICAL(border_end_end_radius)
++#undef LOGICAL
++
+ css_error css__parse_fill_rule(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result);
+--- a/src/parse/properties/webprops.c
++++ b/src/parse/properties/webprops.c
+@@ -600,6 +600,98 @@
+ INSET(inset_inline_end, CSS_PROP_RIGHT)
+ #undef INSET
+ 
++/* (OSSys) The logical names of margins, padding, borders and sizes, as the
++ * physical ones of text that runs left to right and downwards (inset's are
++ * above). SAME: another name for a property; PAIR: one value for both edges,
++ * or one for each; BOTH: the same value for both edges. */
++static css_error parse_edges(css_language *c, const parserutils_vector *vector,
++		int32_t *ctx, css_style *result, css_prop_handler start,
++		css_prop_handler end, bool pair)
++{
++	int32_t first = *ctx;
++	css_error error = start(c, vector, ctx, result);
++
++	if (error != CSS_OK)
++		return error;
++	if (pair) {
++		const css_token *token;
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		if (token != NULL && !tokenIsChar(token, '!')) {
++			error = end(c, vector, ctx, result);
++			if (error != CSS_OK)
++				*ctx = first;
++			return error;
++		}
++	}
++	return end(c, vector, &first, result);
++}
++
++#define SAME(name, handler) \
++css_error css__parse_##name(css_language *c, const parserutils_vector *vector, \
++		int32_t *ctx, css_style *result) \
++{ \
++	return handler(c, vector, ctx, result); \
++}
++#define EDGES(name, start, end, pair) \
++css_error css__parse_##name(css_language *c, const parserutils_vector *vector, \
++		int32_t *ctx, css_style *result) \
++{ \
++	return parse_edges(c, vector, ctx, result, start, end, pair); \
++}
++#define PAIR(name, start, end) EDGES(name, start, end, true)
++#define BOTH(name, start, end) EDGES(name, start, end, false)
++PAIR(margin_inline, css__parse_margin_left, css__parse_margin_right)
++SAME(margin_inline_start, css__parse_margin_left)
++SAME(margin_inline_end, css__parse_margin_right)
++PAIR(margin_block, css__parse_margin_top, css__parse_margin_bottom)
++SAME(margin_block_start, css__parse_margin_top)
++SAME(margin_block_end, css__parse_margin_bottom)
++PAIR(padding_inline, css__parse_padding_left, css__parse_padding_right)
++SAME(padding_inline_start, css__parse_padding_left)
++SAME(padding_inline_end, css__parse_padding_right)
++PAIR(padding_block, css__parse_padding_top, css__parse_padding_bottom)
++SAME(padding_block_start, css__parse_padding_top)
++SAME(padding_block_end, css__parse_padding_bottom)
++SAME(inline_size, css__parse_width)
++SAME(min_inline_size, css__parse_min_width)
++SAME(max_inline_size, css__parse_max_width)
++SAME(block_size, css__parse_height)
++SAME(min_block_size, css__parse_min_height)
++SAME(max_block_size, css__parse_max_height)
++BOTH(border_inline, css__parse_border_left, css__parse_border_right)
++SAME(border_inline_start, css__parse_border_left)
++SAME(border_inline_end, css__parse_border_right)
++PAIR(border_inline_color, css__parse_border_left_color, css__parse_border_right_color)
++SAME(border_inline_start_color, css__parse_border_left_color)
++SAME(border_inline_end_color, css__parse_border_right_color)
++PAIR(border_inline_style, css__parse_border_left_style, css__parse_border_right_style)
++SAME(border_inline_start_style, css__parse_border_left_style)
++SAME(border_inline_end_style, css__parse_border_right_style)
++PAIR(border_inline_width, css__parse_border_left_width, css__parse_border_right_width)
++SAME(border_inline_start_width, css__parse_border_left_width)
++SAME(border_inline_end_width, css__parse_border_right_width)
++BOTH(border_block, css__parse_border_top, css__parse_border_bottom)
++SAME(border_block_start, css__parse_border_top)
++SAME(border_block_end, css__parse_border_bottom)
++PAIR(border_block_color, css__parse_border_top_color, css__parse_border_bottom_color)
++SAME(border_block_start_color, css__parse_border_top_color)
++SAME(border_block_end_color, css__parse_border_bottom_color)
++PAIR(border_block_style, css__parse_border_top_style, css__parse_border_bottom_style)
++SAME(border_block_start_style, css__parse_border_top_style)
++SAME(border_block_end_style, css__parse_border_bottom_style)
++PAIR(border_block_width, css__parse_border_top_width, css__parse_border_bottom_width)
++SAME(border_block_start_width, css__parse_border_top_width)
++SAME(border_block_end_width, css__parse_border_bottom_width)
++SAME(border_start_start_radius, css__parse_border_top_left_radius)
++SAME(border_start_end_radius, css__parse_border_top_right_radius)
++SAME(border_end_start_radius, css__parse_border_bottom_left_radius)
++SAME(border_end_end_radius, css__parse_border_bottom_right_radius)
++#undef SAME
++#undef EDGES
++#undef PAIR
++#undef BOTH
++
+ /* container-type: normal | inline-size | size; container-name: none |
+  * <custom-ident>+ (kept as the names with single spaces between them);
+  * container: <container-name> [ / <container-type> ]? */
+--- a/src/parse/propstrings.c
++++ b/src/parse/propstrings.c
+@@ -323,6 +323,52 @@
+ 	SMAP("stroke"),
+ 	SMAP("stroke-width"),
+ 	SMAP("fill-rule"),
++	SMAP("margin-inline"),
++	SMAP("margin-inline-start"),
++	SMAP("margin-inline-end"),
++	SMAP("margin-block"),
++	SMAP("margin-block-start"),
++	SMAP("margin-block-end"),
++	SMAP("padding-inline"),
++	SMAP("padding-inline-start"),
++	SMAP("padding-inline-end"),
++	SMAP("padding-block"),
++	SMAP("padding-block-start"),
++	SMAP("padding-block-end"),
++	SMAP("inline-size"),
++	SMAP("min-inline-size"),
++	SMAP("max-inline-size"),
++	SMAP("block-size"),
++	SMAP("min-block-size"),
++	SMAP("max-block-size"),
++	SMAP("border-inline"),
++	SMAP("border-inline-start"),
++	SMAP("border-inline-end"),
++	SMAP("border-inline-color"),
++	SMAP("border-inline-start-color"),
++	SMAP("border-inline-end-color"),
++	SMAP("border-inline-style"),
++	SMAP("border-inline-start-style"),
++	SMAP("border-inline-end-style"),
++	SMAP("border-inline-width"),
++	SMAP("border-inline-start-width"),
++	SMAP("border-inline-end-width"),
++	SMAP("border-block"),
++	SMAP("border-block-start"),
++	SMAP("border-block-end"),
++	SMAP("border-block-color"),
++	SMAP("border-block-start-color"),
++	SMAP("border-block-end-color"),
++	SMAP("border-block-style"),
++	SMAP("border-block-start-style"),
++	SMAP("border-block-end-style"),
++	SMAP("border-block-width"),
++	SMAP("border-block-start-width"),
++	SMAP("border-block-end-width"),
++	SMAP("border-start-start-radius"),
++	SMAP("border-start-end-radius"),
++	SMAP("border-end-start-radius"),
++	SMAP("border-end-end-radius"),
+ 
+ 	SMAP("inherit"),
+ 	SMAP("unset"),
+--- a/src/parse/propstrings.h
++++ b/src/parse/propstrings.h
+@@ -88,7 +88,30 @@
+ 	ISOLATION, WILL_CHANGE,
+ 	FILL, STROKE, STROKE_WIDTH, FILL_RULE,
+ 
+-	LAST_PROP = FILL_RULE,
++	/* (OSSys) the logical names of edges and sizes (webprops.c) */
++	MARGIN_INLINE_LOGICAL, MARGIN_INLINE_START_LOGICAL,
++	MARGIN_INLINE_END_LOGICAL, MARGIN_BLOCK_LOGICAL, MARGIN_BLOCK_START_LOGICAL,
++	MARGIN_BLOCK_END_LOGICAL, PADDING_INLINE_LOGICAL,
++	PADDING_INLINE_START_LOGICAL, PADDING_INLINE_END_LOGICAL,
++	PADDING_BLOCK_LOGICAL, PADDING_BLOCK_START_LOGICAL,
++	PADDING_BLOCK_END_LOGICAL, INLINE_SIZE_LOGICAL, MIN_INLINE_SIZE_LOGICAL,
++	MAX_INLINE_SIZE_LOGICAL, BLOCK_SIZE_LOGICAL, MIN_BLOCK_SIZE_LOGICAL,
++	MAX_BLOCK_SIZE_LOGICAL, BORDER_INLINE_LOGICAL, BORDER_INLINE_START_LOGICAL,
++	BORDER_INLINE_END_LOGICAL, BORDER_INLINE_COLOR_LOGICAL,
++	BORDER_INLINE_START_COLOR_LOGICAL, BORDER_INLINE_END_COLOR_LOGICAL,
++	BORDER_INLINE_STYLE_LOGICAL, BORDER_INLINE_START_STYLE_LOGICAL,
++	BORDER_INLINE_END_STYLE_LOGICAL, BORDER_INLINE_WIDTH_LOGICAL,
++	BORDER_INLINE_START_WIDTH_LOGICAL, BORDER_INLINE_END_WIDTH_LOGICAL,
++	BORDER_BLOCK_LOGICAL, BORDER_BLOCK_START_LOGICAL, BORDER_BLOCK_END_LOGICAL,
++	BORDER_BLOCK_COLOR_LOGICAL, BORDER_BLOCK_START_COLOR_LOGICAL,
++	BORDER_BLOCK_END_COLOR_LOGICAL, BORDER_BLOCK_STYLE_LOGICAL,
++	BORDER_BLOCK_START_STYLE_LOGICAL, BORDER_BLOCK_END_STYLE_LOGICAL,
++	BORDER_BLOCK_WIDTH_LOGICAL, BORDER_BLOCK_START_WIDTH_LOGICAL,
++	BORDER_BLOCK_END_WIDTH_LOGICAL, BORDER_START_START_RADIUS_LOGICAL,
++	BORDER_START_END_RADIUS_LOGICAL, BORDER_END_START_RADIUS_LOGICAL,
++	BORDER_END_END_RADIUS_LOGICAL,
++
++	LAST_PROP = BORDER_END_END_RADIUS_LOGICAL,
+ 
+ 	/* Other keywords */
+ 	INHERIT, UNSET, IMPORTANT, NONE, BOTH, FIXED, SCROLL, TRANSPARENT,
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -824,39 +824,16 @@
+ uint8_t css_computed_min_height(const css_computed_style *style,
+ 		css_fixed *length, css_unit *unit)
+ {
+-	uint8_t min_height = get_min_height(style, length, unit);
+-
+-	if (min_height == CSS_MIN_HEIGHT_AUTO) {
+-		uint8_t display = get_display(style);
+-
+-		if (display != CSS_DISPLAY_FLEX &&
+-				display != CSS_DISPLAY_INLINE_FLEX) {
+-			min_height = CSS_MIN_HEIGHT_SET;
+-			*length = 0;
+-			*unit = CSS_UNIT_PX;
+-		}
+-	}
+-
+-	return min_height;
++	/* (OSSys: auto as it is, css_computed_min_width) */
++	return get_min_height(style, length, unit);
+ }
+ 
++/* (OSSys: auto as it is, for a flex item's automatic minimum; elsewhere the
++ * caller takes it as 0) */
+ uint8_t css_computed_min_width(const css_computed_style *style,
+ 		css_fixed *length, css_unit *unit)
+ {
+-	uint8_t min_width = get_min_width(style, length, unit);
+-
+-	if (min_width == CSS_MIN_WIDTH_AUTO) {
+-		uint8_t display = get_display(style);
+-
+-		if (display != CSS_DISPLAY_FLEX &&
+-				display != CSS_DISPLAY_INLINE_FLEX) {
+-			min_width = CSS_MIN_WIDTH_SET;
+-			*length = 0;
+-			*unit = CSS_UNIT_PX;
+-		}
+-	}
+-
+-	return min_width;
++	return get_min_width(style, length, unit);
+ }
+ 
+ uint8_t css_computed_background_repeat(const css_computed_style *style)

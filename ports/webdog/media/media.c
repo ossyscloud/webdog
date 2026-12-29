@@ -95,6 +95,14 @@
 #define MEDIA_NEAR_BYTES (256 * 1024)
 /* With a rate, bytes it would take longer than this to reach are asked for. */
 #define MEDIA_NEAR_SECONDS 2.0
+/* Reading ahead (read_ahead): with this many seconds of a file held past the place it is read at (and not less than
+ * MEDIA_AHEAD_LEAST bytes), or MEDIA_AHEAD_BYTES of it, the fetch is stopped; with half of that left it is begun again
+ * from there. */
+#define MEDIA_AHEAD_SECONDS 60.0
+#define MEDIA_AHEAD_LEAST (2 * 1024 * 1024)
+#define MEDIA_AHEAD_BYTES (16 * 1024 * 1024)
+/* A range that broke off is asked for again so often, half a second apart and more, before the whole is. */
+#define MEDIA_RANGE_TRIES 4
 /* The largest picture converted (larger ones are scaled down to it). */
 #define MEDIA_MAX_W 1920
 #define MEDIA_MAX_H 1080
@@ -166,6 +174,7 @@ struct dec {
 	bool ranges;		/* the server takes range requests (ADR 0121) */
 	int64_t fpos;		/* where the fetch going on puts its next byte, or -1: none */
 	int64_t want;		/* a byte the thread waits for that is not held, or -1 */
+	int64_t at;		/* the byte after the last the thread was given */
 	/* asked of the thread */
 	bool playing, muted;
 	double volume;
@@ -259,6 +268,8 @@ struct media {
 	bool fetch_dropped;	/* what it brings is not wanted: it is stopped, by next_fetch */
 	bool answered;		/* a 2xx answer came for the source: its length and the server's ways are known */
 	bool ranges_refused;	/* a range request failed: none is asked for again */
+	int range_tries;	/* ranges broken off, or not answered, one after another (after one was answered) */
+	bool range_answered;
 	double fetch_t0;	/* when its first byte came, and how many came since */
 	size_t fetch_got;
 	int64_t next_at;	/* where next_fetch starts the next fetch, or -1: none */
@@ -492,6 +503,7 @@ static int bytes_read(void *opaque, uint8_t *buf, int size)
 	n = (int) ((int64_t) size < r->at + (int64_t) r->len - d->pos ? (int64_t) size : r->at + (int64_t) r->len - d->pos);
 	memcpy(buf, r->data + (d->pos - r->at), n);
 	d->pos += n;
+	d->at = d->pos;
 	pthread_mutex_unlock(&d->lock);
 	return n;
 }
@@ -1307,6 +1319,23 @@ static void do_seek(struct dec *d, double to, int serial)
 	avformat_seek_file(d->fmt, -1, INT64_MIN, ts, ts, 0);
 }
 
+/* Whether a queue wants packets from the demuxer. With no sound device the sound's are let go of as they come: the
+ * pictures' queue then says, and sound alone is read by the clock, not as fast as the file arrives. */
+static bool wants_packets(struct dec *d)
+{
+	bool wants = d->vs >= 0 && d->vq.n < 8;
+	if (wants || d->as < 0)
+		return wants;
+	if (!d->dsp_tried || d->dsp >= 0)
+		return d->aq.n < 24;
+	if (d->vs < 0) {
+		pthread_mutex_lock(&d->lock);
+		wants = !(d->a_end > d->clock_pts + (d->clock_running ? now() - d->clock_t : 0) + 1);
+		pthread_mutex_unlock(&d->lock);
+	}
+	return wants;
+}
+
 static void *dec_thread(void *p)
 {
 	struct dec *d = p;
@@ -1347,7 +1376,7 @@ static void *dec_thread(void *p)
 		 * decodes a slow picture is long, and the sound must not wait for the pictures' packets between its own) */
 		if (d->ms != NULL && mse_read(d))
 			did = true;
-		for (reads = 0; reads < 64 && d->ms == NULL && !d->eof && ((d->vs >= 0 && d->vq.n < 8) || (d->as >= 0 && d->aq.n < 24)) &&
+		for (reads = 0; reads < 64 && d->ms == NULL && !d->eof && wants_packets(d) &&
 				(reads == 0 || (d->aq.n < 24 && d->dsp >= 0 && pcm_ahead(d) < 0.5)); reads++) {
 			double t0 = STAT_T0();
 			int r = av_read_frame(d->fmt, d->pkt);
@@ -1392,6 +1421,11 @@ static void *dec_thread(void *p)
 			/* (no device: sound packets are let go of) */
 			pq_clear(&d->aq);
 			d->a_done = d->eof;
+			if (d->vs < 0 && d->a_end > d->skip_until) {
+				pthread_mutex_lock(&d->lock);
+				d->ready = true;
+				pthread_mutex_unlock(&d->lock);
+			}
 		}
 		if (stats_every > 0 && playing && d->dsp >= 0 && d->wrote && d->pcm_cur < d->pcm_len && dsp_delay(d) <= 0)
 			d->st_gaps++;
@@ -1938,6 +1972,8 @@ static bool settle(struct media *m)
 			if (m->h_range_total > 0)
 				d->total = m->h_range_total;
 			pthread_mutex_unlock(&d->lock);
+			m->range_answered = true;
+			m->range_tries = 0;
 			return true;
 		}
 		/* (the range was not heeded, and the whole comes: kept from its start, and no range is asked for again;
@@ -2081,6 +2117,15 @@ static void fetch_cb(const fetch_msg *msg, void *pw)
 	case FETCH_CERT_ERR:
 	case FETCH_SSL_ERR:
 		m->fetch = NULL;
+		if (m->fetch_ranged && m->range_answered && m->range_tries < MEDIA_RANGE_TRIES) {
+			/* (a server that has answered ranges: the rest of this one is asked for again) */
+			pthread_mutex_lock(&d->lock);
+			m->next_at = d->fpos;
+			pthread_mutex_unlock(&d->lock);
+			m->fetch_dropped = true;
+			guit->misc->schedule(500 << m->range_tries++, next_fetch, m);
+			break;
+		}
 		if (m->fetch_ranged && m->answered) {
 			/* (a range that failed: the whole fetched again, as from a server that takes none) */
 			pthread_mutex_lock(&d->lock);
@@ -2177,6 +2222,45 @@ static void want_bytes(struct media *m)
 		m->fetch_dropped = true;
 		guit->misc->schedule(-1, next_fetch, m);
 		next_fetch(m);
+	}
+}
+
+static double byte_time(struct dec *d, int64_t pos);
+
+/* (The main thread, while the media is busy:) a file from a server that takes ranges is read only so far ahead of the
+ * place it is played at: a long film left after a minute has not been fetched to its end. */
+static void read_ahead(struct media *m)
+{
+	struct dec *d = m->d;
+	int64_t end = -1, ahead = 0;
+	double t = NAN;
+	bool fetching, whole = false, elsewhere = false;
+	int i;
+	if (m->ms != NULL || m->next_at >= 0 || (m->fetch != NULL && (!m->fetch_settled || m->fetch_dropped)))
+		return;
+	pthread_mutex_lock(&d->lock);
+	fetching = m->fetch != NULL;
+	/* (the bytes held on from the one the thread reads next; none, and want_bytes sees to it) */
+	if (d->ranges && !d->failed && d->want < 0 && (i = run_at(d, d->at > 0 ? d->at - 1 : 0)) >= 0) {
+		end = d->runs[i].at + (int64_t) d->runs[i].len;
+		ahead = end - d->at;
+		whole = end >= d->total;
+		if (d->meta)
+			t = byte_time(d, end) - byte_time(d, d->at);
+		elsewhere = fetching && d->fpos != end;
+	}
+	pthread_mutex_unlock(&d->lock);
+	if (elsewhere) {
+		/* (it fills a part not played now: the thread may go between two, but not for ever) */
+		if (m->fetch_got >= MEDIA_AHEAD_BYTES)
+			fetch_next(m, -1);
+	} else if (end < 0 || whole) {
+		return;
+	} else if (fetching) {
+		if (ahead >= MEDIA_AHEAD_BYTES || (ahead >= MEDIA_AHEAD_LEAST && t >= MEDIA_AHEAD_SECONDS))
+			fetch_next(m, -1);
+	} else if (ahead < MEDIA_AHEAD_BYTES / 2 && (ahead < MEDIA_AHEAD_LEAST / 2 || t < MEDIA_AHEAD_SECONDS / 2)) {
+		fetch_next(m, end);
 	}
 }
 
@@ -2349,7 +2433,8 @@ static bool load_from(struct media *m, int from)
 	}
 	m->d->volume = m->volume;
 	m->d->muted = m->muted;
-	m->answered = m->ranges_refused = false;
+	m->answered = m->ranges_refused = m->range_answered = false;
+	m->range_tries = 0;
 	m->last_held = 0;
 	m->next_at = -1;
 	if (fetch_begin(m, 0) != NSERROR_OK)
@@ -2606,8 +2691,10 @@ static void tick_body(struct media *m)
 		duration = d->duration; end = d->end_time;
 		fetching = d->fpos >= 0; failed = d->failed; waiting = d->want >= 0 && d->ranges;
 		pthread_mutex_unlock(&d->lock);
-		if (!failed)
+		if (!failed) {
 			want_bytes(m);
+			read_ahead(m);
+		}
 		fetching = fetching || m->fetch != NULL || m->next_at >= 0;
 		if (m->ms != NULL) {
 			/* (a MediaSource: "loading" while it is open, and what was appended is what has come) */
@@ -2803,7 +2890,7 @@ static void tick_body(struct media *m)
 		} else {
 			m->played_open = false;
 		}
-		busy = !m->paused || m->seeking || m->network == NET_LOADING || m->ready < HAVE_ENOUGH_DATA || waiting;
+		busy = !m->paused || m->seeking || m->next_at >= 0 || m->network == NET_LOADING || m->ready < HAVE_ENOUGH_DATA || waiting;
 		/* (a MediaSource's element, paused, is looked at again when something is appended: mse_wake) */
 		if (m->ms != NULL)
 			busy = !m->paused || m->seeking || m->mse_poll || (!meta && m->ms->nb > 0);

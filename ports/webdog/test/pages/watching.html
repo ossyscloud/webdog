@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html><head><title>What scripts watch</title><script src="check.js"></script>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; overflow-x: hidden; overflow-y: scroll; }
+#in { position: absolute; left: 0; top: 0; width: 100px; height: 100px; }
+#below { position: absolute; left: 0; top: 3000px; width: 100px; height: 100px; }
+#box { position: absolute; left: 200px; top: 0; width: 200px; height: 100px; overflow: auto; }
+#inbox { margin-top: 300px; height: 50px; }
+#size { position: absolute; left: 500px; top: 0; width: 50px; height: 10px; }
+#fix { position: fixed; left: 0; top: 120px; width: 50px; height: 20px; }
+</style></head>
+<body>
+<div id="in"></div><div id="below"></div><div id="box"><div id="inbox"></div></div><div id="size"></div><div id="fix"></div>
+<script>
+// Scroll events, IntersectionObserver, ResizeObserver, the root's overflow, how far something was scrolled kept when
+// the page is built again, and document.all.
+var $ = function (i) { return document.getElementById(i); };
+T("watching.document-all", function () {
+  return typeof document.all === "undefined" && document.all !== undefined && !document.all && document.all.length > 5 && document.all["in"] === $("in") || typeof document.all;
+});
+T("watching.io-native", function () { return "intersectionRatio" in IntersectionObserverEntry.prototype && "isIntersecting" in IntersectionObserverEntry.prototype; });
+var seen = {}, count = 0;
+var io = new IntersectionObserver(function (es) { es.forEach(function (e) { count++; (seen[e.target.id] = seen[e.target.id] || []).push(e.isIntersecting); }); });
+io.observe($("in")); io.observe($("below")); io.observe($("inbox"));
+var sizes = [];
+new ResizeObserver(function (es) { es.forEach(function (e) { sizes.push(e.contentRect.width); }); }).observe($("size"));
+var scrolls = 0, boxScrolls = 0;
+window.addEventListener("scroll", function () { scrolls++; });
+$("box").addEventListener("scroll", function () { boxScrolls++; });
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    R("watching.io-first", String([seen["in"], seen.below, seen.inbox]) === "true,false,false", [seen["in"], seen.below, seen.inbox].join(";"));
+    R("watching.ro-first", String(sizes) === "50", String(sizes));
+    // the body's overflow is the window's: it is no scroller, and what is fixed stays
+    T("watching.root-overflow", function () { return $("in").getBoundingClientRect().left === 0 && document.body.scrollTop === 0 || document.body.scrollTop; });
+    $("box").scrollTop = 240;
+    $("size").style.width = "80px";
+    window.scrollTo(0, 2900);
+    setTimeout(function () {
+      R("watching.scroll-event", scrolls >= 1 && scrolls <= 3, scrolls);
+      R("watching.box-scroll-event", boxScrolls === 1, boxScrolls);
+      R("watching.io-scrolled", String([seen["in"], seen.below]) === "true,false,false,true", [seen["in"], seen.below].join(";"));
+      R("watching.ro-changed", String(sizes) === "50,80", String(sizes));
+      T("watching.fixed-stays", function () { var r = $("fix").getBoundingClientRect(); return r.top === 120 || r.top; });
+      window.scrollTo(0, 0);
+      setTimeout(function () {
+        R("watching.io-in-box", String(seen.inbox) === "false,true" || String(seen.inbox) === "false,false,true", String(seen.inbox));
+        // the whole tree built again: the box is where it was
+        document.body.className = "x"; $("box").style.color = "red"; $("inbox").textContent = "changed";
+        setTimeout(function () {
+          R("watching.scroll-kept", $("box").scrollTop === 240, $("box").scrollTop);
+          // an element just shown is measured as it is, however much was asked before
+          for (var i = 0; i < 40; i++) { $("size").style.width = 60 + i + "px"; $("size").offsetWidth; }
+          var d = document.createElement("div"); d.style.cssText = "position:absolute;width:77px;height:33px"; document.body.appendChild(d);
+          R("watching.new-measured", d.offsetWidth === 77 && d.offsetHeight === 33, d.offsetWidth);
+        }, 300);
+      }, 300);
+    }, 300);
+  }, 300);
+});
+</script>
+</body></html>

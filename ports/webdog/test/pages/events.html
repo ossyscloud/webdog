@@ -128,6 +128,17 @@ var keptEvent = null;
   document.body.appendChild(d); d.click(); document.body.removeChild(d); d = null;
   var junk = []; for (var i = 0; i < 300; i++) junk.push(document.createElement("p"));
 })();
+// (An on... handler set to null is none, and one that throws is told of: either way the event, NetSurf's own here, goes on
+// to the element's listeners. With no handler the property is null.)
+(function () {
+  var was = new Image().onload, heard = [];
+  [null, function () { throw new Error("told of"); }].forEach(function (h, i) {
+    var p = new Image();
+    p.onload = h; p.addEventListener("load", function () { heard.push(i); });
+    p.src = "/img/00c000.png?w=8&h=8&handler=" + i;
+  });
+  setTimeout(function () { R("events.no-handler", was === null && heard.length === 2, was + " " + heard.join()); }, 1500);
+})();
 setTimeout(function () {
   T("events.kept-target", function () { return keptEvent.target.id === "kept-target" || keptEvent.target.id; });
 }, 300);

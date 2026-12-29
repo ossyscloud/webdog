@@ -48,6 +48,7 @@
 #include "desktop/textarea.h"
 #include "html/media.h"
 #include "html/webinput.h"
+#include "html/shadow.h"
 #include "html/webstate.h"
 #include "javascript/duktape/ossys_scripts.h"
 #include "html/html_layer.h"
@@ -90,6 +91,7 @@ struct state {
 	struct dom_node *hover; /* the element under the pointer (a reference) */
 	int buttons; /* those held, as MouseEvent.buttons has them */
 	bool prevented; /* a script prevented the default of the last button press */
+	struct dom_node *pressed, *clicked; /* where the button went down; what holds that and where it went up: the click's */
 	/* the text field with the keyboard while the box tree is built again (a reference), and its caret */
 	struct dom_node *refocus;
 	int refocus_caret;
@@ -196,6 +198,8 @@ void html_input_destroy(struct html_content *html)
 			*p = s->next;
 			if (s->hover != NULL) dom_node_unref(s->hover);
 			if (s->refocus != NULL) dom_node_unref(s->refocus);
+			if (s->pressed != NULL) dom_node_unref(s->pressed);
+			if (s->clicked != NULL) dom_node_unref(s->clicked);
 			free(s);
 			break;
 		}
@@ -337,6 +341,18 @@ static void hover(struct html_content *html, struct state *s, struct dom_node *t
 	if (from != NULL) dom_node_unref(from);
 }
 
+/* As contains and parent_of, on from a shadow tree through its host. */
+static struct dom_node *holder_of(struct dom_node *n)
+{
+	struct dom_node *up = parent_of(n);
+	return up != NULL ? up : shadow_host_of(n);
+}
+static bool holds(struct dom_node *outer, struct dom_node *n)
+{
+	for (; n != NULL; n = holder_of(n)) if (n == outer) return true;
+	return false;
+}
+
 bool html_input_mouse(struct html_content *html, browser_mouse_state mouse, int x, int y)
 {
 	/* (A click the keyboard made, html/webstate.c: the pointer did nothing.) */
@@ -373,6 +389,8 @@ bool html_input_mouse(struct html_content *html, browser_mouse_state mouse, int 
 		d.button = second ? 2 : 0;
 		d.buttons = s->buttons;
 		d.detail = clicks;
+		if (s->pressed != NULL) dom_node_unref(s->pressed);
+		s->pressed = dom_node_ref(at);
 		s->prevented = !fire_both(at, &d, "down", true, true);
 	} else if (mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2)) {
 		int second = (mouse & BROWSER_MOUSE_CLICK_2) != 0;
@@ -381,6 +399,14 @@ bool html_input_mouse(struct html_content *html, browser_mouse_state mouse, int 
 		d.button = second ? 2 : 0;
 		d.buttons = s->buttons;
 		d.detail = clicks;
+		/* (The click is the innermost element's that holds both ends of it, found now: what these events' listeners
+		 * change of the page, and boxes not built again yet, do not send it elsewhere.) */
+		struct dom_node *both = s->pressed;
+		while (both != NULL && (!is_element(both) || !holds(both, at))) both = holder_of(both);
+		if (s->clicked != NULL) dom_node_unref(s->clicked);
+		s->clicked = both != NULL ? dom_node_ref(both) : NULL;
+		if (s->pressed != NULL) dom_node_unref(s->pressed);
+		s->pressed = NULL;
 		fire_both(at, &d, "up", true, true);
 	} else if (mouse & (BROWSER_MOUSE_DRAG_1 | BROWSER_MOUSE_DRAG_2)) {
 		/* (A drag begins: nothing new for scripts. If one prevented the default of the press it began
@@ -428,14 +454,19 @@ bool html_input_click(struct html_content *html, browser_mouse_state mouse, int 
 	if (at == NULL) return true;
 	struct html_input_details d;
 	bool ok = true;
+	struct state *s = html->jsthread != NULL ? state_of(html, false) : NULL;
 	dom_node_ref(at);
+	if (s != NULL && s->clicked != NULL) {
+		if (!html_state_synthetic() && holds((struct dom_node *)html->document, s->clicked)) { dom_node_unref(at); at = s->clicked; }
+		else dom_node_unref(s->clicked);
+		s->clicked = NULL;
+	}
 	if (html->jsthread == NULL) {
 		/* (What a click does to details, popovers: html/webstate.c; to media's controls: html/media.c) */
 		if ((mouse & BROWSER_MOUSE_CLICK_1) && !media_clicked(html, at, x, y)) html_state_clicked(html, at);
 		dom_node_unref(at);
 		return true;
 	}
-	struct state *s = state_of(html, false);
 	/* (the user's activation: a frame may then navigate the top window, ossys_native.c) */
 	if (mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2)) ossys_native_user_activation(html);
 	if (mouse & BROWSER_MOUSE_CLICK_1) {

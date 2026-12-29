@@ -1,0 +1,341 @@
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -132,6 +132,10 @@
+  * or "never" (none) */
+ NSOPTION_STRING(autoplay, "muted")
+ 
++/** (OSSys) A video of a site we have a player page for opens in that page of ours
++ * (desktop/embed.c), not in the site's own with the player in it */
++NSOPTION_BOOL(video_player_page, false)
++
+ /** (OSSys) Whether video is decoded by the browser OSSys runs in (its own
+  * decoder, WebCodecs) where that browser will take the stream, in place of
+  * the decoder built into WebDog, which still takes over if the browser's
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -302,7 +302,7 @@
+ 	}
+ 	/* (OSSys: what a player page of ours frames is told who frames it, the
+ 	 * site OSSys is served from: desktop/embed.c) */
+-	who = embed_referrer(hlcache_handle_get_url(bw->current_content));
++	who = embed_referrer(hlcache_handle_get_url(bw->current_content), url);
+ 	res = browser_window_navigate(window,
+ 			url,
+ 			who != NULL ? who : hlcache_handle_get_url(bw->current_content),
+@@ -652,6 +652,11 @@
+ 	if (count == 0 && bw->iframe_count == 0) {
+ 		return NSERROR_OK;
+ 	}
++	/* (a page being left, whose iframes went as the navigation began: its
++	 * scripts still run, and what they change makes none again) */
++	if (bw->iframe_count == 0 && bw->loading_content != NULL) {
++		return NSERROR_OK;
++	}
+ 
+ 	now = calloc(count + bw->iframe_count, sizeof(*now));
+ 	if (now == NULL) {
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -923,6 +923,10 @@
+ 	int width, height;
+ 	nserror res = NSERROR_OK;
+ 
++	/* (OSSys: iframes of the page left, should it have made any since the
++	 * navigation began: their boxes go with it) */
++	browser_window_destroy_iframes(bw);
++
+ 	/* close and release the current window content */
+ 	if (bw->current_content != NULL) {
+ 		content_close(bw->current_content);
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -50,6 +50,8 @@
+  * they can (or in order, their async set false), nomodule scripts not run. */
+ #define OSSYS_SCRIPTS 1
+ #include "javascript/duktape/ossys_scripts.h"
++/* (javascript/duktape/ossys_native.h) */
++bool ossys_native_player_page(struct html_content *c);
+ #endif
+ 
+ typedef bool (script_handler_t)(struct jsthread *jsthread, const uint8_t *data, size_t size, const char *name);
+@@ -120,6 +122,27 @@
+ 			continue;
+ 		}
+ 
++#if defined(OSSYS_SCRIPTS)
++		if (s->held) {
++			dom_string *text;
++			dom_node *node;
++			if (blocked)
++				continue;
++			s->already_started = true;
++			text = dom_string_ref(s->data.string);
++			node = dom_node_ref(s->node);
++			run_classic(c, js_exec, node,
++				    (const uint8_t *)dom_string_data(text),
++				    dom_string_byte_length(text),
++				    "?inline script?");
++			dom_node_unref(node);
++			dom_string_unref(text);
++			have_run_something = true;
++			s = &(c->scripts[i]);
++			continue;
++		}
++#endif
++
+ 		if ((s->type == HTML_SCRIPT_ASYNC) ||
+ 		    (allow_defer && (s->type == HTML_SCRIPT_DEFER))) {
+ #if defined(OSSYS_SCRIPTS)
+@@ -146,9 +169,12 @@
+ 				s = &(c->scripts[i]);
+ 				continue;
+ 			}
++			/* (One of which nothing has come yet has no content, and
++			 * its status reads as an error's.) */
+ 			if (s->ordered && s->data.handle != NULL &&
+-			    content_get_status(s->data.handle) != CONTENT_STATUS_DONE &&
+-			    content_get_status(s->data.handle) != CONTENT_STATUS_ERROR) {
++			    (hlcache_handle_get_content(s->data.handle) == NULL ||
++			     (content_get_status(s->data.handle) != CONTENT_STATUS_DONE &&
++			      content_get_status(s->data.handle) != CONTENT_STATUS_ERROR))) {
+ 				blocked = true;
+ 				continue;
+ 			}
+@@ -194,6 +220,24 @@
+ 		}
+ 	}
+ 
++#if defined(OSSYS_SCRIPTS)
++	if (c->scripts_events) {
++		for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {
++			if (!s->already_started && (s->held || s->ordered))
++				break;
++		}
++		if (i == c->scripts_count) {
++			dom_string *dcl = NULL;
++			c->scripts_events = false;
++			if (dom_string_create((const uint8_t *)"DOMContentLoaded", 16, &dcl) == DOM_NO_ERR) {
++				fire_generic_dom_event(dcl, (dom_node *)c->document, true, false);
++				dom_string_unref(dcl);
++			}
++			js_fire_event(c->jsthread, "load", c->document, NULL);
++		}
++	}
++#endif
++
+ 	if (have_run_something) {
+ 		return html_proceed_to_done(c);
+ 	}
+@@ -237,6 +281,7 @@
+ 	nscript->module = 0;
+ 	nscript->ordered = false;
+ 	nscript->external = false;
++	nscript->held = false;
+ 
+ 	return nscript;
+ }
+@@ -509,7 +554,7 @@
+ 	struct html_script *nscript;
+ 	bool async;
+ 	bool defer;
+-	bool ordered = false;
++	bool ordered = false, kept = false;
+ 	enum html_script_type script_type;
+ 	hlcache_handle_callback script_cb;
+ 	dom_hubbub_error ret = DOM_HUBBUB_OK;
+@@ -552,7 +597,9 @@
+ 	}
+ 
+ 	if (c->parse_completed) {
+-		/* After parse completed, all scripts are essentially async */
++		/* After parse completed, all scripts are essentially async
++		 * (OSSys: but those that were kept run in their order) */
++		kept = c->scripts_inorder && !async;
+ 		async = true;
+ 		defer = false;
+ 	}
+@@ -567,6 +614,7 @@
+ 		async = true;
+ 		defer = false;
+ 	}
++	ordered = ordered || kept;
+ #endif
+ 
+ 	if (async) {
+@@ -685,6 +733,12 @@
+ 	script_handler = select_script_handler(content_factory_type_from_mime_type(lwcmimetype));
+ 	lwc_string_unref(lwcmimetype);
+ 
++	if (c->scripts_inorder && script_handler != NULL) {
++		nscript->already_started = false;
++		nscript->held = true;
++		return DOM_HUBBUB_OK;
++	}
++
+ 	if (script_handler != NULL) {
+ 		run_classic(c, script_handler, node,
+ 			    (const uint8_t *)dom_string_data(script),
+@@ -811,6 +865,7 @@
+ 		ordered = (flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING) == 0;
+ 	} else {
+ 		type = c->parse_completed ? HTML_SCRIPT_ASYNC : HTML_SCRIPT_DEFER;
++		ordered = c->scripts_inorder;
+ 	}
+ 
+ 	nscript = html_process_new_script(c, mimetype, type, node);
+@@ -923,6 +978,24 @@
+ 		if (text != NULL)
+ 			dom_string_unref(text);
+ 	}
++	/* The scripts of a page a player is put in are kept until it has
++	 * started (html_scripts_go). */
++	if (!c->scripts_asked && !c->parse_completed) {
++		c->scripts_asked = true;
++		c->scripts_wait = ossys_native_player_page(c);
++	}
++	if (started && c->scripts_wait && c->script_depth == 0 && !c->parse_completed &&
++	    (kind == SCRIPT_KIND_OTHER || kind == SCRIPT_KIND_MODULE)) {
++		dom_node **more = realloc(c->scripts_kept, (c->scripts_kept_count + 1) * sizeof *more);
++		if (more != NULL) {
++			c->scripts_kept = more;
++			more[c->scripts_kept_count++] = dom_node_ref(node);
++			if (src != NULL)
++				dom_string_unref(src);
++			dom_string_unref(mimetype);
++			return DOM_HUBBUB_OK;
++		}
++	}
+ 	/* A classic script that blocks the parser waits for the style sheets
+ 	 * before it (link elements whose files have not come): what it reads
+ 	 * of the page's looks is theirs. The parser is paused here, and
+@@ -965,6 +1038,37 @@
+ 	return err;
+ }
+ 
++#if defined(OSSYS_SCRIPTS)
++/* exported internal interface documented in html/private.h */
++void html_scripts_go(html_content *c)
++{
++	dom_node **kept = c->scripts_kept;
++	unsigned int i, n = c->scripts_kept_count;
++	int late;
++
++	if (!c->scripts_wait)
++		return;
++	c->scripts_wait = false;
++	c->scripts_kept = NULL;
++	c->scripts_kept_count = 0;
++	c->scripts_inorder = true;
++	for (late = 0; late < 2; late++) {
++		for (i = 0; i < n; i++) {
++			bool defer = false;
++			(void)dom_element_has_attribute(kept[i], corestring_dom_defer, &defer);
++			if (defer == (late != 0))
++				html_process_script(c, kept[i]);
++		}
++	}
++	c->scripts_inorder = false;
++	c->scripts_events = true;
++	for (i = 0; i < n; i++)
++		dom_node_unref(kept[i]);
++	free(kept);
++	html_script_exec(c, false);
++}
++#endif
++
+ /* exported internal interface documented in html/html_internal.h */
+ bool html_saw_insecure_scripts(html_content *htmlc)
+ {
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -424,7 +424,7 @@
+ 	 * object, but with its target set to the Document object (and
+ 	 * the currentTarget set to the Window object)
+ 	 */
+-	if (htmlc->jsthread != NULL) {
++	if (htmlc->jsthread != NULL && !htmlc->scripts_wait && !htmlc->scripts_events) {
+ 		js_fire_event(htmlc->jsthread, "load", htmlc->document, NULL);
+ 	}
+ 
+@@ -893,6 +893,9 @@
+ 	return true;
+ }
+ 
++/* (javascript/duktape/ossys_native.h) */
++void ossys_native_player_show(struct html_content *c);
++
+ bool
+ html_begin_conversion(html_content *htmlc)
+ {
+@@ -958,6 +961,11 @@
+ 	bool first = !htmlc->conversion_begun;
+ 	htmlc->conversion_begun = true;
+ 
++	/* (OSSys) the player goes in the page before it is laid out, and its
++	 * scripts wait */
++	if (htmlc->scripts_wait && first)
++		ossys_native_player_show(htmlc);
++
+ 	/* complete script execution, including deferred scripts */
+ 	html_script_exec(htmlc, true);
+ 
+@@ -965,7 +973,7 @@
+ 	 * the Document.
+ 	 */
+ 	/* OSSys: it is fired (it was only noted here). */
+-	if (htmlc->jsthread != NULL && first) {
++	if (htmlc->jsthread != NULL && first && !htmlc->scripts_wait) {
+ 		dom_string *dcl = NULL;
+ 		if (dom_string_create((const uint8_t *)"DOMContentLoaded", 16, &dcl) == DOM_NO_ERR) {
+ 			fire_generic_dom_event(dcl, (dom_node *)htmlc->document, true, false);
+@@ -1884,6 +1892,11 @@
+ 		dom_node_unref(html->held_script);
+ 		html->held_script = NULL;
+ 	}
++	/* (and those kept for a player) */
++	while (html->scripts_kept_count > 0)
++		dom_node_unref(html->scripts_kept[--html->scripts_kept_count]);
++	free(html->scripts_kept);
++	html->scripts_kept = NULL;
+ 
+ 	/* If we're still converting a layout, cancel it */
+ 	if (html->box_conversion_context != NULL) {
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -99,6 +99,8 @@
+ 	int module;
+ 	bool ordered;
+ 	bool external;
++	/** OSSys: an inline script that waits for those before it (html_scripts_go) */
++	bool held;
+ };
+ 
+ 
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -266,6 +266,13 @@
+ 	/** OSSys: the script element a style sheet still to come holds up (the
+ 	 * parser is paused at it), and how many scripts run (nested) */
+ 	struct dom_node *held_script;
++	/** OSSys: the document's own scripts are kept until html_scripts_go: the
++	 * page is one that a player is put in, which starts first. Asked of the
++	 * page once; those kept (references); those that run in their order
++	 * have been started, and DOMContentLoaded and load are due after. */
++	bool scripts_asked, scripts_wait, scripts_inorder, scripts_events;
++	struct dom_node **scripts_kept;
++	unsigned int scripts_kept_count;
+ 	unsigned int script_depth;
+ 	bool prov_built;
+ 	bool prov_stale;
+@@ -391,6 +398,11 @@
+ void html_dom_changed(html_content *html);
+ 
+ /**
++ * OSSys: The scripts kept (scripts_wait) run, in their order, those deferred last.
++ */
++void html_scripts_go(html_content *html);
++
++/**
+  * OSSys: the DOM changed at one element: an attribute of it (evt the
+  * DOMAttrModified event), or its children or their text (evt NULL). As
+  * html_dom_changed, but where the change can be told apart from the rest of

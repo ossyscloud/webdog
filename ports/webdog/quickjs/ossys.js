@@ -128,7 +128,7 @@ function dispatch(target, e, native) {
 	const st = { stop: false, immediate: false, native: !!native };
 	const path = [];
 	/* (From a shadow tree, on through its host.) */
-	if (target !== G) { for (let n = parentOrHost(target); n; n = parentOrHost(n)) path.push(n); if (path.length && path[path.length - 1].nodeType === DOCUMENT) path.push(G); }
+	if (target !== G) { for (let n = parentOrHost(target); n; n = parentOrHost(n)) path.push(n); if ((path.length ? path[path.length - 1] : target).nodeType === DOCUMENT && (path.length || (target === document && e.type !== "load"))) path.push(G); }
 	const own = (k, v) => { try { Object.defineProperty(e, k, { value: v, configurable: true }); } catch (x) { } };
 	own("target", target);
 	own("stopPropagation", () => { st.stop = true; });
@@ -1229,7 +1229,9 @@ getter(HTMLElementP, "dataset", function () {
 
 /* style: the style attribute, as properties. */
 const styles = new WeakMap();
-const kebab = (k) => (k === "cssFloat" ? "float" : String(k).startsWith("--") ? String(k) : String(k).replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, "-$1-"));
+const kebabs = new Map();
+const kebab = (k) => { let r = kebabs.get(k); if (r === undefined) { r = kebabOf(k); if (kebabs.size < 2000) kebabs.set(k, r); } return r; };
+const kebabOf = (k) => (k === "cssFloat" ? "float" : String(k).startsWith("--") ? String(k) : String(k).replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, "-$1-"));
 /* (A custom property's name keeps its case; any other is lowered.) */
 const propName = (k) => { k = String(k).trim(); return k.startsWith("--") ? k : k.toLowerCase(); };
 function parseStyle(text) {
@@ -1242,6 +1244,8 @@ function parseStyle(text) {
 }
 function writeStyle(el, m) {
 	const text = [...m].map(([k, v]) => `${k}: ${v}`).join("; ");
+	/* (nothing changed, nothing to style again) */
+	if (text && el.getAttribute("style") === text + ";") return;
 	if (text) el.setAttribute("style", text + ";"); else el.removeAttribute("style");
 }
 /* (A property is one libcss reads, or a custom property; a value is set only if libcss reads it for the property,
@@ -1350,7 +1354,7 @@ function computedOf(el) {
 			if (k === "length") return names().length;
 			if (k === "cssText") return names().map((n) => `${n}: ${value(n)};`).join(" ");
 			if (k === "setProperty" || k === "removeProperty") return () => { throw new DOMException("the computed style cannot be changed", "NoModificationAllowedError"); };
-			if (/^\d+$/.test(k)) return names()[+k];
+			if (k >= "0" && k < ":" && /^\d+$/.test(k)) return names()[+k];
 			if (k === "cssFloat") return value("float");
 			return value(kebab(k));
 		},
@@ -1508,6 +1512,35 @@ document.addEventListener("DOMContentLoaded", () => setReady("interactive"), tru
 getter(DocumentP, "defaultView", () => G);
 getter(DocumentP, "visibilityState", () => "visible");
 getter(DocumentP, "hidden", () => false);
+/* document.all: every element, by number, id or name; and, as the standard has it, an object that is undefined to
+ * typeof and false to if, but not === undefined (libraries ask "value || value === document.all": with no
+ * document.all every undefined value they set was taken for it). */
+const allOf = new WeakMap();
+getter(DocumentP, "all", function () {
+	let a = allOf.get(this);
+	if (a) return a.all;
+	const doc = this, every = () => doc.getElementsByTagName("*");
+	const at = (k) => {
+		if (k === undefined) return null;
+		k = String(k);
+		if (/^\d+$/.test(k)) return every()[k] || null;
+		return doc.getElementById(k) || Array.prototype.find.call(every(), (e) => e.getAttribute("name") === k &&
+			/^(a|button|embed|form|frame|frameset|iframe|img|input|map|meta|object|select|textarea)$/.test(e.localName)) || null;
+	};
+	const all = N.htmldda(new Proxy(function () { }, {
+		get(t, k) {
+			if (k === "length") return every().length;
+			if (k === "item" || k === "namedItem") return at;
+			if (k === Symbol.iterator) return function* () { yield* Array.from(every()); };
+			if (k === Symbol.toStringTag) return "HTMLAllCollection";
+			return typeof k === "string" ? at(k) || undefined : undefined;
+		},
+		has(t, k) { return k === "length" || (typeof k === "string" && at(k) !== null) || Reflect.has(t, k); },
+		apply(t, self, args) { return at(args[0]); },
+	}));
+	allOf.set(this, { all });
+	return all;
+});
 getter(DocumentP, "compatMode", () => "CSS1Compat");
 getter(DocumentP, "characterSet", () => "UTF-8");
 getter(DocumentP, "charset", () => "UTF-8");
@@ -1967,12 +2000,6 @@ def(G, "PerformanceObserver", class PerformanceObserver { constructor(cb) { } ob
 def(G, "Image", function Image(w, h) { const i = document.createElement("img"); if (w !== undefined) i.setAttribute("width", w); if (h !== undefined) i.setAttribute("height", h); return i; });
 def(G, "Option", function Option(text, value, ds, s) { const o = document.createElement("option"); if (text !== undefined) o.textContent = text; if (value !== undefined) o.setAttribute("value", value); if (s) o.setAttribute("selected", ""); return o; });
 def(G, "MutationObserver", class MutationObserver { constructor(cb) { this.cb = cb; } observe() { } disconnect() { } takeRecords() { return []; } });
-def(G, "ResizeObserver", class ResizeObserver { constructor(cb) { } observe() { } unobserve() { } disconnect() { } });
-def(G, "IntersectionObserver", class IntersectionObserver {
-	constructor(cb, o) { this.cb = cb; this.root = null; this.rootMargin = "0px"; this.thresholds = [0]; }
-	observe(el) { setTimeout(() => { try { this.cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: el.getBoundingClientRect(), intersectionRect: el.getBoundingClientRect(), rootBounds: null, time: perf.now() }], this); } catch (e) { reportError(e); } }, 0); }
-	unobserve() { } disconnect() { } takeRecords() { return []; }
-});
 /* MessageChannel (React's scheduler, and others, post to themselves through one), MessagePort and
  * BroadcastChannel within the page: messages are delivered as tasks, as structured clones. (The
  * bindings' own constructors of these cannot be called.) */
@@ -2291,15 +2318,7 @@ function ceReconcile(el, connected, moved) {
 		ceCall(el, st, connected ? "connectedCallback" : "disconnectedCallback", []);
 	}
 }
-function connectedNow(n) {
-	for (;;) {
-		const p = n.parentNode;
-		if (p) { n = p; continue; }
-		const h = shadowHost.get(n);
-		if (h) { n = h; continue; }
-		return n.nodeType === DOCUMENT;
-	}
-}
+function connectedNow(n) { return N.connected(n); }
 /* (The queue: elements put in (0) and taken out (1), in order. One taken out is told so even if it
  * was put back since: a move is disconnected, then connected.) */
 let ceQueue = [], ceDepth = 0, ceTask = false;
@@ -2635,20 +2654,27 @@ Object.defineProperty(G, "sessionStorage", { get: storageFor("session"), configu
 /* ---- history ----------------------------------------------------------------- */
 
 const entries = [{ state: null, url: G.location.href }];
-let at = 0;
+let at = 0, placed = true;
+/* The window's address bar and Back and Forward follow the page's own entries (once the window shows the page). */
+const place = () => { placed = N.historyAt(at, entries.length - 1 - at); if (N.playerShow) N.playerShow(); };
+G.addEventListener("load", () => { if (!placed) place(); });
+N.historyMove = (n) => history.go(n);
 const history = {
 	get length() { return entries.length; },
 	get state() { return entries[at].state; },
 	scrollRestoration: "auto",
 	pushState(state, title, url) {
+		if (N.playerGo && url !== undefined && url !== null && N.playerGo(String(url))) return;
 		const href = url === undefined || url === null ? entries[at].url : N.setLocation(String(url));
 		entries.splice(at + 1);
 		entries.push({ state: structuredClone(state), url: href });
 		at++;
+		place();
 	},
 	replaceState(state, title, url) {
 		const href = url === undefined || url === null ? entries[at].url : N.setLocation(String(url));
 		entries[at] = { state: structuredClone(state), url: href };
+		place();
 	},
 	go(n) {
 		n = n | 0;
@@ -2659,6 +2685,7 @@ const history = {
 			const from = entries[at].url;
 			at = to;
 			N.setLocation(entries[at].url);
+			place();
 			fireOnWindow(new PopStateEvent("popstate", { state: entries[at].state }));
 			if (from.replace(/#.*/, "") === entries[at].url.replace(/#.*/, "") && from !== entries[at].url)
 				fireOnWindow(new HashChangeEvent("hashchange", { oldURL: from, newURL: entries[at].url }));
@@ -3160,6 +3187,11 @@ def(G, "Headers", Headers);
 def(G, "Response", Response);
 def(G, "Request", Request);
 function request(method, url, headers, body, done, mode) {
+	/* (The media of a page whose player is in a frame of its own is the frame's to ask for: see N.playerShow.) */
+	if (N.playerMedia && ("." + new URL(url, document.baseURI).hostname).endsWith("." + N.playerMedia)) {
+		setTimeout(() => done(0, "", null, url, "the video is played in its own frame"), 0);
+		return 0;
+	}
 	if (/^blob:/i.test(url)) {
 		/* (An object URL of this page: answered from its registry, a turn later.) */
 		const b = blobURLs.get(url);
@@ -4532,6 +4564,11 @@ if (HCP && N.canvas) {
 	}
 
 	/* Elements of other namespaces (SVG, MathML) have a style too, as the ones of HTML do. */
+	/* (An on... property with no handler is null, where the bindings say undefined.) */
+	for (const P of [HTMLElementP, Document.prototype]) for (const k of Object.getOwnPropertyNames(P)) {
+		const d = k.startsWith("on") && Object.getOwnPropertyDescriptor(P, k);
+		if (d && d.get && d.configurable) getter(P, k, function () { const h = d.get.call(this); return h === undefined ? null : h; }, d.set);
+	}
 	if (!("style" in ElementP)) { const d = Object.getOwnPropertyDescriptor(HTMLElementP, "style"); if (d) getter(ElementP, "style", d.get, d.set); }
 	/* The node interfaces a polyfill walks (nothing makes one: a document of HTML has no CDATA sections). */
 	for (const [n, base] of [["CDATASection", "Text"], ["ProcessingInstruction", "CharacterData"]]) if (!G[n]) {
@@ -5192,53 +5229,177 @@ getter(DocumentP, "fonts", function () { return this === document ? (fontSet || 
 		takeRecords() { const r = this._q.slice(); this._q.length = 0; return r; }
 	});
 
-	/* ResizeObserver: each observed element's size is reported once it is laid out (an observation is always made
-	 * first, as browsers make it), and again when the window's size changes and an element's with it. */
-	const box = (el, kind) => {
-		const cs = getComputedStyle(el), px = (k) => parseFloat(cs[k]) || 0;
-		const w = el.offsetWidth || 0, h = el.offsetHeight || 0;
-		if (kind === "border-box") return [w, h];
-		return [Math.max(0, w - px("paddingLeft") - px("paddingRight") - px("borderLeftWidth") - px("borderRightWidth")), Math.max(0, h - px("paddingTop") - px("paddingBottom") - px("borderTopWidth") - px("borderBottomWidth"))];
+	/* What observes sizes, and what is in view, looks after each layout (N.watch: soon after, all at once), when the
+	 * window's size changes and when something is scrolled. */
+	const observing = new Set();
+	const watch = (o, on) => {
+		const had = observing.size;
+		if (on) observing.add(o); else observing.delete(o);
+		if (on) N.watch(true); else if (had && !observing.size) N.watch(false);
 	};
-	const resizing = new Set();
-	G.addEventListener("resize", () => { for (const ro of resizing) ro._check(); });
+	N.observers = () => { for (const o of [...observing]) o._look(); };
+	const look = () => { if (observing.size) N.watch(true); };
+	G.addEventListener("resize", look);
+	N.scrolled = (doc, ...els) => {
+		for (const el of els) if (el && el.isConnected) el.dispatchEvent(new Event("scroll"));
+		if (doc) document.dispatchEvent(new Event("scroll", { bubbles: true }));
+		look();
+	};
+	const isElement = (el, C) => { if (!el || el.nodeType !== 1) throw new TypeError(`Failed to execute 'observe' on '${C}': parameter 1 is not of type 'Element'.`); };
+	const isCallback = (cb, C) => { if (typeof cb !== "function") throw new TypeError(`Failed to construct '${C}': parameter 1 is not of type '${C}Callback'.`); };
+	const tell = (o, entries) => { try { o._cb.call(o, entries, o); } catch (e) { reportError(e); } };
+	/* ResizeObserver: each observed element's size is reported once it is laid out (an observation is always made
+	 * first, as browsers make it), and again whenever it is another. */
 	def(G, "ResizeObserver", class ResizeObserver {
-		constructor(cb) {
-			if (typeof cb !== "function") throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'ResizeObserverCallback'.");
-			def(this, "_cb", cb); def(this, "_t", new Map()); def(this, "_due", false);
-		}
+		constructor(cb) { isCallback(cb, "ResizeObserver"); def(this, "_cb", cb); def(this, "_t", new Map()); }
 		observe(el, o) {
-			if (!el || el.nodeType !== 1) throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
-			this._t.set(el, { kind: o && o.box === "border-box" ? "border-box" : "content-box", last: null });
-			resizing.add(this);
-			this._check();
+			isElement(el, "ResizeObserver");
+			this._t.set(el, { kind: !!o && o.box === "border-box", last: null });
+			watch(this, true);
 		}
-		unobserve(el) { this._t.delete(el); if (!this._t.size) resizing.delete(this); }
-		disconnect() { this._t.clear(); resizing.delete(this); }
-		_check() {
-			if (this._due) return;
-			this._due = true;
-			requestAnimationFrame(() => {
-				this._due = false;
-				const entries = [];
-				let again = false;
-				for (const [el, t] of this._t) {
-					/* (An element put in since the last layout has no box yet: its size is reported once it has one,
-					 * or as nothing after some frames, as one without a box is.) */
-					if (el.isConnected && N.geometry(el) === null && (t.tries = (t.tries || 0) + 1) < 30) { again = true; continue; }
-					const [w, h] = box(el, t.kind);
-					if (t.last && t.last[0] === w && t.last[1] === h) continue;
-					t.last = [w, h];
-					const [cw, ch] = box(el, "content-box"), [bw, bh] = box(el, "border-box");
-					const cs = getComputedStyle(el);
-					entries.push({ target: el, contentRect: new DOMRectReadOnly(parseFloat(cs.paddingLeft) || 0, parseFloat(cs.paddingTop) || 0, cw, ch),
-						contentBoxSize: [{ inlineSize: cw, blockSize: ch }], borderBoxSize: [{ inlineSize: bw, blockSize: bh }], devicePixelContentBoxSize: [{ inlineSize: cw, blockSize: ch }] });
+		unobserve(el) { this._t.delete(el); if (!this._t.size) watch(this, false); }
+		disconnect() { this._t.clear(); watch(this, false); }
+		_look() {
+			const entries = [];
+			for (const [el, t] of this._t) {
+				/* (An element put in since the last layout has no box yet: its size is reported once it has one,
+				 * or as nothing after some looks, as one without a box is.) */
+				let v = N.sizes(el);
+				if (v === null) {
+					if (!t.last && el.isConnected && (t.tries = (t.tries || 0) + 1) < 30) { N.watch(true); continue; }
+					v = [0, 0, 0, 0, 0, 0];
 				}
-				if (again) this._check();
-				if (entries.length) try { this._cb.call(this, entries, this); } catch (e) { reportError(e); }
-			});
+				const [bw, bh, cw, ch, x, y] = v, w = t.kind ? bw : cw, h = t.kind ? bh : ch;
+				if (t.last && t.last[0] === w && t.last[1] === h) continue;
+				t.last = [w, h];
+				entries.push({ target: el, contentRect: new DOMRectReadOnly(x, y, cw, ch), contentBoxSize: [{ inlineSize: cw, blockSize: ch }],
+					borderBoxSize: [{ inlineSize: bw, blockSize: bh }], devicePixelContentBoxSize: [{ inlineSize: cw, blockSize: ch }] });
+			}
+			if (entries.length) tell(this, entries);
 		}
 	});
+
+	/* IntersectionObserver: how much of each observed element is in the root (the window, or a scrolling element with the
+	 * element in it), what other scrolling elements cut off taken away. */
+	class IntersectionObserverEntry {
+		constructor(o) { def(this, "_o", o); }
+		get time() { return this._o.time; }
+		get target() { return this._o.target; }
+		get rootBounds() { return this._o.rootBounds; }
+		get boundingClientRect() { return this._o.boundingClientRect; }
+		get intersectionRect() { return this._o.intersectionRect; }
+		get isIntersecting() { return this._o.isIntersecting; }
+		get intersectionRatio() { return this._o.intersectionRatio; }
+	}
+	def(G, "IntersectionObserverEntry", IntersectionObserverEntry);
+	const margins = (s) => {
+		const m = String(s === undefined || s === null || s === "" ? "0px" : s).trim().split(/\s+/).map((x) => {
+			const v = /^(-?\d*\.?\d+)(px|%)$/.exec(x === "0" ? "0px" : x);
+			if (!v) throw new DOMException("Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.", "SyntaxError");
+			return [+v[1], v[2]];
+		});
+		return [m[0], m[1] || m[0], m[2] || m[0], m[3] || m[1] || m[0]];
+	};
+	def(G, "IntersectionObserver", class IntersectionObserver {
+		constructor(cb, o) {
+			isCallback(cb, "IntersectionObserver");
+			o = o || {};
+			const root = o.root || null, m = margins(o.rootMargin);
+			const at = (o.threshold === undefined ? [0] : Array.isArray(o.threshold) ? o.threshold.length ? o.threshold.slice() : [0] : [o.threshold]).map(Number).sort((a, b) => a - b);
+			if (at.some((x) => !(x >= 0 && x <= 1))) throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1");
+			def(this, "_cb", cb); def(this, "_t", new Map()); def(this, "_q", []);
+			def(this, "_root", root); def(this, "_at", Object.freeze(at)); def(this, "_m", m.map((x) => x[0])); def(this, "_p", m.map((x) => x[1] === "%"));
+			def(this, "_margin", m.map((x) => x.join("")).join(" "));
+		}
+		get root() { return this._root; }
+		get rootMargin() { return this._margin; }
+		get thresholds() { return this._at; }
+		observe(el) { isElement(el, "IntersectionObserver"); if (this._t.has(el)) return; this._t.set(el, -1); watch(this, true); }
+		unobserve(el) { this._t.delete(el); if (!this._t.size) watch(this, false); }
+		disconnect() { this._t.clear(); this._q.length = 0; watch(this, false); }
+		takeRecords() { return this._q.splice(0); }
+		_look() {
+			const root = this._root && this._root.nodeType === ELEMENT ? this._root : null;
+			for (const [el, was] of this._t) {
+				const v = N.seen(el, root, this._m, this._p, was === 0);
+				if (v === false) continue;
+				const meet = v !== null && v[12] === 1, area = v ? v[2] * v[3] : 0;
+				const ratio = !meet ? 0 : area ? v[6] * v[7] / area : 1;
+				const now = meet ? this._at.filter((x) => x <= ratio).length : 0;
+				if (now === was) continue;
+				this._t.set(el, now);
+				this._q.push(new IntersectionObserverEntry({ time: performance.now(), target: el, isIntersecting: now > 0, intersectionRatio: ratio,
+					boundingClientRect: v ? new DOMRectReadOnly(v[0], v[1], v[2], v[3]) : new DOMRectReadOnly(0, 0, 0, 0),
+					intersectionRect: v ? new DOMRectReadOnly(v[4], v[5], v[6], v[7]) : new DOMRectReadOnly(0, 0, 0, 0),
+					rootBounds: v ? new DOMRectReadOnly(v[8], v[9], v[10], v[11]) : null }));
+			}
+			if (this._q.length) tell(this, this._q.splice(0));
+		}
+	});
+
+	/* A video page of a site whose own player does not play here, with the site's embedded player where the page keeps its
+	 * own (N.playerFor, desktop/embed.c, which says which pages and where): a frame over that place, of its size, moved
+	 * with it as the page is laid out, and changed as the page goes to another video. It is put in as soon as there is a
+	 * body, before the page's own scripts are done, at the place a page of its kind has. */
+	if (G.parent === G) {
+		let frame = null, src = "", places = [], under = "", line = null;
+		const put = () => {
+			if (!frame) return;
+			if (!line.isConnected) { const b = document.querySelector(under); if (b) b.insertBefore(line, b.firstChild); }
+			for (const q of places) {
+				const el = document.querySelector(q), v = el && N.sizes(el);
+				if (!v || v[0] < 100 || v[1] < 60) continue;
+				const r = el.getBoundingClientRect(), s = frame.style;
+				const at = { left: Math.round(r.left + G.scrollX), top: Math.round(r.top + G.scrollY), width: Math.round(r.width), height: Math.round(r.height) };
+				for (const k in at) if (s[k] !== at[k] + "px") s[k] = at[k] + "px";
+				return;
+			}
+		};
+		const look = { _look: put };
+		const show = () => {
+			const to = N.playerFor(G.location.href);
+			const want = Array.isArray(to) ? to : null;
+			if (!want) {
+				if (frame) { line.remove(); frame.remove(); frame = null; src = N.playerMedia = ""; watch(look, false); }
+				return;
+			}
+			if (want[0] === src) return;
+			if (!frame) {
+				if (!document.body) { setTimeout(show, 100); return; }
+				frame = document.createElement("iframe");
+				frame.setAttribute("allow", "autoplay; encrypted-media; fullscreen");
+				frame.setAttribute("allowfullscreen", "");
+				frame.setAttribute("style", "position: absolute; left: 24px; top: 80px; width: 640px; height: 360px; border: 0; z-index: 1; background: #000;");
+			}
+			if (!line) {
+				line = document.createElement("div");
+				line.setAttribute("style", "font: 12px sans-serif; padding: 6px 0; text-align: right;");
+				line.appendChild(document.createElement("a")).textContent = "Only the player (a lighter page)";
+			}
+			line.firstChild.setAttribute("href", want[2]); under = want[4];
+			src = want[0]; places = want[1].split("|"); N.playerMedia = want[3];
+			frame.setAttribute("src", src);
+			if (!frame.parentNode) {
+				frame.addEventListener("load", () => N.scriptsGo(500));
+				document.body.appendChild(frame);
+				N.scriptsGo(6000);
+			}
+			watch(look, true);
+		};
+		N.playerShow = show;
+		/* (A page that goes on by itself, by history.pushState, to an address that is shown as another page goes
+		 * there instead, leaving itself to go back to; not the address it was loaded from, which was asked for.) */
+		const shownAs = (url) => { const to = N.playerFor(url); return (Array.isArray(to) ? to[5] : to) || ""; };
+		const first = shownAs(G.location.href);
+		N.playerGo = (url) => {
+			let to;
+			try { url = new URL(url, document.baseURI); } catch (e) { return false; }
+			if (url.origin !== G.location.origin || !(to = shownAs(url.href)) || to === first) return false;
+			G.location.assign(to);
+			return true;
+		};
+		show();
+	}
 
 	/* (The end of the platform's own definitions: see def at the top.) Each interface's prototype says what it is, as in
 	 * browsers: Object.prototype.toString gives "[object Window]", "[object Navigator]". */

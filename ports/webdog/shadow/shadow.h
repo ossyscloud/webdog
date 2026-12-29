@@ -69,6 +69,8 @@ void shadow_set_adopted(dom_node *root, const char *text, size_t len);
  * that may be custom, and it has not been upgraded (marked so by ossys.js, through ossys_native.c). */
 void shadow_mark_defined(dom_node *n);
 bool shadow_is_defined(dom_node *n);
+/* A selector has asked for :defined of an element that was not: until then an element made custom is styled as it was. */
+extern bool shadow_undefined_seen;
 
 /* Whether a node is in the document (through hosts, from shadow trees). */
 bool shadow_in_document(dom_node *n);
