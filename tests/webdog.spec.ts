@@ -31,6 +31,31 @@ test("WebDog shows a local page, with what its script wrote", async ({ page, bro
   await expect(win).toHaveCount(0, { timeout: 20_000 });
 });
 
+// A page's web font is kept in a file while the page is open: in a directory of WebDog's own in /tmp/.ossys, which confined
+// programs do not have (OSSys's ADR 0178), or in /tmp if that cannot be made; the directory goes when WebDog ends.
+test("WebDog shows a page in its web font, kept out of confined programs' reach, and leaves nothing behind", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Chromium only");
+  test.setTimeout(180_000);
+  await boot(page);
+  const term = await openTerminal(page);
+  // (The page logs it when its text has the web font's widths: DejaVu Sans Mono's, twice the fallback's for this text.)
+  await sh(page, term, `cp /usr/share/fonts/dejavu/DejaVuSansMono.ttf /home/f.ttf; printf '%s\\n' '<html><head><style>@font-face { font-family: F; src: url(f.ttf) } span { display: inline-block }</style></head><body><span id=a style="font-family: F, sans-serif">iiiiiiiiiiiiiiii</span><br><span id=b style="font-family: sans-serif">iiiiiiiiiiiiiiii</span><script>setInterval(() => { const w = (i) => document.getElementById(i).getBoundingClientRect().width; if (w("a") > 1.5 * w("b") && !window.said) { window.said = 1; console.log("in the" + " web font"); } }, 200)</script></body></html>' > /home/f.html`);
+  const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-matches("WebDog")') });
+  for (const [before, where] of [["true", "/tmp/.ossys"], ["mv /tmp/.ossys /tmp/was; touch /tmp/.ossys", "/tmp"]] as const) {
+    await sh(page, term, `${before}; (WEBDOG_LOG=/tmp/font.log '/apps/Internet/!WebDog/!RunImage' -v file:///home/f.html 2>/dev/null &)`);
+    await expect(win).toBeVisible({ timeout: 60_000 });
+    await win.locator(".back").click(); // (It covers the Terminal.)
+    await term.locator(".title").click();
+    await expect.poll(() => sh(page, term, "grep -c 'in the web font' /tmp/font.log"), { timeout: 60_000 }).toMatch(/^[1-9]\n$/);
+    expect((await sh(page, term, `cmp ${where}/webdog-fonts-*/1 /home/f.ttf && ls -d /tmp/webdog-fonts-* /tmp/.ossys/webdog-fonts-* 2>/dev/null`)).trim()).toMatch(new RegExp(`^${where.replace(".", "\\.")}/webdog-fonts-\\w{6}$`));
+    await term.locator(".back").click();
+    await win.locator(".close").click();
+    await expect(win).toHaveCount(0, { timeout: 20_000 });
+    await term.locator(".title").click();
+    await expect.poll(() => sh(page, term, `ls -A ${where} | grep -c webdog-fonts`), { timeout: 20_000 }).toBe("0\n");
+  }
+});
+
 // Text copied outside OSSys (in another tab of the browser), pasted into the address bar with each key that pastes, and
 // the keys after it: Return is not taken before the text has come.
 test("WebDog's address bar takes text copied outside OSSys", async ({ page }) => {

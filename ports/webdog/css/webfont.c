@@ -28,8 +28,10 @@
  * Latin text over one unicode-range keeps for another script). Its first
  * source of a format FreeType reads is fetched through the low-level cache
  * (so a font several pages use is fetched once) and kept as a file in
- * /tmp, which the front end opens; a source that fails gives way to the
- * next. Files are kept by URL for the session (and taken away at exit).
+ * a directory of this process's own (fonts_dir), which the front end opens;
+ * a source that fails gives way to the next. Files are kept by URL while
+ * any document is open, and taken away, the directory too, when none is
+ * left or at exit.
  *
  * font-display: while a font is coming its text is laid out in the
  * fallback font and, in the block period (3 s for auto and block, 0.1 s
@@ -38,6 +40,8 @@
  * for fallback, 0.1 s for optional), in which case the fallback stays.
  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -144,11 +148,63 @@ static void changed(void)
 		generation = 1;
 }
 
+/* Where the files are, made when the first is written: under /tmp/.ossys,
+ * which programs OSSys confines do not have (its ADR 0178), or, if that cannot
+ * be, in /tmp; either way a new directory with a name nobody could guess. */
+static char dir[40];
+
+static bool fonts_dir(void)
+{
+	if (dir[0] != '\0')
+		return true;
+	mkdir("/tmp/.ossys", 0700);
+	strcpy(dir, "/tmp/.ossys/webdog-fonts-XXXXXX");
+	if (mkdtemp(dir) != NULL)
+		return true;
+	strcpy(dir, "/tmp/webdog-fonts-XXXXXX");
+	if (mkdtemp(dir) != NULL)
+		return true;
+	dir[0] = '\0';
+	return false;
+}
+
+static void dir_remove(void)
+{
+	if (dir[0] != '\0')
+		rmdir(dir);
+	dir[0] = '\0';
+}
+
+/* A new file there, its name in `path`: never one that is there already, nor
+ * through a link. (The directory is made again if it was cleared away.) */
+static FILE *font_create(char *path, size_t size)
+{
+	static unsigned int counter;
+	for (int tries = 0; tries < 2 && fonts_dir(); tries++) {
+		snprintf(path, size, "%s/%u", dir, ++counter);
+		int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW |
+				O_CLOEXEC, 0600);
+		if (fd >= 0) {
+			FILE *out = fdopen(fd, "wb");
+			if (out == NULL) {
+				close(fd);
+				unlink(path);
+			}
+			return out;
+		}
+		if (errno != ENOENT)
+			break;
+		dir[0] = '\0';
+	}
+	return NULL;
+}
+
 static void files_remove(void)
 {
 	for (struct wf_file *f = files; f != NULL; f = f->next)
 		if (f->path != NULL)
 			unlink(f->path);
+	dir_remove();
 }
 
 /* (no document is left: the files go; the low-level cache still has
@@ -169,6 +225,7 @@ static void files_free(void)
 		nsurl_unref(f->url);
 		free(f);
 	}
+	dir_remove();
 	file_count = 0;
 	file_bytes = 0;
 }
@@ -206,7 +263,6 @@ static nserror file_callback(llcache_handle *handle,
 	size_t size = 0;
 	char path[64];
 	FILE *out;
-	static unsigned int counter;
 
 	switch (event->type) {
 	case LLCACHE_EVENT_DONE:
@@ -222,10 +278,7 @@ static nserror file_callback(llcache_handle *handle,
 				memcmp(data, "ttcf", 4) == 0 ||
 				memcmp(data, "wOFF", 4) == 0 ||
 				memcmp(data, "wOF2", 4) == 0)) {
-			mkdir("/tmp/webdog-fonts", 0700);
-			snprintf(path, sizeof path, "/tmp/webdog-fonts/%d-%u",
-					(int) getpid(), ++counter);
-			out = fopen(path, "wb");
+			out = font_create(path, sizeof path);
 			if (out != NULL) {
 				bool ok = fwrite(data, 1, size, out) == size;
 				if (fclose(out) == 0 && ok) {

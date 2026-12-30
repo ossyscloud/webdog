@@ -5,7 +5,7 @@
 # takes it for NetSurf as its developers release it (or reports its faults to them); inside, it is NetSurf, and
 # NetSurf's names inside it (its sources' identifiers and files, its build options, its libraries) stay, while
 # what a user or a developer of OSSys meets is WebDog's: this recipe (components/webdog/ports/webdog), ~/.webdog (Choices,
-# Cookies), WEBDOG_LOG, WEBDOG_DOWNLOADS, WEBDOG_TITLE, /tmp/webdog-fonts. A separate program, shipped with its
+# Cookies), WEBDOG_LOG, WEBDOG_DOWNLOADS, WEBDOG_TITLE, /tmp/.ossys/webdog-fonts-*. A separate program, shipped with its
 # licence and those of the libraries in it in /usr/share/doc/webdog, with SOURCE there naming exactly what it was
 # built from (the release tarball by URL and SHA-256, and our changes, copies of which are beside it) and CHANGES
 # the files our changes touch (GPL-2.0 section 2a). Its version is webdog_version below; it is in the About page
