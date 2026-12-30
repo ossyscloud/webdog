@@ -259,7 +259,7 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   await put("/home/v.mp4", "late.mp4");
   await put("/home/a.ogg", "tone.ogg");
   await sh(page, term, `printf '%s\\n' '<html><body style="margin:0;background:#fff"><video id=v src=v.mp4 width=48 height=36></video><div id=s style="width:200px;height:40px;background:#888"></div>' '<script>var v = document.getElementById("v"), s = document.getElementById("s"); var a = new Audio("a.ogg"), early = 0; a.loop = true; v.play().then(function () { early++; }, function () { }); v.addEventListener("ended", function () { s.style.background = v.currentTime > 1.5 && !early ? "#00a000" : "#a000a0"; }); v.addEventListener("error", function () { s.style.background = "#c00000"; }); document.addEventListener("click", function () { v.play(); a.play(); }, { once: true });</script></body></html>' > /home/m.html`);
-  // (WEBDOG_MEDIA_STATS: what playing cost is said in its log, /tmp/WebDog.log. By WebDog's own decoder, whatever the browser takes.)
+  // (WEBDOG_MEDIA_STATS: what playing cost is said in its log, /tmp/.ossys/WebDog.log. By WebDog's own decoder, whatever the browser takes.)
   await sh(page, term, "OSSYS_WEBCODECS=0 WEBDOG_MEDIA_STATS=1 '/apps/Internet/!WebDog/!Run' file:///home/m.html &");
   const win = page.locator('.window[data-kind="canvas"]').filter({ has: page.locator('.title:text-is("WebDog")') });
   await expect(win).toBeVisible({ timeout: 60_000 });
@@ -306,7 +306,7 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   await expect(win).toHaveCount(0, { timeout: 20_000 });
   // (the picture, 64 by 48, was drawn in a box of 48 by 36: it was converted at that size, and the summary asked for says so)
   await term.click({ position: { x: 80, y: 80 } }); // (the keyboard, back to the Terminal)
-  expect(await sh(page, term, "grep -c 'media-stats: ended video=64x48 as=48x36 ' /tmp/WebDog.log")).toMatch(/^1\n/);
+  expect(await sh(page, term, "grep -c 'media-stats: ended video=64x48 as=48x36 ' /tmp/.ossys/WebDog.log")).toMatch(/^1\n/);
   // (A decoder too slow for the clip, WEBDOG_MEDIA_SLOW=400: each picture costs 400 ms more, so its 20 would take 8 s and
   // the last be shown nearly 6 s after its time. Pictures are left out instead: the summary counts them, and the latest
   // picture shown was far less late than that.)
@@ -316,7 +316,7 @@ test("WebDog plays a video, and an audio file whose sound reaches the sound devi
   await win.locator(".close").click();
   await expect(win).toHaveCount(0, { timeout: 20_000 });
   await term.click({ position: { x: 80, y: 80 } });
-  const slow = /dropped=(\d+) .* late=[\d.]+\/([\d.]+) .* skipped=(\d+) /.exec(await sh(page, term, "grep 'media-stats: ended' /tmp/WebDog.log | tail -1")) ?? [];
+  const slow = /dropped=(\d+) .* late=[\d.]+\/([\d.]+) .* skipped=(\d+) /.exec(await sh(page, term, "grep 'media-stats: ended' /tmp/.ossys/WebDog.log | tail -1")) ?? [];
   expect([Number(slow[1]) + Number(slow[3]) > 0, Number(slow[2]) < 4000], slow[0]).toEqual([true, true]);
 });
 
@@ -389,7 +389,7 @@ v.play();
   await win.locator(".close").click();
   await expect(win).toHaveCount(0, { timeout: 20_000 });
   await term.click({ position: { x: 80, y: 80 } });
-  const shown = /media-stats: ended video=64x48 .* shown=(\d+) .* browser=(\d+)/.exec(await sh(page, term, "grep 'media-stats: ended' /tmp/WebDog.log | tail -1")) ?? [];
+  const shown = /media-stats: ended video=64x48 .* shown=(\d+) .* browser=(\d+)/.exec(await sh(page, term, "grep 'media-stats: ended' /tmp/.ossys/WebDog.log | tail -1")) ?? [];
   expect(Number(shown[1]), shown[0]).toBeGreaterThan(20);
   if (browsers) expect(Number(shown[2]), shown[0]).toBeGreaterThan(20);
   else expect(Number(shown[2]), shown[0]).toBe(0);
@@ -433,7 +433,7 @@ else { var ms = new MediaSource(); ms.addEventListener("sourceopen", function ()
     await win.locator(".close").click();
     await expect(win).toHaveCount(0, { timeout: 20_000 });
     await term.click({ position: { x: 80, y: 80 } });
-    const said = await sh(page, term, "grep 'media-stats: ' /tmp/WebDog.log | tail -1"), [, browsers, copied] = /browser=(\d+) copied=(\d+)/.exec(said) ?? [];
+    const said = await sh(page, term, "grep 'media-stats: ' /tmp/.ossys/WebDog.log | tail -1"), [, browsers, copied] = /browser=(\d+) copied=(\d+)/.exec(said) ?? [];
     expect(Number(copied), said).toBeGreaterThan(2);
     expect(Number(browsers) - Number(copied), said).toBeGreaterThanOrEqual(21);
   }
