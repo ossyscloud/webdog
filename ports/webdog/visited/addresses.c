@@ -49,6 +49,7 @@
 #include "framebuffer/framebuffer.h"
 #include "framebuffer/image_data.h"
 #include "framebuffer/fbtk/widget.h"
+#include "netsurf/cookie_db.h"
 #include "framebuffer/visited.h"
 #include "framebuffer/addresses.h"
 
@@ -57,7 +58,7 @@
 struct row {
 	char *url;		/**< where it leads, or NULL for an entry of the menu */
 	char *text, *title;
-	enum act { NOTHING, ASK_CLEAR, CLEAR, KEEP, ASK_KEEP_NONE, KEEP_NONE } act; /**< the menu's */
+	enum act { NOTHING, ASK_CLEAR, CLEAR, KEEP, ASK_KEEP_NONE, KEEP_NONE, ASK_COOKIES, COOKIES } act; /**< the menu's */
 };
 
 struct addresses {
@@ -241,6 +242,7 @@ static void show_menu(struct addresses *a)
 	else
 		entry(a, !kept ? KEEP : visited_count() > 0 ? ASK_KEEP_NONE : KEEP_NONE,
 			kept ? "\xe2\x9c\x93 Keep the addresses visited" : "Keep the addresses visited");
+	entry(a, ASK_COOKIES, "Clear cookies...");
 	show(a);
 }
 
@@ -287,6 +289,15 @@ static void choose(struct addresses *a, int row)
 		break;
 	case KEEP_NONE:
 		visited_keep(false);
+		break;
+	case ASK_COOKIES:
+		begin_menu(a);
+		entry(a, COOKIES, "Delete all cookies: sites will no longer know you, and you will be signed out");
+		entry(a, NOTHING, "Cancel");
+		show(a);
+		break;
+	case COOKIES:
+		urldb_clear_cookies();
 		break;
 	}
 }

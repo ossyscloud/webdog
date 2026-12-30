@@ -57,8 +57,8 @@ test("WebDog's address bar takes text copied outside OSSys", async ({ page }) =>
 
 // The addresses visited: a page shown is kept in ~/.webdog (for the user alone to read) and found again by its title in
 // the next WebDog; a file that is not there is not kept; Shift-Delete takes one out; and "Clear history..." in the bar's menu, all.
-test("WebDog keeps the addresses visited, completes from them, and deletes them when asked", async ({ page }) => {
-  test.setTimeout(180_000);
+test("WebDog keeps the addresses visited and sites' cookies, completes from the addresses, and deletes either when asked", async ({ page }) => {
+  test.setTimeout(300_000);
   await boot(page);
   const term = await openTerminal(page);
   await sh(page, term, `echo '<title>Of otters</title>a' > /home/alpha.html; echo '<title>Of beavers</title>b' > /home/beta.html`);
@@ -104,6 +104,65 @@ test("WebDog keeps the addresses visited, completes from them, and deletes them 
   await page.keyboard.press("Enter");
   await close();
   expect(await kept()).toBe("WebDog addresses 1\n");
+
+  // Cookies, of a site served inside OSSys: /s-a/d-b sets a and deletes b, and every page sets one for the session.
+  const server = [
+    "import http.server, re",
+    "class H(http.server.BaseHTTPRequestHandler):",
+    "    def do_GET(self):",
+    "        if \"favicon\" in self.path: return self.send_error(404)",
+    "        open(\"/tmp/asked\", \"a\").write(\"%s %s\\n\" % (self.path, self.headers.get(\"Cookie\", \"none\")))",
+    "        self.send_response(200)",
+    "        for how, name in re.findall(\"([sd])-([a-z]+)\", self.path): self.send_header(\"Set-Cookie\", name + (\"=1; Path=/; Max-Age=86400\" if how == \"s\" else \"=1; Path=/; Max-Age=0\"))",
+    "        self.send_header(\"Set-Cookie\", \"visit=1; Path=/\")",
+    "        self.send_header(\"Content-Type\", \"text/html\")",
+    "        self.end_headers()",
+    "        self.wfile.write(b\"<p>page\")",
+    "http.server.HTTPServer((\"127.0.0.1\", 8123), H).serve_forever()",
+  ].join("\n");
+  await sh(page, term, `echo ${Buffer.from(server).toString("base64")} | base64 -d > /tmp/site.py; (python3 /tmp/site.py 2>/dev/null &) ; sleep 2`);
+  const site = "http://127.0.0.1:8123";
+  const cookies = () => sh(page, term, "grep '^[0-9]' ~/.webdog/Cookies | cut -f 11,12 | tr '\\t' '=' | sort");
+  const both = async (one: string, other: string) => {
+    await sh(page, term, `for p in ${one} ${other}; do (WEBDOG_LOG=/tmp/both.log '/apps/Internet/!WebDog/!RunImage' ${site}/$p 2>/dev/null &); done`);
+    await expect(win).toHaveCount(2, { timeout: 60_000 });
+    await page.waitForTimeout(3000);
+  };
+  // (The one in front, which may cover the other's title.)
+  const front = page.locator('.window.focused[data-kind="canvas"]');
+  const closeFront = async (left: number) => {
+    await front.locator(".close").click();
+    await expect(win).toHaveCount(left, { timeout: 20_000 });
+    if (left > 0) await win.locator(".title").click();
+    else await term.locator(".title").click();
+  };
+  await start(`${site}/s-old/s-gone`);
+  await close();
+  expect(await cookies(), "none of the session's").toBe("gone=1\nold=1\n");
+  // Two at once: what each set is kept, and what one was told to delete is not brought back by the other.
+  await both("s-one/d-gone", "s-two");
+  await closeFront(1);
+  await closeFront(0);
+  expect(await cookies()).toBe("gone=-\nold=1\none=1\ntwo=1\n");
+  // Cleared in one: the other sends none from then on, and writes none back.
+  await both("s-three", "s-four");
+  await front.locator("canvas").click({ position: { x: 500, y: 13 }, button: "right" });
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowDown", "Enter"]) await page.keyboard.press(key);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(1500);
+  await closeFront(1);
+  // (A colon with its Shift, as a real keyboard has it.)
+  for (const [n, part] of `${site}/after`.split(":").entries()) {
+    if (n === 0) await type(part);
+    else { await page.keyboard.press("Shift+Semicolon"); await page.keyboard.type(part); }
+  }
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(2000);
+  await closeFront(0);
+  expect(await sh(page, term, "grep -c 'old=1' /tmp/asked; grep after /tmp/asked")).toBe("4\n/after none\n");
+  expect(await cookies()).toBe("");
 });
 
 // A YouTube video's address, in each of its forms, opens the site's own watch page (which the player is put in once it has

@@ -84,6 +84,14 @@ int visited_match(const char *typed, const struct visited **out, int most, const
 /** Writes what has not been written yet. */
 void visited_write(void);
 
+/**
+ * The lock WebDogs take turns by to write what they share in ~/.webdog, the cookies too: on a file of its own, as the
+ * others are replaced. Closed, it is let go.
+ *
+ * \return the open file, or -1 if it cannot be had
+ */
+int visited_lock(void);
+
 /** Makes ~/.webdog, if it is not there. */
 void visited_make_home(void);
 

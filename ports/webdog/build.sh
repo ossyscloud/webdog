@@ -201,7 +201,8 @@
 # visited (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzvisited.patch, with visited/visited.c and addresses.c and their headers
 # copied into frontends/framebuffer/): kept in ~/.webdog/Addresses, found again as an address is typed; the cookies are
 # now kept too (their path's ~ was never made into the home directory). A column of a flex
-# container in another is laid out once a level and not twice (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcolumns.patch). The pointer and handlers
+# container in another is laid out once a level and not twice (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcolumns.patch). Cookies can be cleared, and
+# WebDogs that run at once keep each other's (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcookies.patch). The pointer and handlers
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpointer.patch, with input/webinput.c and ossys.js): an on...
 # handler, an attribute's or a property's, hears the whole event as a listener does; a drag's moves reach scripts
 # while NetSurf moves the page with the pointer, and a press a script prevented begins no drag of NetSurf's; a

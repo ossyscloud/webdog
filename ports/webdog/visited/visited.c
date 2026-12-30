@@ -317,8 +317,8 @@ static bool write_file(const struct list *l)
 	return false;
 }
 
-/** The lock two WebDogs take turns by, on a file of its own as the other is replaced; -1 if it cannot be had. */
-static int take_lock(void)
+/* exported, documented in visited.h */
+int visited_lock(void)
 {
 	char path[1024];
 	int fd, i;
@@ -371,7 +371,7 @@ void visited_write(void)
 		any = mine.of[i].fresh > 0 || mine.of[i].retitled;
 	if (!any)
 		return;
-	lock = take_lock();
+	lock = visited_lock();
 	if (lock < 0) {
 		NSLOG(netsurf, INFO, "the addresses visited are not written: no lock");
 		changed();

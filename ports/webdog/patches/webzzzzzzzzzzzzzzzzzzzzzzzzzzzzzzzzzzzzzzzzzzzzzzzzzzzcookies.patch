@@ -1,0 +1,307 @@
+--- a/content/urldb.c
++++ b/content/urldb.c
+@@ -94,6 +94,8 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <limits.h>
++#include <sys/stat.h>
+ #include <strings.h>
+ #include <time.h>
+ #ifdef WITH_NSPSL
+@@ -116,6 +118,7 @@
+ 
+ #include "content/content.h"
+ #include "content/urldb.h"
++#include "framebuffer/visited.h" /* (OSSys) the lock */
+ 
+ #ifdef WITH_AMISSL
+ /* AmiSSL needs everything to be using bsdsocket directly to avoid conflicts */
+@@ -148,6 +151,12 @@
+ 	bool no_destroy;	/**< Never destroy this cookie,
+ 				 * unless it's expired */
+ 
++	/* (OSSys) */
++	time_t set;		/**< When a site last set it */
++	bool ours;		/**< Set since the file was read, or deleted
++				 * (then it has expired, and stays in the list
++				 * for the file to be told) */
++	bool seen;		/**< In the file, as read before writing */
+ };
+ 
+ 
+@@ -301,6 +310,19 @@
+ /** loaded cookie file version */
+ static int loaded_cookie_file_version;
+ 
++/* (OSSys) Several programs may run with one file. Each writes it at its end:
++ * under a lock, the file read again, and what this one's sites have set or
++ * deleted since put on it. A file beside it, <file>.cleared, is a byte longer
++ * each time the user deletes them all. */
++/** The file of cookies that was loaded. */
++static char *cookie_file_name;
++/** The length of the .cleared file when last looked at. */
++static off_t cookies_cleared;
++/** The file is being read again, to be written. */
++static bool cookies_merging;
++/** How long the file says of a cookie that it was deleted, in seconds. */
++#define COOKIE_DELETED_KEPT (30 * 86400)
++
+ /** Minimum URL database file version */
+ #define MIN_URL_FILE_VERSION 106
+ /** Current URL database file version */
+@@ -2319,8 +2341,14 @@
+ 			break;
+ 	}
+ 
++	/* (OSSys: the file's is older than what a site did here) */
++	if (d && cookies_merging && d->ours && d->set >= c->set) {
++		urldb_free_cookie(c);
++		return true;
++	}
++
+ 	if (d) {
+-		if (c->expires != -1 && c->expires < now) {
++		if (c->expires != -1 && c->expires < now && !c->ours) {
+ 			/* remove cookie */
+ 			if (d->next)
+ 				d->next->prev = d->prev;
+@@ -2634,10 +2662,20 @@
+ 			struct cookie_internal_data *c;
+ 
+ 			for (c = p->cookies; c != NULL; c = c->next) {
+-				if (c->expires == -1 || c->expires < now) {
++				/* (OSSys: deleted, not run out) */
++				bool deleted = c->expires != -1 &&
++						c->expires < now &&
++						c->expires <= c->set &&
++						now - c->set < COOKIE_DELETED_KEPT;
++
++				if (c->expires == -1 ||
++				    (c->expires < now && !deleted)) {
+ 					/* Skip expired & session cookies */
+ 					continue;
+ 				}
++				/* (OSSys: nor one gone from the file since) */
++				if (!c->ours && !c->seen)
++					continue;
+ 
+ 				fprintf(fp,
+ 					"%d\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t"
+@@ -2646,8 +2684,10 @@
+ 					c->domain_from_set, c->path,
+ 					c->path_from_set, c->secure,
+ 					c->http_only,
+-					(int)c->expires, (int)c->last_used,
+-					c->no_destroy, c->name, c->value,
++					c->expires > INT_MAX ? INT_MAX : (int)c->expires,
++					(int)c->set,
++					c->no_destroy, c->name,
++					deleted ? "-" : c->value,
+ 					c->value_was_quoted,
+ 					p->scheme ? lwc_string_data(p->scheme) :
+ 					"unused",
+@@ -3737,6 +3777,78 @@
+ }
+ 
+ 
++/** (OSSys) The next path of a host's tree, or NULL after the last. */
++static struct path_data *next_path(struct path_data *p, struct path_data *top)
++{
++	if (p->children != NULL)
++		return p->children;
++	while (p != top) {
++		if (p->next != NULL)
++			return p->next;
++		p = p->parent;
++	}
++	return NULL;
++}
++
++/** (OSSys) Lets every cookie go. */
++static void cookies_drop(struct host_part *h)
++{
++	struct path_data *p;
++
++	for (p = &h->paths; p != NULL; p = next_path(p, &h->paths)) {
++		while (p->cookies != NULL) {
++			struct cookie_internal_data *c = p->cookies;
++
++			p->cookies = c->next;
++			cookie_manager_remove((struct cookie_data *)c);
++			urldb_free_cookie(c);
++		}
++		p->cookies_end = NULL;
++	}
++	for (h = h->children; h != NULL; h = h->next)
++		cookies_drop(h);
++}
++
++/** (OSSys) None is known to be in the file. */
++static void cookies_unseen(struct host_part *h)
++{
++	struct cookie_internal_data *c;
++	struct path_data *p;
++
++	for (p = &h->paths; p != NULL; p = next_path(p, &h->paths))
++		for (c = p->cookies; c != NULL; c = c->next)
++			c->seen = false;
++	for (h = h->children; h != NULL; h = h->next)
++		cookies_unseen(h);
++}
++
++static off_t cookies_cleared_length(void)
++{
++	char path[1024];
++	struct stat st;
++
++	snprintf(path, sizeof path, "%s.cleared", cookie_file_name);
++	return stat(path, &st) == 0 ? st.st_size : 0;
++}
++
++/** (OSSys) Lets every cookie go if another program was told to delete them:
++ * looked for once a second at most, unless now. */
++static void cookies_look(bool now)
++{
++	static time_t looked;
++	time_t t = time(NULL);
++	off_t length;
++
++	if (cookie_file_name == NULL || (!now && t == looked))
++		return;
++	looked = t;
++	length = cookies_cleared_length();
++	if (length > cookies_cleared)
++		cookies_drop(&db_root);
++	cookies_cleared = length;
++}
++
++
+ /* exported interface documented in content/urldb.h */
+ bool urldb_set_cookie(const char *header, nsurl *url, nsurl *referer)
+ {
+@@ -3747,6 +3859,8 @@
+ 
+ 	assert(url && header);
+ 
++	cookies_look(false);
++
+ 	/* Get defragmented URL, as 'urlt' */
+ 	if (nsurl_defragment(url, &urlt) != NSERROR_OK)
+ 		return NULL;
+@@ -3979,6 +4093,8 @@
+ 		}
+ 
+ 		/* Now insert into database */
++		c->set = time(NULL);
++		c->ours = true;
+ 		if (!urldb_insert_cookie(c, scheme, urlt))
+ 			goto error;
+ 	} while (cur < end);
+@@ -4020,6 +4136,8 @@
+ 
+ 	assert(url != NULL);
+ 
++	cookies_look(false);
++
+ 	/* The URL must exist in the db in order to find relevant cookies, since
+ 	 * we search up the tree from the URL node, and cookies from further
+ 	 * up also apply. */
+@@ -4292,6 +4410,11 @@
+ 
+ 	assert(filename);
+ 
++	if (cookie_file_name == NULL) {
++		cookie_file_name = strdup(filename);
++		cookies_cleared = cookies_cleared_length();
++	}
++
+ 	fp = fopen(filename, "r");
+ 	if (!fp)
+ 		return;
+@@ -4402,6 +4525,9 @@
+ 		c->path = strdup(path);
+ 		c->expires = expires;
+ 		c->last_used = last_used;
++		c->set = last_used < time(NULL) ? last_used : time(NULL);
++		c->ours = false;
++		c->seen = true;
+ 		c->secure = secure;
+ 		c->http_only = http_only;
+ 		c->version = version;
+@@ -4466,6 +4592,20 @@
+ 
+ 	if (fresh == NULL)
+ 		return;
++
++	/* (what is in the file now, but for what is newer here) */
++	int lock = visited_lock();
++	if (lock < 0) {
++		NSLOG(netsurf, INFO, "the cookies are not written: no lock");
++		free(fresh);
++		return;
++	}
++	cookies_look(true);
++	cookies_unseen(&db_root);
++	cookies_merging = true;
++	urldb_load_cookies(filename);
++	cookies_merging = false;
++
+ 	sprintf(fresh, "%s.%ld", filename, (long)getpid());
+ 	unlink(fresh);
+ 	fd = open(fresh, O_WRONLY | O_CREAT | O_EXCL, 0600);
+@@ -4476,6 +4616,7 @@
+ 			unlink(fresh);
+ 		}
+ 		free(fresh);
++		close(lock);
+ 		return;
+ 	}
+ 
+@@ -4499,6 +4640,31 @@
+ 	if (fclose(fp) != 0 || !good || rename(fresh, filename) != 0)
+ 		unlink(fresh);
+ 	free(fresh);
++	close(lock);
++}
++
++
++/* exported interface documented in netsurf/cookie_db.h */
++void urldb_clear_cookies(void)
++{
++	char path[1024];
++	int lock, fd;
++
++	cookies_drop(&db_root);
++	if (cookie_file_name == NULL)
++		return;
++	lock = visited_lock();	/* (without it, all the same) */
++	snprintf(path, sizeof path, "%s.cleared", cookie_file_name);
++	fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
++	if (fd >= 0) {
++		if (write(fd, "\n", 1) != 1)
++			NSLOG(netsurf, INFO, "%s is not written", path);
++		close(fd);
++	}
++	cookies_cleared = cookies_cleared_length();
++	unlink(cookie_file_name);
++	if (lock >= 0)
++		close(lock);
+ }
+ 
+ 
+--- a/include/netsurf/cookie_db.h
++++ b/include/netsurf/cookie_db.h
+@@ -93,6 +93,12 @@
+  */
+ void urldb_save_cookies(const char *filename);
+ 
++/**
++ * (OSSys) Delete every cookie, from the file that was loaded too; any other
++ * program running with that file lets its own go before it next uses one.
++ */
++void urldb_clear_cookies(void);
++
+ 
+ 
+ #endif
