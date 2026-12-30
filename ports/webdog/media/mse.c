@@ -2136,8 +2136,10 @@ static AVCodecContext *mse_swap(struct dec *d, bool video, const struct mcfg *c)
 		ossys_vdec_lavc_close(&d->vx);
 	avcodec_free_context(cc);
 	*cc = mse_codec(d, c, video);
-	if (video && *cc != NULL)
+	if (video && *cc != NULL) {
+		d->colours_asked = false;
 		d->vx = ossys_vdec_lavc_open(*cc);
+	}
 	if (*cc == NULL) {
 		if (video)
 			d->vs = -1;

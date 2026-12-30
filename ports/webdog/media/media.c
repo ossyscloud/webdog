@@ -59,7 +59,7 @@
 #include <libavutil/imgutils.h>
 #include "vdec_lavc.h"	/* (the base's toolchains/ports/common: the browser's own decoder, where asked for) */
 #include <libswresample/swresample.h>
-#include <libswscale/swscale.h>
+#include "picture.h"
 
 #include <plutovg.h>
 #include <dom/dom.h>
@@ -214,11 +214,8 @@ struct dec {
 	 * browser will decode the stream; vc then stands by, and takes over if that one fails (vdec_lavc.c) */
 	OssysVdec *vx;
 	int vs, as;
-	struct SwsContext *sws;
-	uint8_t *pick;		/* a picture's planes sampled at the size drawn (put_picture), pick_w by pick_h */
-	int *pick_x;
-	int pick_w, pick_h;
-	int sws_w, sws_h, sws_fmt, sws_dw, sws_dh;
+	struct picture picture;	/* (what put_picture keeps: picture.h) */
+	bool colours_asked;	/* the stream's own colours have been looked for (stream_colours) */
 	struct SwrContext *swr;
 	int rate, ch, bps;	/* the sound written: rate, channels, bytes a second */
 	int dsp;
@@ -883,35 +880,13 @@ static int free_slot(struct dec *d)
 	return f;
 }
 
-/* A plane of a picture at another size: each pixel the one of the source that its middle falls in, as the painter
- * samples a picture it scales (so the picture drawn is as it was when the painter scaled it). xs: room for dw
- * numbers. */
-static void pick_plane(uint8_t *dst, int dw, int dh, const uint8_t *src, int stride, int sw, int sh, int *xs)
-{
-	int x, y;
-	for (x = 0; x < dw; x++)
-		xs[x] = (int) (((int64_t) (2 * x + 1) * sw) / (2 * dw));
-	for (y = 0; y < dh; y++) {
-		const uint8_t *row = src + (size_t) (((int64_t) (2 * y + 1) * sh) / (2 * dh)) * stride;
-		for (x = 0; x < dw; x++)
-			dst[x] = row[xs[x]];
-		dst += dw;
-	}
-}
-
 /* A picture decoded: into a free slot, as the painter's pixels, at the size it is drawn at (its own until the box
  * has been drawn once, and for a picture that is not 4:2:0 of 8 bits; never more than MEDIA_MAX_W by MEDIA_MAX_H:
  * the painter scales what is left). */
 static void put_picture(struct dec *d, AVFrame *f, double pts)
 {
 	int i = free_slot(d), dw = f->width, dh = f->height, bw, bh;
-	/* (the usual kind of picture, which pick_planes can make smaller or larger) */
-	bool planar = f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P;
 	struct slot *s;
-	uint8_t *dst[4];
-	const uint8_t *src[4] = { f->data[0], f->data[1], f->data[2], f->data[3] };
-	int stride[4], sstride[4] = { f->linesize[0], f->linesize[1], f->linesize[2], f->linesize[3] };
-	int sw = f->width, sh = f->height;
 	double t0;
 	if (i < 0 || f->width <= 0 || f->height <= 0)
 		return;
@@ -922,7 +897,7 @@ static void put_picture(struct dec *d, AVFrame *f, double pts)
 	bw = d->box_w;
 	bh = d->box_h;
 	pthread_mutex_unlock(&d->lock);
-	if (bw > 0 && bh > 0 && planar) {
+	if (bw > 0 && bh > 0 && picture_scales(f->format)) {
 		dw = bw;
 		dh = bh;
 	}
@@ -946,44 +921,8 @@ static void put_picture(struct dec *d, AVFrame *f, double pts)
 			return;
 	}
 	t0 = STAT_T0();
-	if (planar && (dw != sw || dh != sh)) {
-		/* To another size: its planes are sampled at that size first, so that the conversion, the costly part,
-		 * is of no more pixels than are drawn. */
-		int cw = (dw + 1) / 2, ch = (dh + 1) / 2;
-		if (d->pick == NULL || d->pick_w != dw || d->pick_h != dh) {
-			free(d->pick);
-			free(d->pick_x);
-			d->pick = malloc((size_t) dw * dh + 2 * (size_t) cw * ch);
-			d->pick_x = malloc(sizeof *d->pick_x * (size_t) dw);
-			d->pick_w = dw;
-			d->pick_h = dh;
-			if (d->pick == NULL || d->pick_x == NULL) {
-				free(d->pick);
-				free(d->pick_x);
-				d->pick = NULL;
-				d->pick_x = NULL;
-				return;
-			}
-		}
-		pick_plane(d->pick, dw, dh, src[0], sstride[0], sw, sh, d->pick_x);
-		pick_plane(d->pick + (size_t) dw * dh, cw, ch, src[1], sstride[1], (sw + 1) / 2, (sh + 1) / 2, d->pick_x);
-		pick_plane(d->pick + (size_t) dw * dh + (size_t) cw * ch, cw, ch, src[2], sstride[2], (sw + 1) / 2, (sh + 1) / 2,
-				d->pick_x);
-		src[0] = d->pick;
-		src[1] = d->pick + (size_t) dw * dh;
-		src[2] = src[1] + (size_t) cw * ch;
-		sstride[0] = dw;
-		sstride[1] = sstride[2] = cw;
-		sw = dw;
-		sh = dh;
-	}
-	d->sws = sws_getCachedContext(d->sws, sw, sh, f->format,
-			dw, dh, AV_PIX_FMT_BGRA, SWS_BILINEAR, NULL, NULL, NULL);
-	if (d->sws == NULL)
+	if (!picture_convert(&d->picture, f, s->buf, dw, dh))
 		return;
-	dst[0] = s->buf; dst[1] = dst[2] = dst[3] = NULL;
-	stride[0] = dw * 4; stride[1] = stride[2] = stride[3] = 0;
-	sws_scale(d->sws, src, sstride, 0, sh, dst, stride);
 	pthread_mutex_lock(&d->lock);
 	if (stats_every > 0) {
 		stage_add(&d->st_convert, (now() - t0) * 1e3);
@@ -1076,6 +1015,40 @@ static bool keep_up(struct dec *d, AVPacket *p)
 	return d->skip < SKIP_NONKEY || (p->flags & AV_PKT_FLAG_KEY);
 }
 
+/* The matrix and range a stream says, for pictures of the browser's decoder: it names colours for every picture, guessed
+ * where the stream names none, so they are taken from the stream (vdec_lavc.c). A file's are known by now (libavformat
+ * has looked), but a MediaSource's H.264 or VP9 says them only in its pictures: the first key picture is decoded here once,
+ * by a decoder of its own, to ask. */
+static void stream_colours(struct dec *d, AVCodecContext *cc, const AVPacket *p)
+{
+	AVCodecParameters *par;
+	AVCodecContext *c;
+	AVFrame *f;
+	if (d->colours_asked || !(p->flags & AV_PKT_FLAG_KEY))
+		return;
+	d->colours_asked = true;
+	if (cc->colorspace != AVCOL_SPC_UNSPECIFIED)
+		return;
+	par = avcodec_parameters_alloc();
+	c = avcodec_alloc_context3(cc->codec);
+	f = av_frame_alloc();
+	if (par != NULL && c != NULL && f != NULL && avcodec_parameters_from_context(par, cc) >= 0 &&
+			avcodec_parameters_to_context(c, par) >= 0) {
+		c->thread_count = 1;
+		c->skip_loop_filter = AVDISCARD_ALL;
+		c->skip_idct = AVDISCARD_ALL;
+		if (avcodec_open2(c, cc->codec, NULL) >= 0 && avcodec_send_packet(c, p) >= 0 &&
+				avcodec_send_packet(c, NULL) >= 0 && avcodec_receive_frame(c, f) >= 0) {
+			cc->colorspace = f->colorspace;
+			if (cc->color_range == AVCOL_RANGE_UNSPECIFIED)
+				cc->color_range = f->color_range;
+		}
+	}
+	av_frame_free(&f);
+	avcodec_free_context(&c);
+	avcodec_parameters_free(&par);
+}
+
 /* One step of a decoder: a frame out, else a packet in. True if a frame came. */
 static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *sent_null, bool *done)
 {
@@ -1113,6 +1086,7 @@ static bool decode_one(struct dec *d, AVCodecContext *cc, struct pktq *q, bool *
 					double at = ts_of(d, d->vs, p->pts);
 					double dur = p->duration > 0 ? ts_of(d, d->vs, p->duration) : d->v_frame;
 					ossys_vdec_lavc_passing(vx, at + dur <= d->skip_until);
+					stream_colours(d, cc, p);
 					ossys_vdec_lavc_send(vx, cc, p);
 				} else {
 					avcodec_send_packet(cc, p);
@@ -1536,9 +1510,7 @@ static void dec_destroy(struct dec *d)
 		av_freep(&d->avio->buffer);
 		avio_context_free(&d->avio);
 	}
-	sws_freeContext(d->sws);
-	free(d->pick);
-	free(d->pick_x);
+	picture_free(&d->picture);
 	swr_free(&d->swr);
 	av_frame_free(&d->frame);
 	av_packet_free(&d->pkt);

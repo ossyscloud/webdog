@@ -262,7 +262,7 @@ OSSYS_PORT_THREADS=1 "$(port openssl)/build.sh"
 "$(port curl)/build.sh" # (for its CA bundle in the image)
 "$(port icu)/build.sh"
 
-webdog_version=1.0.1
+webdog_version=1.0.2
 # WEBDOG_TREE=<name>: everything this recipe unpacks, builds and stages goes to directories of that name
 # (.cache/ports/netsurf-src-<name>, webdog-build-<name>, and webdog-tree-<name> in place of out), always built
 # anew and never taken for the real one: for work in progress, several at once. The program is then
@@ -934,7 +934,7 @@ EOT
   echo "ossys/ossys_native.c and .h, ossys/ossys_scripts.h, ossys/worker.c and ossys/worker.js, ossys/blobs.c and ossys/binary.js (content/handlers/javascript/duktape/),"
   echo "ossys/shadow.c and .h, ossys/gradient.c and .h, ossys/transform.c and .h, ossys/webfont.c and .h,"
   echo "ossys/layout_grid.c and .h, ossys/anim.c and .h, ossys/webinput.c and .h, ossys/restyle.c and .h, ossys/img_choose.c and .h"
-  echo "and ossys/media.c and .h (the video and audio elements, over FFmpeg's libraries) with ossys/mse.c (Media Source Extensions)"
+  echo "and ossys/media.c and .h with ossys/picture.h (the video and audio elements, over FFmpeg's libraries) with ossys/mse.c (Media Source Extensions)"
   echo "and ossys/vdec_lavc.c and .h (OSSys's own, BSD-3-Clause: the browser's video decoder in place of libavcodec's, where asked for)"
   echo "(content/handlers/html/); ossys/embed.c and .h (player pages; desktop/); ossys/visited.c and .h, addresses.c and .h (the addresses visited; frontends/framebuffer/); ossys/wd_text.h and wd_line.h (frontends/framebuffer/, and wd_line.h"
   echo "content/handlers/html/); ossys/wd_text.c (text, compiled and linked in); ossys/intl.c,"
