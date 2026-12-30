@@ -434,6 +434,8 @@ const handler = (req: import("node:http").IncomingMessage, res: import("node:htt
     });
     return;
   }
+  // (press.html's frame: who the request says frames it, told to the page)
+  if (url.pathname === "/framed") { res.writeHead(200, { "content-type": "text/html" }); res.end(`<script>parent.postMessage(${JSON.stringify(`framed ${req.headers.referer ?? "-"}`)}, "*")</script>`); return; }
   if (url.pathname === "/echo") {
     const parts: Buffer[] = [];
     req.on("data", (d: Buffer) => parts.push(d));
@@ -578,7 +580,7 @@ const timing: Record<string, number> = {};
 const only = opt("--pages")?.split(",");
 // (state.html: what stateInput saw of its inline SVG, hovered and after)
 let stateSvg = { hovered: -1, before: -1, left: -1, leftHovered: -1 };
-for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["conns.html", []], ["early.html", []], ["input.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["forms.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []], ["media.html", []], ["ahead.html", []], ["mse.html", []], ["msequota.html", []] /* (media) */, ["composite.html", []] /* (composite) */, ["gaps15.html", []], ["watching.html", []], ["parts.html", []], ["subgrid.html", []]] as const) {
+for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html", []], ["timers.html", []], ["net.html", []], ["storage.html", ["storage2.html"]], ["layout.html", []], ["frames.html", ["frame.html"]], ["frameset.html", ["fsframe.html"]], ["modules.html", ["moda.js", "modplain.js", "modasync.js"]], ["scripts.html", ["scrcurrent.js", "scrmade.js"]], ["geometry.html", []], ["elements.html", []], ["css.html", []], ["vars.html", []], ["styles.html", []], ["grid.html", []], ["sticky.html", []], ["calc.html", []], ["webfonts.html", []], ["objects.html", []], ["ratio.html", []], ["transforms.html", []], ["anim.html", []], ["console.html", []], ["cors.html", []], ["conns.html", []], ["early.html", []], ["input.html", []], ["press.html", []], ["urlbar.html", []], ["windows.html", ["winframe.html"]], ["rebuild.html", []], ["partial.html", []], ["keep.html", []], ["intl.html", []], ["webpack.html", ["wpmain.js", "wpchunk101.js"]], ["vite.html", ["viteindex.js"]], ["svg.html", []], ["atrules.html", []], ["jsonmodules.html", []], ["diag.html", []], ["state.html", []], ["forms.html", []], ["paint.html", []] /* (paint) */, ["canvas.html", []] /* (canvas) */, ["text.html", []] /* (text) */, ["fonts.html", []] /* (fonts) */, ["layers.html", []] /* (layers) */, ["workers.html", ["wkecho.js"]] /* (workers) */, ["fetchmeta.html", []], ["media.html", []], ["ahead.html", []], ["mse.html", []], ["msequota.html", []] /* (media) */, ["composite.html", []] /* (composite) */, ["gaps15.html", []], ["watching.html", []], ["parts.html", []], ["subgrid.html", []]] as const) {
   if (only && !only.includes(page)) continue;
   const want = [...new Set([...checksOf(page), ...extra.flatMap((p) => checksOf(p))])];
   const pixelChecks = page === "layout.html" ? ["layout.shown", "layout.hidden", "layout.restyled", "layout.added", "layout.text-added"]
@@ -618,6 +620,7 @@ for (const [page, extra] of [["lang.html", []], ["dom.html", []], ["events.html"
     let early = -1;
     if (page === "input.html") await userInput(id, out);
     if (page === "urlbar.html") await addressBar(id, out);
+    if (page === "press.html") await presses(id, out);
     if (page === "anim.html") await motion(id, out);
     if (page === "state.html") await stateInput(id, out);
     if (page === "layers.html") await layersInput(id, out); // (layers)
@@ -1180,6 +1183,24 @@ async function userInput(id: number, out: () => string): Promise<void> {
   await key("Home", "Home");
   await sleep(500);
   await click(60, 265);
+}
+
+/** press.html: once it is ready, its five covered links clicked in turn, then #done. */
+async function presses(id: number, out: () => string): Promise<void> {
+  const t0 = performance.now();
+  while (!out().includes("RESULT press.ready") && performance.now() - t0 < 20_000) await sleep(100);
+  await sleep(300);
+  const act = async (kind: string, more: Record<string, unknown> = {}, wait = 120) => {
+    s.host.user({ type: "input", id, kind, x: 100, y: 0, button: 0, buttons: 0, clicks: 0, code: "", key: "", location: 0, mods: 0, repeat: false, dx: 0, dy: 0, time: 0, text: "", ...more } as never);
+    await sleep(wait);
+  };
+  await act("focus-in");
+  for (const top of [40, 100, 160, 220, 280, 345]) {
+    const y = top + 30;
+    await act("pointer-move", { y });
+    await act("pointer-down", { y, button: 1, buttons: 1, clicks: 1 });
+    await act("pointer-up", { y, button: 1 }, 1000);
+  }
 }
 
 /** urlbar.html: WebDog's address bar (in its 30-pixel toolbar, 140 to 600 pixels across) worked by the desktop's

@@ -105,7 +105,7 @@ window.addEventListener("load", function () {
   T("style.computed-keywords", function () { return (cs.position === "absolute" && cs.display === "block" && cs.visibility === "visible" && cs.borderTopStyle === "solid" && cs.cssFloat === "none") || [cs.position, cs.display, cs.visibility, cs.borderTopStyle, cs.cssFloat].join(); });
   T("style.computed-colours", function () { return (cs.backgroundColor === "rgb(0, 0, 255)" && cs.color === "rgb(16, 32, 48)" && cs.borderTopColor === "rgb(255, 0, 0)" && getComputedStyle(document.body).backgroundColor === "rgba(0, 0, 0, 0)") || [cs.backgroundColor, cs.color, cs.borderTopColor, getComputedStyle(document.body).backgroundColor].join(); });
   T("style.computed-font", function () { return (cs.fontSize === "20px" && /sans-serif/.test(cs.fontFamily) && cs.fontWeight === "400") || [cs.fontSize, cs.fontFamily, cs.fontWeight].join(); });
-  T("style.computed-none", function () { return getComputedStyle(hidden).display === "none" && getComputedStyle(document.getElementById("deep")).display === "none"; });
+  T("style.computed-none", function () { return getComputedStyle(hidden).display === "none" && getComputedStyle(document.getElementById("deep")).display === "block"; });
   T("style.computed-after-change", function () { a.style.color = "#00ff00"; a.className = "x"; return getComputedStyle(a).color === "rgb(0, 255, 0)" || getComputedStyle(a).color; });
   T("style.computed-border-box", function () { var c = getComputedStyle(document.getElementById("bb")); return (c.width === "100px" && c.boxSizing === "border-box") || [c.width, c.boxSizing].join(); });
   // (display: contents: the list makes no box, its items are the flex container's, and inherit from it;

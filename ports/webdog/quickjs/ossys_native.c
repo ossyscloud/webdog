@@ -2487,19 +2487,37 @@ static bool laid_out_(struct page *p)
 
 #define laid_out(p) (laid_out_by = __func__, laid_out_(p))
 
-/* Whether an element is, or is in, a position: fixed box: a dialog, a menu, what scripts measure to place (its own style
- * attribute may have made it one since it was laid out). */
-static bool in_fixed(struct dom_node *n, const struct box *b)
+/* Whether an element's own style attribute makes it position: fixed. */
+static bool made_fixed(struct dom_node *n)
 {
 	dom_node_type type;
 	dom_string *style = NULL;
 	static dom_string *name;
+	bool fixed = false;
 	if (name == NULL && dom_string_create_interned((const uint8_t *)"style", 5, &name) != DOM_NO_ERR) name = NULL;
 	if (name != NULL && dom_node_get_node_type(n, &type) == DOM_NO_ERR && type == DOM_ELEMENT_NODE &&
 	    dom_element_get_attribute(n, name, &style) == DOM_NO_ERR && style != NULL) {
-		bool fixed = strstr(dom_string_data(style), "position: fixed") != NULL;
+		fixed = strstr(dom_string_data(style), "position: fixed") != NULL;
 		dom_string_unref(style);
-		if (fixed) return true;
+	}
+	return fixed;
+}
+
+/* Whether an element is, or is in, a position: fixed box: a dialog, a menu, what scripts measure to place (its own style
+ * attribute, or while it has no box one above it, may have made it one since it was laid out). */
+static bool in_fixed(struct dom_node *n, const struct box *b)
+{
+	if (made_fixed(n)) return true;
+	if (b == NULL) {
+		struct dom_node *up, *at = dom_node_ref(n);
+		bool fixed = false;
+		while (!fixed && (up = shadow_style_parent(at)) != NULL) {
+			dom_node_unref(at);
+			at = up;
+			fixed = made_fixed(at);
+		}
+		dom_node_unref(at);
+		return fixed;
 	}
 	for (; b != NULL; b = b->parent)
 		if (b->style != NULL && css_computed_position(b->style) == CSS_POSITION_FIXED) return true;
@@ -2508,13 +2526,15 @@ static bool in_fixed(struct dom_node *n, const struct box *b)
 
 static struct box *box_of_(struct page *p, struct dom_node *n)
 {
-	if (n == NULL || !laid_out_(p)) return NULL;
-	struct box *b = box_for_node(n);
+	if (n == NULL || p == NULL || p->htmlc == NULL) return NULL;
+	bool known = laid_out_(p);
+	struct box *b = known ? box_for_node(n) : NULL;
 	/* (Told where the element was, as the time is spent, or that it has no box yet: a script that
 	 * measures a window to place it would place it wrongly for good. So a few such questions a second
 	 * are answered rightly all the same, and more of those of an element that has no box yet, as one just
-	 * shown has not: what it would be told is nothing at all; and of those of what is in a fixed box.) */
-	unsigned *of = b == NULL ? &p->layout_none : p->layout_more < 8 ? &p->layout_more : &p->layout_fixed;
+	 * shown has not: what it would be told is nothing at all; and of those of what is in a fixed box, which alone are
+	 * answered so while a page that is still loading has its boxes built again.) */
+	unsigned *of = !known ? &p->layout_fixed : b == NULL ? &p->layout_none : p->layout_more < 8 ? &p->layout_more : &p->layout_fixed;
 	if (html_layout_pending(p->htmlc) && *of < 24 && (of != &p->layout_fixed || in_fixed(n, b))) {
 		(*of)++;
 		if (laid_out_within(p, UINT64_MAX)) b = box_for_node(n);
@@ -3317,22 +3337,40 @@ static void put_anim(duk_context *ctx, const char *name, lwc_string *text, char 
 }
 
 /* computedStyle(element) -> {property: value}: the element's style as NetSurf computed it, lengths
- * in px (the box's own where it has one), colours as rgb(); null before the page is laid out. An
- * element with no box (display none, or inside one) shows display "none" and what it inherits. */
+ * in px (the box's own where it has one), colours as rgb(); null before the page is laid out. One
+ * with no box (display none, or inside one), and any while the box tree is being built again and the
+ * time for layouts is spent, has its style selected for the asking, and its lengths are as the style says. */
 static duk_ret_t n_computed_style(duk_context *ctx)
 {
 	struct page *p = page_of(ctx);
 	struct dom_node *n = node_arg(ctx, 0);
 	static char by[64];
 	snprintf(by, sizeof by, "computed_style:%s", duk_is_string(ctx, 1) ? duk_get_string(ctx, 1) : "*");
-	if (n == NULL || !(laid_out_by = by, laid_out_(p))) { duk_push_null(ctx); return 1; }
-	struct box *b = box_for_node(n);
+	if (n == NULL || p == NULL || p->htmlc == NULL) { duk_push_null(ctx); return 1; }
+	bool fresh = (laid_out_by = by, laid_out_(p));
+	struct box *b = fresh ? box_for_node(n) : NULL;
 	const css_computed_style *s = b != NULL ? b->style : NULL;
 	bool boxed = s != NULL;
 	/* (display: contents: its own style, kept in a box in no tree) */
-	struct box *cb = b == NULL ? box_contents_for_node(n) : NULL;
+	struct box *cb = fresh && b == NULL ? box_contents_for_node(n) : NULL;
 	if (cb != NULL) s = cb->style;
-	if (!boxed) {
+	/* (OSSys: an element inside an inline SVG, which has no box: its style selected, as its
+	 * picture was given it) */
+	css_select_results *svgres = fresh && !boxed && cb == NULL ? html_svg_style(p->htmlc, n) : NULL;
+	/* (any other with no box: in a box of its own that is in no tree) */
+	css_select_results *sel = !boxed && cb == NULL && svgres == NULL ? html_style_without_box(p->htmlc, n) : NULL;
+	bool loose = sel != NULL && sel->styles[CSS_PSEUDO_ELEMENT_NONE] != NULL;
+	struct box lone, over;
+	if (loose) {
+		memset(&lone, 0, sizeof lone);
+		memset(&over, 0, sizeof over);
+		s = lone.style = sel->styles[CSS_PSEUDO_ELEMENT_NONE];
+		lone.type = BOX_INLINE;
+		lone.parent = &over;
+		b = &lone;
+		boxed = true;
+	}
+	if (!boxed && fresh) {
 		/* (The nearest ancestor with a box: what is inherited is its.) */
 		struct dom_node *a = NULL, *next = NULL;
 		dom_node_get_parent_node(n, &a);
@@ -3345,11 +3383,12 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 		}
 		if (a != NULL) dom_node_unref(a);
 	}
-	/* (OSSys: an element inside an inline SVG, which has no box: its style selected, as its
-	 * picture was given it) */
-	css_select_results *svgres = !boxed && cb == NULL ? html_svg_style(p->htmlc, n) : NULL;
 	if (svgres != NULL) s = svgres->styles[CSS_PSEUDO_ELEMENT_NONE];
-	if (s == NULL) { duk_push_null(ctx); return 1; }
+	if (s == NULL) {
+		if (sel != NULL) css_select_results_destroy(sel);
+		duk_push_null(ctx);
+		return 1;
+	}
 	css_fixed len = 0;
 	css_unit unit = CSS_UNIT_PX;
 	css_color c = 0;
@@ -3421,6 +3460,7 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 		put(ctx, "container-name", names != NULL ? lwc_string_data(names) : "none");
 	}
 	PUT_ENUM("isolation", css_computed_isolation(s), "", "auto", "isolate");	/* (OSSys) */
+	PUT_ENUM("pointer-events", css_computed_pointer_events(s), "", "auto", "none", "all");	/* (OSSys) */
 	{
 		/* (kept with single spaces; a browser gives the list with commas) */
 		lwc_string *names = NULL;
@@ -3603,7 +3643,32 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 	static const char *const side[4] = { "top", "right", "bottom", "left" };
 	static const char *const border_style[] = { "", "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset" };
 	char name[40];
-	for (int i = 0; i < 4; i++) {
+	static uint8_t (*const width_of[2])(const css_computed_style *, css_fixed *, css_unit *) = {
+		css_computed_width, css_computed_height };
+	for (int i = 0; i < 4 && loose; i++) {
+		typedef uint8_t (*len_fn)(const css_computed_style *, css_fixed *, css_unit *);
+		typedef uint8_t (*col_fn)(const css_computed_style *, css_color *);
+		typedef uint8_t (*key_fn)(const css_computed_style *);
+		static const len_fn margin[4] = { css_computed_margin_top, css_computed_margin_right, css_computed_margin_bottom, css_computed_margin_left };
+		static const len_fn padding[4] = { css_computed_padding_top, css_computed_padding_right, css_computed_padding_bottom, css_computed_padding_left };
+		static const len_fn border[4] = { css_computed_border_top_width, css_computed_border_right_width, css_computed_border_bottom_width, css_computed_border_left_width };
+		static const col_fn colour[4] = { css_computed_border_top_color, css_computed_border_right_color, css_computed_border_bottom_color, css_computed_border_left_color };
+		static const key_fn line[4] = { css_computed_border_top_style, css_computed_border_right_style, css_computed_border_bottom_style, css_computed_border_left_style };
+		uint8_t style = line[i](s);
+		bool none = style == CSS_BORDER_STYLE_NONE || style == CSS_BORDER_STYLE_HIDDEN;
+		snprintf(name, sizeof name, "margin-%s", side[i]);
+		if (margin[i](s, &len, &unit) == CSS_MARGIN_SET) put_len(ctx, p, s, name, len, unit); else put(ctx, name, "auto");
+		snprintf(name, sizeof name, "padding-%s", side[i]);
+		if (padding[i](s, &len, &unit) == CSS_PADDING_SET) put_len(ctx, p, s, name, len, unit); else put(ctx, name, "0px");
+		snprintf(name, sizeof name, "border-%s-width", side[i]);
+		if (!none && border[i](s, &len, &unit) == CSS_BORDER_WIDTH_WIDTH) put_len(ctx, p, s, name, len, unit); else put(ctx, name, "0px");
+		snprintf(name, sizeof name, "border-%s-style", side[i]);
+		put(ctx, name, style < sizeof border_style / sizeof border_style[0] ? border_style[style] : "none");
+		snprintf(name, sizeof name, "border-%s-color", side[i]);
+		colour[i](s, &c);
+		put_colour(ctx, name, c);
+	}
+	for (int i = 0; i < 4 && !loose; i++) {
 		snprintf(name, sizeof name, "margin-%s", side[i]);
 		put_px(ctx, name, boxed ? b->margin[i] : 0);
 		snprintf(name, sizeof name, "padding-%s", side[i]);
@@ -3615,7 +3680,13 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 		snprintf(name, sizeof name, "border-%s-color", side[i]);
 		put_colour(ctx, name, boxed ? b->border[i].c : c);
 	}
-	if (boxed && b->type != BOX_INLINE) {
+	if (loose) {
+		for (int i = 0; i < 2; i++) {
+			uint8_t t = width_of[i](s, &len, &unit);
+			if (t == CSS_WIDTH_SET) put_len(ctx, p, s, i == 0 ? "width" : "height", len, unit);
+			else put(ctx, i == 0 ? "width" : "height", size_keyword(t) != NULL ? size_keyword(t) : "auto");
+		}
+	} else if (boxed && b->type != BOX_INLINE) {
 		bool bb = css_computed_box_sizing(s) == CSS_BOX_SIZING_BORDER_BOX;
 		int w = b->width + (bb ? b->padding[LEFT] + b->padding[RIGHT] + b->border[LEFT].width + b->border[RIGHT].width : 0);
 		int h = b->height + (bb ? b->padding[TOP] + b->padding[BOTTOM] + b->border[TOP].width + b->border[BOTTOM].width : 0);
@@ -3658,6 +3729,7 @@ static duk_ret_t n_computed_style(duk_context *ctx)
 		}
 	}
 	if (svgres != NULL) css_select_results_destroy(svgres);
+	if (sel != NULL) css_select_results_destroy(sel);
 	return 1;
 }
 

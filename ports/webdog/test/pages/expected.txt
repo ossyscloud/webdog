@@ -1283,3 +1283,12 @@ early.answers-after
 early.drawn-while-loading
 ahead.stops
 ahead.goes-on
+press.ready
+press.element-from-point
+press.pointer-events
+press.style-without-box
+press.style-just-made
+press.target
+press.followed
+press.frame-referrer
+press.empty-frame-sent

@@ -785,6 +785,19 @@ static bool is_inert(const struct box *b)
 			&has) == DOM_NO_ERR && has;
 }
 
+/* Whether a box may itself be what is under the pointer: not one hidden, nor
+ * one whose pointer-events is none (what is in it may still be, if it says
+ * otherwise). A box with no style of its own is as what it is in. */
+static bool takes_pointer(const struct box *b)
+{
+	while (b != NULL && b->style == NULL)
+		b = b->parent;
+	return b == NULL ||
+		(css_computed_visibility(b->style) != CSS_VISIBILITY_HIDDEN &&
+		css_computed_pointer_events(b->style) !=
+				CSS_POINTER_EVENTS_NONE);
+}
+
 static struct box *hit_box(const html_content *html, struct box *b,
 		int ox, int oy, int px, int py);
 
@@ -819,7 +832,7 @@ static struct box *hit_box(const html_content *html, struct box *b,
 	struct box *c, *found;
 	int bx = ox + b->x, by = oy + b->y, lx, ly, cx, cy;
 	int pw, ph;
-	bool border, inside, visible;
+	bool border, inside;
 	float m[6], inv[6];
 	unsigned int i;
 
@@ -854,8 +867,6 @@ static struct box *hit_box(const html_content *html, struct box *b,
 		return NULL;
 	if (is_inert(b))
 		return NULL;
-	visible = b->style == NULL ||
-			css_computed_visibility(b->style) != CSS_VISIBILITY_HIDDEN;
 	inside = (b->layer_gen == html->layer_gen ?
 			!(b->layer & L_CLIP_X) || (lx >= 0 && lx < pw) :
 			true) &&
@@ -898,7 +909,7 @@ static struct box *hit_box(const html_content *html, struct box *b,
 		if ((found = hit_member(html, b, l->member[i - 1], cx, cy,
 				px, py)) != NULL)
 			return found;
-	return border && visible ? b : NULL;
+	return border && takes_pointer(b) ? b : NULL;
 }
 
 /* The path found last: the boxes from the root down to the one found,

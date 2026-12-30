@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html><head><title>Presses</title><script src="check.js"></script>
+<style>
+body { margin: 0; font: 14px sans-serif; }
+.item { position: absolute; left: 20px; width: 200px; height: 40px; }
+.item a { display: block; width: 200px; height: 40px; background: #f0e060; }
+.over { position: absolute; left: 0; top: 0; right: 0; bottom: 0; }
+.fill { position: absolute; left: 0; top: 0; width: 200px; height: 40px; }
+#i1 { top: 20px; } #i2 { top: 80px; } #i3 { top: 140px; } #i4 { top: 200px; } #i5 { top: 260px; }
+#i1 .over, #i5 .over { pointer-events: none; }
+#i5 .fill { pointer-events: auto; }
+#i2 .over { visibility: hidden; }
+#gone .deep { position: absolute; top: 10px; color: #102030; margin: 1em; }
+#done { position: absolute; left: 20px; top: 330px; width: 100px; height: 30px; background: #e04040; }
+</style></head>
+<body>
+<!-- (a link under a cover: one the pointer passes through, one that is hidden though what is in it has no style of
+its own, one that takes the press, one that goes as the button comes up, and one part of which takes it again) -->
+<div class="item" id="i1"><a id="a1" href="frame.html?via=one" target="fr">one</a><div class="over" id="o1"><div class="fill"></div></div></div>
+<div class="item" id="i2"><a id="a2" href="frame.html?via=two" target="fr">two</a><div class="over" id="o2">words <span>words</span></div></div>
+<div class="item" id="i3"><a id="a3" href="frame.html?via=three" target="fr">three</a><div class="over" id="o3"></div></div>
+<div class="item" id="i4"><a id="a4" href="frame.html?via=four" target="fr">four</a><div class="over" id="o4"></div></div>
+<div class="item" id="i5"><a id="a5" href="frame.html?via=five" target="fr">five</a><div class="over" id="o5"><div class="fill" id="f5"></div></div></div>
+<div id="gone" style="display: none"><div class="deep" id="deep">not shown</div></div>
+<div id="done"></div>
+<iframe id="fr" name="fr" src="frame.html?via=none" style="position: absolute; left: 300px; top: 20px; width: 200px; height: 80px; border: 0"></iframe>
+<script>
+// The runner (../run.ts, presses) clicks the five in turn, then #done. What each click went to, and what the
+// links brought into the frame they name:
+var heard = [], went = [];
+document.addEventListener("click", function (e) {
+  if (e.target.id !== "done") heard.push(e.target.id || e.target.className || e.target.nodeName);
+});
+document.getElementById("fr").addEventListener("load", function () { went.push(this.contentWindow.location.search); });
+document.getElementById("o4").addEventListener("mouseup", function () { this.style.display = "none"; return this.offsetWidth; });
+document.getElementById("done").addEventListener("click", function () {
+  setTimeout(function () {
+    T("press.target", function () { return heard.join() === "a1,a2,o3,o4,f5" || heard.join(); });
+    T("press.followed", function () { return went.join() === "?via=none,?via=one,?via=two" || went.join(); });
+  }, 300);
+});
+function at(y) { var e = document.elementFromPoint(100, y); return e && e.id; }
+T("press.element-from-point", function () { var r = [40, 100, 160, 280].map(at).join(); return r === "a1,a2,o3,f5" || r; });
+T("press.pointer-events", function () {
+  var of = function (e) { return getComputedStyle(e).pointerEvents; };
+  var o1 = document.getElementById("o1");
+  var r = [of(o1), of(o1.firstChild), of(document.getElementById("f5")), of(document.getElementById("a1")), CSS.supports("pointer-events", "none"), CSS.supports("pointer-events", "nothing")].join();
+  return r === "none,none,auto,auto,true,false" || r;
+});
+// (what has no box has the style its rules give it, and the initial values of the rest)
+T("press.style-without-box", function () {
+  var s = getComputedStyle(document.getElementById("deep"));
+  var r = [s.display, s.position, s.top, s.left, s.color, s.marginTop, s.width].join();
+  return r === "block,absolute,10px,auto,rgb(16, 32, 48),14px,auto" || r;
+});
+// (and so has an element just made, however many are asked about, each after a change)
+T("press.style-just-made", function () {
+  for (var i = 0; i < 300; i++) {
+    var d = document.createElement("div"), s, r;
+    d.style.position = "fixed";
+    document.body.appendChild(d);
+    s = getComputedStyle(d);
+    r = [s.position, s.zIndex].join();
+    d.remove();
+    if (r !== "fixed,auto") return i + ": " + r;
+  }
+  return true;
+});
+// (a page that gave itself another address, as a site does when a press opens something: what it then frames is told
+// that address)
+addEventListener("message", function (e) {
+  if (!/^framed /.test(e.data)) return;
+  T("press.frame-referrer", function () { return /press\.html\?opened$/.test(e.data) || e.data; });
+  history.back();
+});
+window.addEventListener("load", function () {
+  setTimeout(function () {
+    history.pushState(null, "", "press.html?opened");
+    var framed = document.createElement("iframe");
+    framed.src = "/framed";
+    framed.style.cssText = "position: absolute; left: 300px; top: 120px; width: 100px; height: 40px";
+    document.body.appendChild(framed);
+  }, 100);
+});
+// (an empty frame sent somewhere through its document's location: the frame goes, never the page)
+var empty = document.createElement("iframe"), sent = 0;
+empty.style.cssText = "position: absolute; left: 300px; top: 180px; width: 100px; height: 40px";
+document.body.appendChild(empty);
+empty.contentDocument.location.replace("about:blank");
+empty.addEventListener("load", function () {
+  if (!/via=sent/.test(empty.src) || sent++) return;
+  T("press.empty-frame-sent", function () { return (empty.contentWindow.location.search === "?via=sent" && /press\.html/.test(location.href)) || empty.contentWindow.location.href; });
+});
+setTimeout(function () { empty.contentDocument.location.replace("frame.html?via=sent"); }, 300);
+R("press.ready", true);
+</script>
+</body></html>

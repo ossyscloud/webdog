@@ -99,6 +99,15 @@ void html_svg_restyle(struct html_content *c, struct box *box);
 css_select_results *html_svg_style(struct html_content *c, struct dom_node *n);
 
 /**
+ * The styles of an element that has no box (display: none, or in one, or the
+ * box tree is being built again), selected for a script that asks
+ * (getComputedStyle); the caller destroys them. NULL if it is not in the
+ * document, or nothing is styled yet.
+ */
+css_select_results *html_style_without_box(struct html_content *c,
+		struct dom_node *n);
+
+/**
  * SVG's paint as a presentation attribute gives it (fill, stroke): none, a
  * colour, currentColor, url() with or without a fallback; *type a
  * CSS_PAINT_*, *url referenced (a fragment as written, any other address

@@ -897,6 +897,45 @@ css_select_results *html_svg_style(struct html_content *c, dom_node *n)
 	return res;
 }
 
+/* exported interface documented in html/svgstyle.h */
+css_select_results *html_style_without_box(struct html_content *c, dom_node *n)
+{
+	const css_computed_style *root = root_style(c), *ps = NULL;
+	css_select_results *res = NULL, *prev = NULL;
+	dom_node *path[SVG_DEPTH + 1], *up;
+	unsigned np = 0;
+
+	if (c->select_ctx == NULL || root == NULL)
+		return NULL;
+	/* (the elements from n up to the nearest one that has a box) */
+	path[np++] = dom_node_ref(n);
+	while ((up = shadow_style_parent(path[np - 1])) != NULL) {
+		struct box *b = box_for_node(up);
+		if (b != NULL && b->style != NULL) {
+			ps = b->style;
+			dom_node_unref(up);
+			break;
+		}
+		if (np > SVG_DEPTH) {
+			dom_node_unref(up);
+			break;
+		}
+		path[np++] = up;
+	}
+	while (np > 0) {
+		dom_node *e = path[--np];
+		if (ps != NULL)
+			res = svg_select(c, e, ps, root, true);
+		dom_node_unref(e);
+		if (prev != NULL)
+			css_select_results_destroy(prev);
+		prev = res;
+		ps = res != NULL ? res->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+		res = NULL;
+	}
+	return prev;
+}
+
 /* ---- presentation attributes (css/hints.c) ------------------------------ */
 
 /* exported interface documented in html/svgstyle.h */

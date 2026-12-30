@@ -1,0 +1,180 @@
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1114,11 +1114,10 @@
+ 
+ /**
+  * OSSys: the file name an <a download> gives, malloc'd (an empty attribute: the empty string), or NULL
+- * when the link is not one; found from the box's element or the anchor above it.
++ * when the link is not one; found from the element or the anchor above it.
+  */
+-static char *link_download_name(const struct box *box)
++static char *link_download_name(dom_node *n)
+ {
+-	dom_node *n = box != NULL ? box->node : NULL;
+ 	char *name = NULL;
+ 	if (n == NULL) return NULL;
+ 	dom_node_ref(n);
+@@ -1150,6 +1149,32 @@
+ }
+ 
+ /**
++ * OSSys: whether an element's link is one no element above it in its own tree
++ * is (it is in a slot in the link, or an SVG's), so that only its box says it.
++ */
++static bool link_slotted(dom_node *n)
++{
++	bool found = false;
++	if (n == NULL) return false;
++	dom_node_ref(n);
++	while (n != NULL && !found) {
++		dom_node *parent = NULL;
++		dom_string *tag = NULL;
++		dom_node_type type;
++		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR && type == DOM_ELEMENT_NODE &&
++				dom_node_get_node_name(n, &tag) == DOM_NO_ERR && tag != NULL) {
++			found = strcasecmp(dom_string_data(tag), "a") == 0;
++			dom_string_unref(tag);
++		}
++		dom_node_get_parent_node(n, &parent);
++		dom_node_unref(n);
++		n = parent;
++	}
++	if (n != NULL) dom_node_unref(n);
++	return !found;
++}
++
++/**
+  * process mouse activity on a link
+  */
+ static nserror
+@@ -1399,6 +1424,11 @@
+ 	struct content *c = (struct content *)html;
+ 	union content_msg_data msg_data;
+ 	lwc_string *path;
++	/* (OSSys) the link of the click: held, since what hears the click may
++	 * have the boxes built again */
++	nsurl *link_url = NULL;
++	char *link_target = NULL;
++	dom_node *link_node = NULL;
+ 
+ 	/**
+ 	 * computed state
+@@ -1468,10 +1498,44 @@
+ 	 * contextmenu for the second button; a click whose default a script
+ 	 * prevented does not follow its link or submit its form) */
+ 	if (mouse & (BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2)) {
+-		bool clicked = html_input_click(html, mouse, x, y, mas.node);
++		bool clicked, plain = (mouse & BROWSER_MOUSE_CLICK_1) &&
++				!(mouse & BROWSER_MOUSE_MOD_1) &&
++				!mas.link.is_imagemap &&
++				mas.scroll.bar == NULL &&
++				mas.gadget.control == NULL &&
++				mas.iframe == NULL &&
++				mas.html_object.box == NULL;
++		if (mas.link.url != NULL) {
++			link_url = nsurl_ref(mas.link.url);
++			if (mas.link.target != NULL)
++				link_target = strdup(mas.link.target);
++			if (mas.link.box->node != NULL)
++				link_node = dom_node_ref(mas.link.box->node);
++		}
++		clicked = html_input_click(html, mouse, x, y, mas.node);
+ 		html_input_click_done(html, !clicked);
+ 		if (!clicked) {
+ 			mas.result.action = ACTION_NONE;
++		} else if (plain) {
++			/* (it follows the link that holds what was clicked,
++			 * which may no longer be what is under the pointer) */
++			nsurl *url;
++			char *target;
++			dom_node *node;
++			if (html_input_click_link(html, &url, &target, &node) &&
++					(node != NULL || !link_slotted(link_node))) {
++				if (link_url != NULL)
++					nsurl_unref(link_url);
++				free(link_target);
++				if (link_node != NULL)
++					dom_node_unref(link_node);
++				link_url = url;
++				link_target = target;
++				link_node = node;
++				mas.result.action = url == NULL ? ACTION_NONE :
++						is_javascript_navigate_url(url) ?
++						ACTION_JS : ACTION_GO;
++			}
+ 		}
+ 	}
+ 
+@@ -1500,18 +1564,18 @@
+ 
+ 	case ACTION_GO: {
+ 		/* (OSSys: a link with the download attribute is saved, not shown, under that name for a blob: URL.) */
+-		char *dl = link_download_name(mas.link.box);
++		char *dl = link_download_name(link_node);
+ 		if (dl != NULL) {
+-			if (dl[0] != 0) ossys_blob_download_name(nsurl_access(mas.link.url), dl);
++			if (dl[0] != 0) ossys_blob_download_name(nsurl_access(link_url), dl);
+ 			free(dl);
+-			res = browser_window_navigate(bw, mas.link.url, content_get_url(c), BW_NAVIGATE_DOWNLOAD | BW_NAVIGATE_USER, NULL, NULL, NULL);
++			res = browser_window_navigate(bw, link_url, content_get_url(c), BW_NAVIGATE_DOWNLOAD | BW_NAVIGATE_USER, NULL, NULL, NULL);
+ 			break;
+ 		}
+ 		res = browser_window_navigate(
+ 				browser_window_find_target(bw,
+-							   mas.link.target,
++							   link_target,
+ 							   mouse),
+-				mas.link.url,
++				link_url,
+ 				content_get_url(c),
+ 				BW_NAVIGATE_HISTORY | BW_NAVIGATE_USER,
+ 				NULL,
+@@ -1521,7 +1585,7 @@
+ 	}
+ 
+ 	case ACTION_JS:
+-		path = nsurl_get_component(mas.link.url, NSURL_PATH);
++		path = nsurl_get_component(link_url, NSURL_PATH);
+ 		if (path != NULL) {
+ 			html_exec(c,
+ 				  lwc_string_data(path),
+@@ -1536,6 +1600,11 @@
+ 		break;
+ 	}
+ 
++	if (link_url != NULL)
++		nsurl_unref(link_url);
++	free(link_target);
++	if (link_node != NULL)
++		dom_node_unref(link_node);
+ 	return res;
+ }
+ 
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -288,7 +288,7 @@
+ browser_window_iframe_navigate(struct browser_window *bw,
+ 		struct browser_window *window, struct nsurl *url)
+ {
+-	struct nsurl *who;
++	struct nsurl *who, *page;
+ 	nserror res;
+ 
+ 	if (window->iframe_src != NULL) {
+@@ -302,10 +302,14 @@
+ 	}
+ 	/* (OSSys: what a player page of ours frames is told who frames it, the
+ 	 * site OSSys is served from: desktop/embed.c) */
+-	who = embed_referrer(hlcache_handle_get_url(bw->current_content), url);
++	/* (the page's address is the one its script may have given it since it
++	 * was loaded: history.pushState) */
++	page = bw->in_page.url != NULL ? bw->in_page.url :
++			hlcache_handle_get_url(bw->current_content);
++	who = embed_referrer(page, url);
+ 	res = browser_window_navigate(window,
+ 			url,
+-			who != NULL ? who : hlcache_handle_get_url(bw->current_content),
++			who != NULL ? who : page,
+ 			BW_NAVIGATE_UNVERIFIABLE,
+ 			NULL,
+ 			NULL,

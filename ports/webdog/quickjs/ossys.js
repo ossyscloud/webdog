@@ -4756,16 +4756,20 @@ function frameRealm(el) {
 	});
 	Object.setPrototypeOf(w, through);
 	const events = new Target();
+	/* (A script that sends the empty frame somewhere: it is a frame with that address from then on.) */
+	const go = (u) => { u = new URL(String(u), G.document.baseURI).href; if (!/^(about:blank|javascript:)/i.test(u)) el.setAttribute("src", u); };
 	const own = {
 		window: w, self: w, frames: w, parent: G, top: G.top, document: doc, frameElement: el, opener: null, length: 0, closed: false, name: el.getAttribute("name") || "",
 		addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events), dispatchEvent: events.dispatchEvent.bind(events),
 		postMessage(data, o) { const origin = G.location.origin; setTimeout(() => events.dispatchEvent(new MessageEvent("message", { data: cloneIn(data), origin, source: G, ports: [] })), 0); },
 		focus() { }, blur() { }, close() { }, stop() { },
-		location: Object.freeze({ href: "about:blank", protocol: "about:", host: "", hostname: "", port: "", pathname: "blank", search: "", hash: "", origin: G.location.origin,
-			toString() { return "about:blank"; }, assign() { }, replace() { }, reload() { } }),
+		location: Object.freeze({ get href() { return "about:blank"; }, set href(u) { go(u); }, protocol: "about:", host: "", hostname: "", port: "", pathname: "blank", search: "", hash: "", origin: G.location.origin,
+			toString() { return "about:blank"; }, assign: go, replace: go, reload() { } }),
 	};
 	for (const k in own) Object.defineProperty(w, k, { value: own[k], writable: true, configurable: true, enumerable: false });
 	Object.defineProperty(doc, "defaultView", { value: w, configurable: true });
+	/* (its document's too: without one of its own it had the page's, which a script then sent away) */
+	Object.defineProperty(doc, "location", { get() { return own.location; }, set: go, configurable: true });
 	return w;
 }
 function cloneIn(data) { try { return data === undefined ? undefined : JSON.parse(JSON.stringify(data)); } catch (e) { throw new DOMException("The message could not be cloned.", "DataCloneError"); } }

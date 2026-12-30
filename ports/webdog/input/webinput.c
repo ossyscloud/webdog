@@ -44,6 +44,7 @@
 #include "html/private.h"
 #include "html/box.h"
 #include "html/box_inspect.h"
+#include "html/box_construct.h"
 #include "html/form_internal.h"
 #include "desktop/textarea.h"
 #include "html/media.h"
@@ -190,6 +191,10 @@ static void unqueue(struct html_content *html)
 /* The element a text field's change was last made in by the user (a reference): its change event is due. */
 static struct dom_node *changed;
 
+/* The element the last click went to (a reference), if the pointer's and heard by scripts, and its document. */
+static struct dom_node *went;
+static struct html_content *went_in;
+
 void html_input_destroy(struct html_content *html)
 {
 	for (struct state **p = &states; *p != NULL; p = &(*p)->next)
@@ -203,6 +208,7 @@ void html_input_destroy(struct html_content *html)
 			free(s);
 			break;
 		}
+	if (went != NULL && went_in == html) { dom_node_unref(went); went = NULL; }
 	unqueue(html);
 	html_state_destroy(html);
 }
@@ -444,8 +450,46 @@ void html_input_track(struct browser_window *bw, browser_mouse_state mouse, int 
 static struct form_control *toggled;
 static struct dom_node *toggled_prev;
 
+static dom_string *attribute(struct dom_node *n, const char *name)
+{
+	dom_string *k = NULL, *v = NULL;
+	if (dom_string_create((const uint8_t *)name, strlen(name), &k) != DOM_NO_ERR) return NULL;
+	if (dom_element_get_attribute(n, k, &v) != DOM_NO_ERR) v = NULL;
+	dom_string_unref(k);
+	return v;
+}
+
+bool html_input_click_link(struct html_content *html, struct nsurl **url, char **target, struct dom_node **node)
+{
+	*url = NULL;
+	*target = NULL;
+	*node = NULL;
+	if (went == NULL || went_in != html) return false;
+	for (struct dom_node *n = went; n != NULL; n = holder_of(n)) {
+		dom_string *name = NULL, *v;
+		bool a = false;
+		if (!is_element(n)) continue;
+		if (dom_node_get_node_name(n, &name) == DOM_NO_ERR && name != NULL) {
+			a = strcasecmp(dom_string_data(name), "a") == 0;
+			dom_string_unref(name);
+		}
+		if (!a || (v = attribute(n, "href")) == NULL) continue;
+		if (!box_extract_link(html, v, html->base_url, url)) *url = NULL;
+		dom_string_unref(v);
+		if ((v = attribute(n, "target")) != NULL) {
+			if (dom_string_byte_length(v) > 0) *target = strndup(dom_string_data(v), dom_string_byte_length(v));
+			dom_string_unref(v);
+		}
+		*node = dom_node_ref(n);
+		break;
+	}
+	return true;
+}
+
 bool html_input_click(struct html_content *html, browser_mouse_state mouse, int x, int y, struct dom_node *node)
 {
+	if (went != NULL) dom_node_unref(went);
+	went = NULL;
 	if (html->layout == NULL) return true;
 	bool frame;
 	struct dom_node *at = element_at(html, x, y, &frame);
@@ -457,7 +501,12 @@ bool html_input_click(struct html_content *html, browser_mouse_state mouse, int 
 	struct state *s = html->jsthread != NULL ? state_of(html, false) : NULL;
 	dom_node_ref(at);
 	if (s != NULL && s->clicked != NULL) {
-		if (!html_state_synthetic() && holds((struct dom_node *)html->document, s->clicked)) { dom_node_unref(at); at = s->clicked; }
+		if (!html_state_synthetic() && holds((struct dom_node *)html->document, s->clicked)) {
+			dom_node_unref(at);
+			at = s->clicked;
+			went = dom_node_ref(at);
+			went_in = html;
+		}
 		else dom_node_unref(s->clicked);
 		s->clicked = NULL;
 	}

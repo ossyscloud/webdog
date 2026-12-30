@@ -202,7 +202,10 @@
 # copied into frontends/framebuffer/): kept in ~/.webdog/Addresses, found again as an address is typed; the cookies are
 # now kept too (their path's ~ was never made into the home directory). A column of a flex
 # container in another is laid out once a level and not twice (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcolumns.patch). Cookies can be cleared, and
-# WebDogs that run at once keep each other's (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcookies.patch). The pointer and handlers
+# WebDogs that run at once keep each other's (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcookies.patch). What a press goes
+# to (patches/libcss-webzzzzzzzzzzzzzzzzpointer.patch: pointer-events; webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpress.patch: a click
+# follows the link that holds what it went to, held while scripts hear it; a frame's Referer is the address its
+# page has given itself). The pointer and handlers
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpointer.patch, with input/webinput.c and ossys.js): an on...
 # handler, an attribute's or a property's, hears the whole event as a listener does; a drag's moves reach scripts
 # while NetSurf moves the page with the pointer, and a press a script prevented begins no drag of NetSurf's; a
@@ -259,7 +262,7 @@ OSSYS_PORT_THREADS=1 "$(port openssl)/build.sh"
 "$(port curl)/build.sh" # (for its CA bundle in the image)
 "$(port icu)/build.sh"
 
-webdog_version=1.0
+webdog_version=1.0.1
 # WEBDOG_TREE=<name>: everything this recipe unpacks, builds and stages goes to directories of that name
 # (.cache/ports/netsurf-src-<name>, webdog-build-<name>, and webdog-tree-<name> in place of out), always built
 # anew and never taken for the real one: for work in progress, several at once. The program is then
