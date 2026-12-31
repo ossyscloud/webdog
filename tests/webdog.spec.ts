@@ -191,7 +191,7 @@ test("WebDog keeps the addresses visited and sites' cookies, completes from the 
 });
 
 // A YouTube video's address, in each of its forms, opens the site's own watch page (which the player is put in once it has
-// come: not tried here, it needs the internet), or, for an embed address and with the option video_player_page, WebDog's
+// come: not tried here, it needs the internet), or, for an embed address and with the option video_player_page (as shipped), WebDog's
 // own player page, about:youtube/<id>, which frames the site's embedded player for that video (and tells it that this site
 // frames it: the page's origin, the Wimp's system.origin, without which WebDog makes no player page). Judged by WebDog's
 // log: the page it loaded in place of the address, and the frame that page asked for. Nothing of YouTube's is needed: a
@@ -208,21 +208,22 @@ test("WebDog shows a YouTube video's address as the watch page, or as its player
     ["0", `https://youtu.be/${id}`, `${watch}${id}`, ""],
     ["0", `https://www.youtube.com/shorts/${id}`, `${watch}${id}`, ""],
     ["0", `https://www.youtube.com/embed/${id}`, `about:youtube/${id}`, `${embed}${id}`],
-    ["1", `https://www.youtube.com/watch?v=${id}`, `about:youtube/${id}`, `${embed}${id}`],
+    ["", `https://www.youtube.com/watch?v=${id}`, `about:youtube/${id}`, `${embed}${id}`],
     ["1", `https://www.youtube.com/live/${id}?t=15`, `about:youtube/${id}?start=15`, `${embed}${id}?start=15`],
   ];
   // (A script's work for each: WebDog's window takes the keyboard, so the wait for its log's lines, the page and the
   // embedded player it frames, is the shell's, which then ends it. $1 the option, $2 the address, $3 and $4 what is wanted.)
   const script = [
-    "WEBDOG_LOG=/tmp/yt.log '/apps/Internet/!WebDog/!RunImage' -v --video_player_page=$1 \"$2\" &",
+    "exec 2>/dev/null",
+    "WEBDOG_LOG=/tmp/yt.log '/apps/Internet/!WebDog/!RunImage' -v ${1:+--video_player_page=$1} \"$2\" &",
     "a=$3; b=${4:-$3}; seen() { grep -q -F \"oading '$a'\" /tmp/yt.log && grep -q -F \"oading '$b'\" /tmp/yt.log; }",
     "for i in $(seq 60); do seen 2>/dev/null && break; sleep 1; done",
     "seen && echo both: shown; kill $!; wait; rm -f /tmp/yt.log",
   ].join("\n");
-  await sh(page, term, `echo ${Buffer.from(script).toString("base64")} | base64 -d > /tmp/yt.sh`);
+  await sh(page, term, `echo ${Buffer.from(script).toString("base64")} | base64 -d > /tmp/y.sh`);
   for (const [option, address, shown, frame] of cases) {
     await term.locator(".title").click(); // (the keyboard, which the last one's window had)
-    expect(await sh(page, term, `sh /tmp/yt.sh ${option} '${address}' '${shown}' '${frame}' 2>/dev/null`, 90_000), address).toContain("both: shown");
+    expect(await sh(page, term, `sh /tmp/y.sh '${option}' '${address}' '${shown}' '${frame}'`, 90_000), address).toContain("both: shown");
   }
 });
 

@@ -263,7 +263,7 @@ OSSYS_PORT_THREADS=1 "$(port openssl)/build.sh"
 "$(port curl)/build.sh" # (for its CA bundle in the image)
 "$(port icu)/build.sh"
 
-webdog_version=1.0.2.1
+webdog_version=1.0.2.2
 # WEBDOG_TREE=<name>: everything this recipe unpacks, builds and stages goes to directories of that name
 # (.cache/ports/netsurf-src-<name>, webdog-build-<name>, and webdog-tree-<name> in place of out), always built
 # anew and never taken for the real one: for work in progress, several at once. The program is then
