@@ -1,0 +1,23 @@
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1351,8 +1351,6 @@
+ 	c->object_list = c->rebuild_old_objects;
+ 	html_object_free_objects(c);
+ 	c->object_list = now;
+-	if (c->base.status == CONTENT_STATUS_READY && c->base.active == 0)
+-		html_proceed_to_done(c);
+ 	c->rebuild_old_objects = NULL;
+ 	c->rebuild_old_layout = NULL;
+ 	/* (The old iframe list is in the old tree's context, and so is the
+@@ -1472,6 +1470,11 @@
+ 		/* (changes noted while it was built: html/restyle.c) */
+ 		html_dom_changed_at(c, NULL, NULL);
+ 	}
++	/* (All it fetched was the old tree's: the page is done, said only now
++	 * that the new one is laid out, since the history's picture of the
++	 * page is painted at once.) */
++	if (c->base.status == CONTENT_STATUS_READY && c->base.active == 0)
++		html_proceed_to_done(c);
+ }
+ 
+ static void html_rebuild(void *p)

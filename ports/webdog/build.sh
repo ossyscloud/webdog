@@ -205,7 +205,8 @@
 # WebDogs that run at once keep each other's (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcookies.patch). What a press goes
 # to (patches/libcss-webzzzzzzzzzzzzzzzzpointer.patch: pointer-events; webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpress.patch: a click
 # follows the link that holds what it went to, held while scripts hear it; a frame's Referer is the address its
-# page has given itself). The pointer and handlers
+# page has given itself). A page whose last fetches went with its old box tree is done only once the new one is laid
+# out (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzdone.patch). The pointer and handlers
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpointer.patch, with input/webinput.c and ossys.js): an on...
 # handler, an attribute's or a property's, hears the whole event as a listener does; a drag's moves reach scripts
 # while NetSurf moves the page with the pointer, and a press a script prevented begins no drag of NetSurf's; a
@@ -262,7 +263,7 @@ OSSYS_PORT_THREADS=1 "$(port openssl)/build.sh"
 "$(port curl)/build.sh" # (for its CA bundle in the image)
 "$(port icu)/build.sh"
 
-webdog_version=1.0.2
+webdog_version=1.0.2.1
 # WEBDOG_TREE=<name>: everything this recipe unpacks, builds and stages goes to directories of that name
 # (.cache/ports/netsurf-src-<name>, webdog-build-<name>, and webdog-tree-<name> in place of out), always built
 # anew and never taken for the real one: for work in progress, several at once. The program is then
@@ -911,7 +912,7 @@ EOT
   echo "WebDog $webdog_version: the files of NetSurf $ns_version that OSSys changed (GPL-2.0 section 2a)."
   echo
   echo "WebDog is a modified version of NetSurf $ns_version. Every change below was made for OSSys, in 2026"
-  echo "(the latest on 5 December 2026), and none is the NetSurf developers'. Each patch in ossys/ is against"
+  echo "(the latest on 31 December 2026), and none is the NetSurf developers'. Each patch in ossys/ is against"
   echo "the release tarball named in SOURCE, applied with patch -p1 in the directory named; it changes:"
   for f in "$here"/patches/*.patch; do
     case "$(basename "$f")" in libdom-*) d=libdom ;; libcss-*) d=libcss ;; libsvgtiny-*) d=libsvgtiny ;; libhubbub-*) d=libhubbub ;; *) d=netsurf ;; esac

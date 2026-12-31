@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html><head><title>The last fetch is let go</title><script src="check.js"></script></head>
+<body>
+<div style="float: left; width: 200px"><p id="p" style="position: relative; z-index: 1">in a float</p></div>
+<div id="slow"><img src="/img/408040.png?delay=15000" width="20" height="20" alt=""></div>
+<script>
+// Everything has come but one picture, and the whole page is built again without it (a style sheet comes with the change):
+// nothing more is awaited, so the page is done. That is said once the new tree is laid out, since the history's picture of
+// the page is painted then: WebDog ended there, on an article of Wikipedia's whose banner was taken away.
+setTimeout(function () {
+  document.getElementById("slow").removeChild(document.getElementById("slow").firstChild);
+  var s = document.createElement("style"); s.textContent = "div { width: 300px !important; }"; document.head.appendChild(s);
+}, 700);
+setTimeout(function () { var w = document.getElementById("p").offsetWidth; R("done.laid-out", w === 300, w + " wide"); }, 1700);
+</script>
+</body></html>
