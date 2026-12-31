@@ -2973,18 +2973,10 @@ static duk_ret_t n_watch(duk_context *ctx)
 static duk_ret_t n_element_at(duk_context *ctx)
 {
 	struct page *p = page_of(ctx);
-	int x = duk_to_int(ctx, 0), y = duk_to_int(ctx, 1), bx = 0, by = 0;
-	struct box *b, *next, *hit = NULL;
+	int x = duk_to_int(ctx, 0), y = duk_to_int(ctx, 1);
 	if (!laid_out(p) || p->htmlc->layout == NULL) { duk_push_null(ctx); return 1; }
-	b = p->htmlc->layout;
-	bx = b->margin[LEFT];
-	by = b->margin[TOP];
-	while ((next = html_layer_box_at(p->htmlc, b, x, y, &bx, &by)) != NULL) {
-		b = next;
-		if (b->node != NULL) hit = b;
-	}
-	if (hit == NULL) { duk_push_null(ctx); return 1; }
-	struct dom_node *n = hit->node;
+	struct dom_node *n = html_layer_node_at(p->htmlc, x, y, NULL);
+	if (n == NULL) { duk_push_null(ctx); return 1; }
 	dom_node_type t;
 	dom_node_ref(n);
 	while (n != NULL && dom_node_get_node_type(n, &t) == DOM_NO_ERR && t != DOM_ELEMENT_NODE) {

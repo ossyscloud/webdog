@@ -204,7 +204,8 @@
 # container in another is laid out once a level and not twice (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcolumns.patch). Cookies can be cleared, and
 # WebDogs that run at once keep each other's (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzcookies.patch). What a press goes
 # to (patches/libcss-webzzzzzzzzzzzzzzzzpointer.patch: pointer-events; webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpress.patch: a click
-# follows the link that holds what it went to, held while scripts hear it; a frame's Referer is the address its
+# follows the link that holds what it went to, held while scripts hear it; what is in a line of text is of the inline element
+# round it, paint/html_layer.c, html_layer_node_at; a frame's Referer is the address its
 # page has given itself). A page whose last fetches went with its old box tree is done only once the new one is laid
 # out (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzdone.patch). The pointer and handlers
 # (patches/webzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzpointer.patch, with input/webinput.c and ossys.js): an on...
@@ -263,7 +264,7 @@ OSSYS_PORT_THREADS=1 "$(port openssl)/build.sh"
 "$(port curl)/build.sh" # (for its CA bundle in the image)
 "$(port icu)/build.sh"
 
-webdog_version=1.0.2.2
+webdog_version=1.0.2.3
 # WEBDOG_TREE=<name>: everything this recipe unpacks, builds and stages goes to directories of that name
 # (.cache/ports/netsurf-src-<name>, webdog-build-<name>, and webdog-tree-<name> in place of out), always built
 # anew and never taken for the real one: for work in progress, several at once. The program is then

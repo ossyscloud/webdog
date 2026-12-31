@@ -194,6 +194,7 @@ static struct dom_node *changed;
 /* The element the last click went to (a reference), if the pointer's and heard by scripts, and its document. */
 static struct dom_node *went;
 static struct html_content *went_in;
+static bool went_still; /* it is what is under the pointer as the click comes, too */
 
 void html_input_destroy(struct html_content *html)
 {
@@ -261,14 +262,9 @@ static struct dom_node *element_at(struct html_content *html, int x, int y, bool
 {
 	*frame = false;
 	if (html->layout == NULL) return NULL;
-	struct box *b = html->layout, *next, *hit = NULL;
-	int bx = b->margin[LEFT], by = b->margin[TOP];
-	while ((next = html_layer_box_at(html, b, x, y, &bx, &by)) != NULL) {
-		b = next;
-		if (b->node != NULL) hit = b;
-		if (b->iframe != NULL) *frame = true;
-	}
-	struct dom_node *n = element_of(hit != NULL ? hit->node : html->layout->node);
+	struct box *in = NULL;
+	struct dom_node *n = element_of(html_layer_node_at(html, x, y, &in));
+	if (in != NULL) *frame = true;
 	if (n == NULL) n = element_of(html->layout->node);
 	return n;
 }
@@ -464,6 +460,7 @@ bool html_input_click_link(struct html_content *html, struct nsurl **url, char *
 	*url = NULL;
 	*target = NULL;
 	*node = NULL;
+	bool still = went_still;
 	if (went == NULL || went_in != html) return false;
 	for (struct dom_node *n = went; n != NULL; n = holder_of(n)) {
 		dom_string *name = NULL, *v;
@@ -473,6 +470,7 @@ bool html_input_click_link(struct html_content *html, struct nsurl **url, char *
 			a = strcasecmp(dom_string_data(name), "a") == 0;
 			dom_string_unref(name);
 		}
+		if (a) still = false;
 		if (!a || (v = attribute(n, "href")) == NULL) continue;
 		if (!box_extract_link(html, v, html->base_url, url)) *url = NULL;
 		dom_string_unref(v);
@@ -483,7 +481,9 @@ bool html_input_click_link(struct html_content *html, struct nsurl **url, char *
 		*node = dom_node_ref(n);
 		break;
 	}
-	return true;
+	/* (A link with display: contents has no box, and what it holds is by its boxes its parent's; but they know their
+	 * link, the one the front end found under the pointer, where what was clicked is what is there now.) */
+	return *node != NULL || !still;
 }
 
 bool html_input_click(struct html_content *html, browser_mouse_state mouse, int x, int y, struct dom_node *node)
@@ -502,10 +502,12 @@ bool html_input_click(struct html_content *html, browser_mouse_state mouse, int 
 	dom_node_ref(at);
 	if (s != NULL && s->clicked != NULL) {
 		if (!html_state_synthetic() && holds((struct dom_node *)html->document, s->clicked)) {
+			bool still = at == s->clicked;
 			dom_node_unref(at);
 			at = s->clicked;
 			went = dom_node_ref(at);
 			went_in = html;
+			went_still = still;
 		}
 		else dom_node_unref(s->clicked);
 		s->clicked = NULL;
@@ -953,13 +955,8 @@ static bool wheel_at(struct browser_window *bw, int x, int y, int dx, int dy, in
 	if (bw == NULL || bw->current_content == NULL || content_get_type(bw->current_content) != CONTENT_HTML) return true;
 	html = (struct html_content *)hlcache_handle_get_content(bw->current_content);
 	if (html == NULL || html->layout == NULL || html->document == NULL) return true;
-	struct box *b = html->layout, *next, *hit = NULL, *frame = NULL;
-	int bx = b->margin[LEFT], by = b->margin[TOP];
-	while ((next = html_layer_box_at(html, b, x, y, &bx, &by)) != NULL) {
-		b = next;
-		if (b->node != NULL) hit = b;
-		if (b->iframe != NULL) frame = b;
-	}
+	struct box *frame = NULL;
+	struct dom_node *hit = html_layer_node_at(html, x, y, &frame);
 	if (frame != NULL) {
 		/* (as html.c passes a scroll into a frame: from the frame's box, in its document with its own scroll) */
 		struct html_content *in = NULL;
@@ -973,7 +970,7 @@ static bool wheel_at(struct browser_window *bw, int x, int y, int dx, int dy, in
 		return wheel_at(f, x - fx + sx, y - fy + sy, dx, dy, depth + 1);
 	}
 	if (html->jsthread == NULL) return true;
-	struct dom_node *target = element_of(hit != NULL ? hit->node : html->layout->node);
+	struct dom_node *target = element_of(hit);
 	if (target == NULL) target = element_of(html->layout->node);
 	if (target == NULL) return true;
 	struct html_input_details d;

@@ -992,3 +992,62 @@ struct box *html_layer_box_at(const html_content *html, struct box *box,
 			}
 	return box_at_point(&html->unit_len_ctx, box, x, y, box_x, box_y);
 }
+
+/* The node of the innermost inline element that a box of a line is in: an
+ * element's boxes on a line are its own, what it holds, and its end, one after
+ * the other, and may begin in an earlier line's container (a block in it parts
+ * them). NULL if it is in none. */
+static dom_node *inline_node(const struct box *b)
+{
+	const struct box *c = b->parent, *s = b->prev;
+
+	while (c != NULL && c->type == BOX_INLINE_CONTAINER) {
+		while (s != NULL) {
+			if (s->type == BOX_INLINE_END && s->inline_end != NULL)
+				/* (one that ended before: past all of it) */
+				s = s->inline_end;
+			else if (s->type == BOX_INLINE && s->node != NULL &&
+					s->inline_end != NULL)
+				return s->node;
+			if (s->prev == NULL)
+				c = s->parent;
+			s = s->prev;
+		}
+		do {
+			c = c != NULL ? c->prev : NULL;
+		} while (c != NULL && c->type != BOX_INLINE_CONTAINER);
+		if (c != NULL)
+			s = c->last;
+	}
+	return NULL;
+}
+
+/* exported interface documented in html_layer.h */
+dom_node *html_layer_node_at(const html_content *html, int x, int y,
+		struct box **frame)
+{
+	struct box *b = html->layout, *next;
+	dom_node *n = NULL, *of;
+	int bx, by;
+
+	if (frame != NULL)
+		*frame = NULL;
+	if (b == NULL)
+		return NULL;
+	bx = b->margin[LEFT];
+	by = b->margin[TOP];
+	while ((next = html_layer_box_at(html, b, x, y, &bx, &by)) != NULL) {
+		b = next;
+		of = b->node;
+		if (of == NULL && b->type == BOX_INLINE_END &&
+				b->inline_end != NULL)
+			of = b->inline_end->node;
+		if (of == NULL && b->type != BOX_INLINE_CONTAINER)
+			of = inline_node(b);
+		if (of != NULL)
+			n = of;
+		if (b->iframe != NULL && frame != NULL)
+			*frame = b;
+	}
+	return n;
+}

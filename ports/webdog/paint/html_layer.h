@@ -131,6 +131,19 @@ bool html_layer_top(const struct html_content *html, int x, int y,
 struct box *html_layer_box_at(const struct html_content *html,
 		struct box *box, int x, int y, int *box_x, int *box_y);
 
+/**
+ * The node of the element drawn at a point (from the root's coordinates, as
+ * html_layer_box_at), or NULL where only the page itself is. Of text, and of
+ * what else a line holds with no node of its own, it is the innermost inline
+ * element it is in: that element's box is not over it, but before it in its
+ * line. Every question of what is under the pointer is to ask this.
+ *
+ * \param frame  if not NULL, set to the box of a frame there, or NULL
+ * \return the node, not a new reference
+ */
+struct dom_node *html_layer_node_at(const struct html_content *html,
+		int x, int y, struct box **frame);
+
 /** (layout.c) Lays a box of the top layer out against the viewport. */
 bool layout_top_layer(struct html_content *content, struct box *box,
 		int width, int height);

@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html><head><title>Links in lines of text</title><script src="check.js"></script>
+<style>
+body { margin: 0; font: 20px/30px sans-serif; }
+.at { position: absolute; left: 20px; width: 260px; margin: 0; }
+#h { left: 60px; }
+#v { width: 60px; }
+a:hover { outline-color: rgb(1, 2, 3); }
+</style></head>
+<body>
+<!-- (what links mostly are: text on a line, with nothing of its own to lay out. Each is pressed at x 100 and the y in the
+runner's list) -->
+<p class="at" style="top: 10px"><a id="plain" href="frame.html?via=plain" target="fr">a plain text link</a></p>
+<p class="at" style="top: 44px"><a id="bold" href="frame.html?via=bold" target="fr"><b id="b">a bold text link</b></a></p>
+<p class="at" style="top: 78px"><a id="mixed" href="frame.html?via=mixed" target="fr"><i>it</i> then its own text</a></p>
+<p class="at" style="top: 112px"><a href="frame.html?via=wrong" target="fr">link</a> <span id="beside">not a link, beside it</span></p>
+<div class="at" style="top: 146px; line-height: 15px"><a id="parted" href="frame.html?via=parted" target="fr">parted<div>by a block</div>then text again</a></div>
+<p class="at" style="top: 196px"><a id="inline" href="frame.html?via=inline" target="fr"><span id="ib" style="display: inline-block; width: 200px">inline-block</span></a></p>
+<p class="at" style="top: 230px"><a id="picture" href="frame.html?via=picture" target="fr"><img id="img" width="200" height="25" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs="></a></p>
+<p class="at" style="top: 264px"><a id="stop" href="frame.html?via=stop" target="fr">its default is prevented</a></p>
+<p class="at" style="top: 298px"><a id="again" href="frame.html?via=again" target="fr">a plain one once more</a></p>
+<p class="at" style="top: 332px"><a href="frame.html?via=boxless" target="fr" style="display: contents">a link with no box</a></p>
+<p class="at" style="top: 366px"><label id="label">a label's text <input type="checkbox" id="check"></label></p>
+<div id="done" class="at" style="top: 400px; background: #e04040">done</div>
+<iframe id="fr" name="fr" src="frame.html?via=none" style="position: absolute; left: 300px; top: 20px; width: 200px; height: 80px; border: 0"></iframe>
+<script>
+// The runner (../run.ts, presses) presses each in turn, then #done. Listeners on the document hear every press and stop
+// none, but that one, which another prevents as its text's click comes up: a click's target is the innermost element
+// that holds the text.
+var heard = [], went = [], pointed = [];
+function name(e) { return e.id || e.nodeName; }
+["mousedown", "mouseup", "pointerdown"].forEach(function (t) { document.addEventListener(t, function () { }, true); });
+document.addEventListener("click", function (e) { if (e.target.id !== "done") heard.push(name(e.target)); });
+document.addEventListener("mousedown", function (e) { if (e.target.id === "plain") pointed.push(e.target.matches(":hover")); });
+document.addEventListener("click", function (e) { if (e.target.closest("#stop")) e.preventDefault(); });
+document.getElementById("fr").addEventListener("load", function () { went.push(this.contentWindow.location.search.slice(5)); });
+document.getElementById("done").addEventListener("click", function () {
+  setTimeout(function () {
+    var h = heard.join(), w = went.join();
+    T("links.target", function () { return h === "plain,b,mixed,beside,parted,ib,img,stop,again,P,label,check" || h; });
+    T("links.followed", function () { return w === "none,plain,bold,mixed,parted,inline,picture,again,boxless" || w; });
+    T("links.label", function () { return document.getElementById("check").checked; });
+    T("links.hover", function () { return pointed.join() === "true" || pointed.join(); });
+  }, 300);
+});
+T("links.element-from-point", function () {
+  var r = [25, 59, 93, 127, 183, 211, 245].map(function (y) { return name(document.elementFromPoint(100, y)); }).join();
+  return r === "plain,b,mixed,beside,parted,ib,img" || r;
+});
+R("links.ready", true);
+</script>
+</body></html>

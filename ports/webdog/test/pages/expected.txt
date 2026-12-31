@@ -1292,4 +1292,10 @@ press.target
 press.followed
 press.frame-referrer
 press.empty-frame-sent
+links.ready
+links.element-from-point
+links.target
+links.followed
+links.label
+links.hover
 done.laid-out
